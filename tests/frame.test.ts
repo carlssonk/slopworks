@@ -10,6 +10,7 @@ import { api } from '../server/api.ts'
 import { Store } from '../server/store.ts'
 import { git, blob, propose } from '../server/git.ts'
 import type { Builder } from '../server/builder.ts'
+import { revisionHistory } from '../src/revisions.ts'
 
 const stub: Builder = async (p, _run, start) => ({
   'site/style.css': blob(p.path, start, 'site/style.css').toString() + '\nh1{color:gold}',
@@ -87,6 +88,17 @@ test('edits outside the contract cannot be staged, failure leaves review intact'
   await store.execute(next)
   assert.match(next.error!, /missing required text/)
   assert.equal(run.status, 'review')
+  const second = { ...run, id: 'second', parent: run.id, revision: 2 }
+  const third = { ...run, id: 'third', parent: second.id, revision: 3 }
+  const first = { ...run, status: 'revised' as const }
+  const middle = { ...second, status: 'revised' as const }
+  const mixed = [third, next, { ...third, id: 'other', parent: undefined }, middle, first]
+  for (const anchor of [first, middle, third]) {
+    assert.deepEqual(
+      revisionHistory(anchor, mixed).map((r) => r.id),
+      ['third', 'second', run.id],
+    )
+  }
   assert.throws(() => store.decide(next.id, 'approve', ''))
   store.decide(run.id, 'reject', 'Too bright')
   assert.equal(store.run(run.id).reason, 'Too bright')
@@ -178,10 +190,48 @@ test('browser can compare, redirect, approve and start another objective', async
   assert.equal(run.status, 'revised')
   const revision = store.state.runs[0]
   assert.equal(revision.revision, 2)
+  const picker = page.getByRole('combobox', { name: 'Revision' })
+  assert.equal(await picker.inputValue(), revision.id)
+  await click('View diff')
+  assert.match(await page.locator('pre').innerText(), /color:gold/)
+  await click('Mobile')
+  await click('Split')
+  await page.getByRole('slider').fill('57')
+  await page.setViewportSize({ width: 390, height: 844 })
+  const top = () =>
+    page.locator('.stage').evaluate((el) => el.getBoundingClientRect().top + scrollY)
+  const position = await top()
+  await click('Previous revision')
+  assert.equal(await top(), position)
+  assert.equal(await picker.inputValue(), run.id)
+  assert.equal(
+    await page.locator('.viewport img').last().getAttribute('src'),
+    '/api/media/' + run.id + '/mobile-after.png',
+  )
+  assert.equal(await page.getByRole('slider').inputValue(), '57')
+  assert.doesNotMatch(await page.locator('pre').innerText(), /color:gold/)
+  assert.equal(await page.getByRole('button', { name: /Approve|Reject|Redirect/ }).count(), 0)
+  assert.equal(await page.getByText('Make the heading golden').count(), 0)
+  assert.throws(() => store.decide(run.id, 'approve', ''))
+  await page.getByRole('button', { name: /checks passed/ }).click()
+  assert.ok((await page.locator('.details').innerText()).includes(run.candidate!.slice(0, 8)))
+  await click('Expand comparison')
+  await page.getByRole('dialog').getByLabel('Revision', { exact: true }).selectOption(revision.id)
+  await page.keyboard.press('Escape')
+  assert.ok((await page.locator('.details').innerText()).includes(revision.candidate!.slice(0, 8)))
+  await picker.selectOption(run.id)
+  await click('Back to latest · v2')
+  await page.setViewportSize({ width: 1280, height: 800 })
   await click('Approve')
   await click('Merge locally')
   await page.getByText('All caught up').waitFor()
   assert.equal(git(project.path, 'rev-parse', 'HEAD'), revision.candidate)
+  await click('Activity')
+  await page.getByRole('button', { name: 'View change' }).last().click()
+  assert.equal(await picker.inputValue(), run.id)
+  await click('Next revision')
+  assert.equal(await picker.inputValue(), revision.id)
+  await page.getByText('Approved', { exact: true }).waitFor()
   await click('Agents')
   await page.getByRole('spinbutton').fill('4')
   await click('Save settings')

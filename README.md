@@ -15,6 +15,7 @@ pnpm dev
 Open [Frame](http://127.0.0.1:4317). The first launch initializes a separate Git repo for the fictional Fjord site, applies a bundled stylesheet as a candidate and captures four screenshots. The sample uses no model calls. The landscape is an original AI-generated image.
 
 - Select **Split** and drag the divider. Switch between desktop and mobile. Expand the checks to see the limits of the evidence.
+- After a redirect, use the revision menu or arrows in the card or expanded comparison to revisit any verified version. Each version shows its own screenshots, feedback, checks and diff against the original baseline. Only the latest pending revision offers review actions. Failed runs remain in Activity.
 - **Approve** and **Merge locally** advance the selected project's checked-out branch. The sample lives under `.frame-local/fjord`, separate from Frame's source.
 - **Reject** archives a change with your reason. The checked-out branch stays untouched.
 - **Redirect** starts Codex from the candidate files, keeping the original baseline. The prior review stays available if the revision fails.
@@ -52,6 +53,8 @@ Frame supplies the editable file contents, selectors, objective, required phrase
 The verifier disables JavaScript and blocks external assets. It cannot verify interactions, app servers, content below the fold, accessibility, performance or security. A changed screenshot does not establish that the objective was achieved. This is a trusted, single-user local tool. Git operations disable hooks. The runner is not a container or a security boundary for untrusted repositories. Keep the loopback server private.
 
 ## Development
+
+The UI uses React, Tailwind CSS 4 and selected TypeScript components adapted from the owner's Tailwind Plus Catalyst kit under `src/catalyst`. Keep the commercial source private. The original download and demo are outside this repository.
 
 - `pnpm verify` runs TypeScript checks, a production build and tests with temporary Git repositories and Chromium. Tests substitute a deterministic builder and use no account.
 - `pnpm dev` builds the frontend once, then starts the server. Restart after changes. `pnpm start` reuses an existing build.

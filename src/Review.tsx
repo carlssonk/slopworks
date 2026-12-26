@@ -1,3 +1,5 @@
+import { Button } from './catalyst/button'
+import { Textarea } from './catalyst/textarea'
 import { useState } from 'react'
 import {
   Check,
@@ -16,17 +18,25 @@ import {
 } from 'lucide-react'
 import { devices, type Run, type Project } from './model'
 import { Modal, ProjectIcon, labels, ago } from './shared'
+import { RevisionPicker } from './RevisionPicker'
 export function Review({
-  run,
+  initial,
+  history,
   project,
   locked,
   act,
 }: {
-  run: Run
+  initial: Run
+  history: Run[]
   project: Project
   locked: boolean
-  act: (action: string, reason?: string) => Promise<boolean>
+  act: (candidate: Run, action: string, reason?: string) => Promise<boolean>
 }) {
+  const [revision, setRevision] = useState(initial.id)
+  const run = history.find((item) => item.id === revision) ?? initial
+  const latest = history[0]
+  const historical = latest.id !== run.id
+  const actionable = !historical && run.status === 'review'
   const [mode, setMode] = useState('After')
   const [device, setDevice] = useState<keyof typeof devices>('desktop')
   const [split, setSplit] = useState(40)
@@ -38,6 +48,13 @@ export function Review({
     ? 'Markup changed'
     : 'CSS only'
   const toggle = (s: string) => setPanel(panel === s ? '' : s)
+  function viewRevision(id: string) {
+    setRevision(id)
+    if (mode === 'Before') setMode('After')
+  }
+  const picker = history.length > 1 && (
+    <RevisionPicker history={history} selected={run} onChange={viewRevision} />
+  )
   const controls = (
     <div className="controls row">
       <div className="seg">
@@ -76,8 +93,8 @@ export function Review({
       >
         {['before', 'after'].map((side, i) => (
           <img
-            key={device + side}
-            alt={side + ' · ' + device + ' · ' + run.goal}
+            key={run.id + device + side}
+            alt={side + ' · ' + device + ' · v' + run.revision + ' · ' + run.goal}
             draggable={false}
             src={'/api/media/' + run.id + '/' + device + '-' + side + '.png'}
             style={{
@@ -112,29 +129,44 @@ export function Review({
   )
   return (
     <article className="card review">
-      <div className="between meta">
+      <div className="between meta flex-wrap">
         <div className="row">
           <ProjectIcon project={project} />
           <strong>{project.name}</strong>
-          <span>·</span>
-          <span>{run.provider === 'Sample' ? 'Sample project' : 'Codex'}</span>
-          <span>·</span>
-          <span>{ago(run.time)}</span>
+          <span className={picker ? 'max-[560px]:hidden' : ''}>
+            · &nbsp;{run.provider === 'Sample' ? 'Sample project' : 'Codex'}
+          </span>
+          <span className={picker ? 'max-[370px]:hidden' : ''}>· &nbsp;{ago(run.time)}</span>
         </div>
-        <span className="row branch">
-          <GitBranch />
-          {run.branch} <span> / </span> v{run.revision}
-        </span>
+        <div className="ml-auto flex items-center gap-3">
+          <span className="row branch">
+            <GitBranch />
+            {run.branch}{' '}
+            {!picker && (
+              <>
+                <span> / </span> v{run.revision}
+              </>
+            )}
+          </span>
+          {picker}
+        </div>
       </div>
       <div className="headline between">
         <h2>{run.goal}</h2>
         {controls}
       </div>
-      {run.feedback && <p className="quote">{run.feedback}</p>}
       {comparison}
+      {run.feedback && (
+        <p className="quote mt-3 mb-0">
+          <strong>v{run.revision} request</strong> &nbsp;<span>{run.feedback}</span>
+        </p>
+      )}
       {expanded && (
         <Modal title={project.name} large close={() => setExpanded(false)}>
-          {controls}
+          <div className="flex flex-wrap items-center justify-center gap-3">
+            {picker}
+            {controls}
+          </div>
           {comparison}
         </Modal>
       )}
@@ -180,26 +212,35 @@ export function Review({
       {panel === 'diff' && <pre>{run.diff}</pre>}
       <footer>
         <p className="limit">Screenshots only. Interactions untested.</p>
-        {run.status === 'review' ? (
+        {historical ? (
+          <Button outline onClick={() => viewRevision(latest.id)}>
+            Back to latest · v{latest.revision}
+          </Button>
+        ) : actionable ? (
           <div className="row actions">
-            <button className="plain danger" disabled={locked} onClick={() => toggle('reject')}>
+            <Button
+              plain
+              className="danger text-gray-600 hover:text-red-700"
+              disabled={locked}
+              onClick={() => toggle('reject')}
+            >
               <X />
               Reject
-            </button>
-            <button disabled={locked} onClick={() => toggle('redirect')}>
+            </Button>
+            <Button outline disabled={locked} onClick={() => toggle('redirect')}>
               <MessageSquare />
               Redirect
-            </button>
-            <button className="primary" disabled={locked} onClick={() => toggle('approve')}>
+            </Button>
+            <Button color="indigo" disabled={locked} onClick={() => toggle('approve')}>
               <Check />
               Approve
-            </button>
+            </Button>
           </div>
         ) : (
           <strong>{labels[run.status]}</strong>
         )}
       </footer>
-      {(panel === 'approve' || feedback) && run.status === 'review' && (
+      {(panel === 'approve' || feedback) && actionable && (
         <Modal
           title={
             feedback
@@ -213,7 +254,7 @@ export function Review({
           <form
             onSubmit={async (e) => {
               e.preventDefault()
-              await act(panel, reason)
+              await act(run, panel, reason)
               setPanel('')
             }}
           >
@@ -221,7 +262,7 @@ export function Review({
               <>
                 <label>
                   {panel === 'redirect' ? 'What should change?' : 'Why are you passing on this?'}
-                  <textarea
+                  <Textarea
                     autoFocus
                     required
                     value={reason}
@@ -255,16 +296,20 @@ export function Review({
               </>
             )}
             <div className="end">
-              <button type="button" onClick={() => setPanel('')}>
+              <Button outline type="button" onClick={() => setPanel('')}>
                 Cancel
-              </button>
-              <button className="primary" disabled={locked || (feedback && !reason.trim())}>
+              </Button>
+              <Button
+                type="submit"
+                color="indigo"
+                disabled={locked || (feedback && !reason.trim())}
+              >
                 {panel === 'redirect'
                   ? 'Start revision'
                   : panel === 'reject'
                     ? 'Reject change'
                     : 'Merge locally'}
-              </button>
+              </Button>
             </div>
           </form>
         </Modal>

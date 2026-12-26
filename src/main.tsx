@@ -1,3 +1,7 @@
+import { Input } from './catalyst/input'
+import { Select } from './catalyst/select'
+import { Button } from './catalyst/button'
+import { Textarea } from './catalyst/textarea'
 import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
@@ -23,7 +27,8 @@ import {
 } from 'lucide-react'
 import { busy, type Run, type State } from './model'
 import '@fontsource-variable/inter/index.css'
-import './style.css'
+import './app.css'
+import { revisionHistory } from './revisions'
 
 import { Modal, ProjectIcon, labels, ago } from './shared'
 import { Review } from './Review'
@@ -117,15 +122,16 @@ function App() {
     return (
       <Review
         key={r.id}
-        run={r}
+        initial={r}
+        history={revisionHistory(r, runs)}
         project={choose(r.project)}
         locked={sending || !!active}
-        act={async (action, reason) => {
+        act={async (candidate, action, reason) => {
           const ok = await send(
-            'runs/' + r.id,
+            'runs/' + candidate.id,
             { action, reason },
             action === 'approve'
-              ? 'Merged locally into ' + r.branch
+              ? 'Merged locally into ' + candidate.branch
               : action === 'reject'
                 ? 'Change rejected'
                 : 'Revision started',
@@ -203,16 +209,16 @@ function App() {
         <div className="between heading">
           <h1>{current ? 'Review' : selectedProject?.name || page}</h1>
           {page === 'Review feed' && (
-            <button className="primary" disabled={!!active} onClick={newGoal}>
+            <Button color="indigo" disabled={!!active} onClick={newGoal}>
               <Plus />
               New objective
-            </button>
+            </Button>
           )}
           {page === 'Projects' && (
-            <button className="primary" onClick={() => setModal('connect')}>
+            <Button color="indigo" onClick={() => setModal('connect')}>
               <Plus />
               Connect project
-            </button>
+            </Button>
           )}
         </div>
         {error && (
@@ -245,12 +251,13 @@ function App() {
                   </strong>
                   <p>{active.goal}</p>
                 </div>
-                <button
+                <Button
+                  outline
                   onClick={() => send('runs/' + active.id, { action: 'cancel' }, 'Stopping run')}
                 >
                   <Square />
                   Stop
-                </button>
+                </Button>
               </section>
             )}
             {latest?.status === 'failed' && !current && (
@@ -268,10 +275,10 @@ function App() {
                 <Inbox />
                 <h2>All caught up</h2>
                 <p>Your next verified change will appear here.</p>
-                <button onClick={() => go('Activity')}>
+                <Button outline onClick={() => go('Activity')}>
                   <History />
                   View activity
-                </button>
+                </Button>
               </section>
             )}
           </>
@@ -316,10 +323,10 @@ function App() {
                   <ProjectIcon project={p} />
                   {p.name}
                 </h2>
-                <button onClick={() => go('Review feed', p.id)}>
+                <Button outline onClick={() => go('Review feed', p.id)}>
                   Open feed
                   <ArrowUpRight />
-                </button>
+                </Button>
               </div>
               <p>{p.path}</p>
               <dl>
@@ -334,14 +341,15 @@ function App() {
                 <p>
                   Configured in <code>.frame/project.yaml</code> on this project's branch.
                 </p>
-                <button
+                <Button
+                  outline
                   disabled={sending}
                   onClick={() =>
                     send('projects/' + p.id + '/reload', {}, 'Project settings reloaded')
                   }
                 >
                   Reload settings
-                </button>
+                </Button>
               </div>
             </section>
           ))}
@@ -367,7 +375,7 @@ function App() {
             >
               <label>
                 Time limit per run (minutes)
-                <input
+                <Input
                   type="number"
                   name="timeout"
                   defaultValue={state.timeout}
@@ -377,7 +385,9 @@ function App() {
                 />
               </label>
               <div className="row">
-                <button disabled={sending}>Save settings</button>
+                <Button type="submit" outline disabled={sending}>
+                  Save settings
+                </Button>
               </div>
             </form>
             <hr />
@@ -423,12 +433,12 @@ function App() {
             </pre>
             <label>
               Repository path
-              <input required autoFocus name="path" placeholder="/Users/you/dev/portfolio" />
+              <Input required autoFocus name="path" placeholder="/Users/you/dev/portfolio" />
             </label>
             <div className="end">
-              <button className="primary" disabled={sending}>
+              <Button type="submit" color="indigo" disabled={sending}>
                 Connect project
-              </button>
+              </Button>
             </div>
           </form>
         </Modal>
@@ -451,19 +461,19 @@ function App() {
           >
             <label>
               Project
-              <select value={target} onChange={(e) => setTarget(e.target.value)}>
+              <Select value={target} onChange={(e) => setTarget(e.target.value)}>
                 {projects.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.name}
                   </option>
                 ))}
-              </select>
+              </Select>
             </label>
             {actionable ? (
               <>
                 <label>
                   What should change?
-                  <textarea
+                  <Textarea
                     name="goal"
                     autoFocus
                     required
@@ -473,17 +483,17 @@ function App() {
                 </label>
                 <label>
                   Required visible text (optional)
-                  <input name="criteria" maxLength={120} placeholder="Exact phrase to check" />
+                  <Input name="criteria" maxLength={120} placeholder="Exact phrase to check" />
                 </label>
                 <p>
                   Codex receives {actionable.editable.join(', ')} and this objective. Uses your
                   local Codex account, with a {state.timeout} minute time limit.
                 </p>
                 <div className="end">
-                  <button className="primary" disabled={sending}>
+                  <Button type="submit" color="indigo" disabled={sending}>
                     <Terminal />
                     Start with Codex
-                  </button>
+                  </Button>
                 </div>
               </>
             ) : (
@@ -493,19 +503,19 @@ function App() {
                   reject it first.
                 </p>
                 <div className="end">
-                  <button type="button" onClick={() => setModal('connect')}>
+                  <Button outline type="button" onClick={() => setModal('connect')}>
                     Connect another project
-                  </button>
-                  <button
+                  </Button>
+                  <Button
                     type="button"
-                    className="primary"
+                    color="indigo"
                     onClick={() => {
                       setModal('')
                       go('Review feed', target)
                     }}
                   >
                     Review change
-                  </button>
+                  </Button>
                 </div>
               </>
             )}
