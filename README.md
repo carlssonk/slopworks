@@ -2,6 +2,8 @@
 
 A visual review feed for coding agents. Compare before-and-after screenshots and recordings, inspect the diff, then approve, redirect or reject the change.
 
+*TikTok for pull requests. Doomscroll your way to production.*
+
 <details>
 <summary>See the review feed</summary>
 
