@@ -23,11 +23,20 @@ export interface Contract {
   visible: string[]
 }
 export interface Project extends Contract {
+  github?: { branch: string }
   id: string
   path: string
 }
 export type Status =
-  'building' | 'verifying' | 'review' | 'approved' | 'rejected' | 'revised' | 'failed' | 'cancelled'
+  | 'publishing'
+  | 'building'
+  | 'verifying'
+  | 'review'
+  | 'approved'
+  | 'rejected'
+  | 'revised'
+  | 'failed'
+  | 'cancelled'
 // Pixel coordinates on the parent revision's verified After screenshot.
 export interface Region {
   device: View
@@ -61,11 +70,14 @@ export interface Run {
   error?: string
 }
 export interface State {
+  cloud?: boolean
+  preview?: boolean
   projects: Project[]
   runs: Run[]
   timeout: number
 }
-export const busy = (r: Run) => r.status === 'building' || r.status === 'verifying'
+export const busy = (r: Run) =>
+  r.status === 'publishing' || r.status === 'building' || r.status === 'verifying'
 export interface Moment {
   device: View
   seconds: number

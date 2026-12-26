@@ -6,3 +6,7 @@ dist
 .DS_Store
 .env*
 *.local
+.wrangler
+.dev.vars*
+.slopworks-cloud
+wrangler.production.jsonc

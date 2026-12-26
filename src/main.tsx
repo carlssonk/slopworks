@@ -78,17 +78,35 @@ function App() {
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const version = useRef(0)
+  const tag = useRef<string | null>(null)
   async function refresh() {
     const id = ++version.current
-    const value = await request('state')
-    if (id === version.current) setState(value)
+    const response = await fetch('/api/state', {
+      headers: tag.current ? { 'If-None-Match': tag.current } : {},
+    })
+    if (response.status === 304) return
+    if (!response.ok) throw new Error('Unable to load reviews.')
+    const value = await response.json()
+    if (id === version.current) {
+      tag.current = response.headers.get('etag')
+      setState(value)
+    }
   }
   useEffect(() => {
     const poll = () =>
-      refresh().catch(() => setError('Runner unreachable. Check that the local server is running.'))
+      refresh().catch(() =>
+        setError('Cannot reach Slopworks. Check your connection or refresh to sign in.'),
+      )
+    const visiblePoll = () => {
+      if (!document.hidden) void poll()
+    }
     poll()
-    const interval = setInterval(poll, 2300)
-    return () => clearInterval(interval)
+    const interval = setInterval(visiblePoll, 2300)
+    document.addEventListener('visibilitychange', visiblePoll)
+    return () => {
+      clearInterval(interval)
+      document.removeEventListener('visibilitychange', visiblePoll)
+    }
   }, [])
   useEffect(() => {
     if (!notice) return
@@ -113,7 +131,7 @@ function App() {
     }
   }
   if (!state) return <p className="initial">{error || 'Opening Slopworks…'}</p>
-  const { projects, runs } = state
+  const { projects, runs, cloud, preview } = state
   const active = runs.find(busy)
   const reviews = runs.filter((r) => r.status === 'review' && r.id !== active?.parent)
   const available = projects.filter((p) => !reviews.some((r) => r.project === p.id))
@@ -136,7 +154,7 @@ function App() {
   }
   function newGoal() {
     setTarget(project || available[0]?.id || projects[0]?.id || '')
-    setModal('new')
+    setModal(projects.length ? 'new' : 'connect')
   }
   const selectedProject = projects.find((p) => p.id === project)
   const actionable = available.find((p) => p.id === target)
@@ -147,13 +165,16 @@ function App() {
         initial={r}
         history={revisionHistory(r, runs)}
         project={choose(r.project)}
+        preview={preview}
         locked={sending || !!active}
         act={async (candidate, action, reason, region, moment) => {
           const ok = await send(
             'runs/' + candidate.id,
             { action, reason, region, moment },
             action === 'approve'
-              ? 'Merged locally into ' + candidate.branch
+              ? cloud
+                ? 'Approval recorded. Checking the remote branch.'
+                : 'Merged locally into ' + candidate.branch
               : action === 'reject'
                 ? 'Change rejected'
                 : 'Revision started',
@@ -243,7 +264,8 @@ function App() {
         </button>
         <div className="local">
           <span className="dot" />
-          Local runner <span>{active ? 'Busy' : 'Online'}</span>
+          {preview ? 'Cloud preview' : cloud ? 'Cloud runner' : 'Local runner'}{' '}
+          <span>{active ? 'Busy' : cloud ? 'Idle' : 'Online'}</span>
         </div>
       </aside>
       <main
@@ -312,38 +334,56 @@ function App() {
                   </strong>
                   <p>{active.goal}</p>
                 </div>
-                <Button
-                  outline
-                  onClick={() => send('runs/' + active.id, { action: 'cancel' }, 'Stopping run')}
-                >
-                  <Square />
-                  Stop
-                </Button>
+                {active.status !== 'publishing' && (
+                  <Button
+                    outline
+                    onClick={() => send('runs/' + active.id, { action: 'cancel' }, 'Stopping run')}
+                  >
+                    <Square />
+                    Stop
+                  </Button>
+                )}
               </section>
             )}
-            {latest?.status === 'failed' && !current && !reviewed && (
-              <section className="card warn">
-                <div className="row">
-                  <TriangleAlert />
-                  Last run failed
-                </div>
-                <p>{latest.error}</p>
-              </section>
-            )}
+            {(latest?.status === 'failed' || (latest?.status === 'review' && latest.error)) &&
+              !current &&
+              !reviewed && (
+                <section className="card warn">
+                  <div className="row">
+                    <TriangleAlert />
+                    {latest.status === 'review' ? 'Publication unconfirmed' : 'Last run failed'}
+                  </div>
+                  <p>{latest.error}</p>
+                </section>
+              )}
             {shown.length > 0 && <Feed>{shown.map(review)}</Feed>}
             {(!active || reviewed) && !shown.length && (
               <section className="card empty">
                 <Inbox />
-                <h2>{reviewed ? 'No decisions yet' : 'All caught up'}</h2>
+                <h2>
+                  {!projects.length
+                    ? 'Connect your first project'
+                    : reviewed
+                      ? 'No decisions yet'
+                      : 'All caught up'}
+                </h2>
                 <p>
-                  {reviewed
-                    ? 'Changes you approve or reject will appear here.'
-                    : 'Your next verified change will appear here.'}
+                  {!projects.length
+                    ? 'Add a repository with a Slopworks project file to start building.'
+                    : reviewed
+                      ? 'Changes you approve or reject will appear here.'
+                      : 'Your next verified change will appear here.'}
                 </p>
-                <Button outline onClick={() => go('Activity')}>
-                  <History />
-                  View activity
-                </Button>
+                {!projects.length ? (
+                  <Button color="slopworks" onClick={() => setModal('connect')}>
+                    <Plus /> Connect project
+                  </Button>
+                ) : (
+                  <Button outline onClick={() => go('Activity')}>
+                    <History />
+                    View activity
+                  </Button>
+                )}
               </section>
             )}
           </>
@@ -393,7 +433,7 @@ function App() {
                   <ArrowUpRight />
                 </Button>
               </div>
-              <p>{p.path}</p>
+              <p>{p.github ? p.path + ' · ' + p.github.branch : p.path}</p>
               <dl>
                 <dt>Runner</dt>
                 <dd>
@@ -462,7 +502,7 @@ function App() {
                 </p>
                 <Button
                   outline
-                  disabled={sending}
+                  disabled={sending || !!active}
                   onClick={() =>
                     send('projects/' + p.id + '/reload', {}, 'Project settings reloaded')
                   }
@@ -479,8 +519,12 @@ function App() {
               Codex
             </h2>
             <p>
-              One local builder at a time. Uses the Codex CLI and your account. Only the files
-              listed under Projects are supplied as source.
+              {preview
+                ? 'Local cloud preview. Uses scripted edits and a disposable Git repository.'
+                : cloud
+                  ? 'One isolated GitHub Actions job at a time. The builder reads the repository. A separate job can publish your approved commit.'
+                  : 'One local builder at a time. Uses the Codex CLI and your account.'}{' '}
+              Only editable files are supplied as source.
             </p>
             <form
               onSubmit={async (e) => {
@@ -567,7 +611,9 @@ function App() {
             }}
           >
             <p>
-              Choose a trusted, clean local Git repository with a committed{' '}
+              {cloud
+                ? 'Choose an allowed GitHub repository. Its default branch must include a committed'
+                : 'Choose a trusted, clean local Git repository with a committed'}{' '}
               <code>.slopworks/project.yaml</code>. Static sites, CLI tools, browser apps and games
               use the same file. Review any commands in the file before connecting.
             </p>
@@ -577,8 +623,13 @@ function App() {
               }
             </pre>
             <label>
-              Repository path
-              <Input required autoFocus name="path" placeholder="/Users/you/dev/portfolio" />
+              {cloud ? 'GitHub repository' : 'Repository path'}
+              <Input
+                required
+                autoFocus
+                name="path"
+                placeholder={cloud ? 'owner/repository' : '/Users/you/dev/portfolio'}
+              />
             </label>
             <div className="end">
               <Button type="submit" color="slopworks" disabled={sending}>
@@ -633,8 +684,16 @@ function App() {
                   <Input name="criteria" maxLength={120} placeholder="Exact phrase to check" />
                 </label>
                 <p>
-                  Codex receives {actionable.editable.join(', ')} and this objective. Uses your
-                  local Codex account, with a {state.timeout} minute time limit.
+                  {preview ? (
+                    'This preview applies a scripted edit to the sample repository.'
+                  ) : (
+                    <>
+                      Codex receives {actionable.editable.join(', ')}, the project configuration and
+                      this objective. Uses{' '}
+                      {cloud ? 'the cloud API key' : 'your local Codex account'} with a{' '}
+                      {state.timeout} minute time limit.
+                    </>
+                  )}
                 </p>
                 {actionable.runner && (
                   <p>
@@ -645,7 +704,7 @@ function App() {
                 <div className="end">
                   <Button type="submit" color="slopworks" disabled={sending}>
                     <Terminal />
-                    Start with Codex
+                    {preview ? 'Run sample' : 'Start with Codex'}
                   </Button>
                 </div>
               </>

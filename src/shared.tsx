@@ -2,6 +2,7 @@ import { useEffect, useRef, type ReactNode } from 'react'
 import { X, Mountain, FolderGit2, Gamepad2, Terminal, PanelsTopLeft } from 'lucide-react'
 import type { Project } from './model'
 export const labels = {
+  publishing: 'Publishing',
   building: 'Building',
   verifying: 'Verifying',
   review: 'Needs review',

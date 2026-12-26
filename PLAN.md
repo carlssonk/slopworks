@@ -26,10 +26,12 @@ The owner should be able to steer projects by judging a small number of useful o
 
 Try all three with `pnpm demo`. Relay uses two local tabs. Connecting Headlights and testing its actual network and game build remain separate work.
 
-## 4. Cloud
+## 4. Cloud · implemented and tested locally
 
-- Host the feed and API on Cloudflare Workers. Add access control, D1 for records, R2 for media and durable approval workflows.
-- Use isolated runners, limited credentials, source control integration and a stop mechanism. Keep local operation supported.
+- [x] Serve the private feed and API through a Worker with Cloudflare Access, D1 review transactions and private R2 media.
+- [x] Dispatch isolated GitHub Actions jobs for builds and approved pushes. Separate read and write credentials, support stopping builds and preserve local operation.
+- [x] Test the Worker with simulated external services, actual Git pushes to a disposable remote, Chromium and a local cloud preview.
+- [ ] Provision live accounts and verify the hosted workflow on a disposable project. See the [deployment guide](cloud/README.md).
 
 ## 5. Concurrency and autonomy
 

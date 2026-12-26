@@ -1,6 +1,11 @@
 # Slopworks
 
-Slopworks is a local review feed for coding agents. Give Codex an objective, compare the proposed change against your current Git commit, then approve, redirect or reject it. Review static sites with screenshots and see CLI tools, interactive browser apps and two-player browser games in action with recordings.
+Slopworks is a review feed for coding agents. Give Codex an objective, compare the proposed change against your current Git commit, then approve, redirect or reject it. Review static sites with screenshots and see CLI tools, interactive browser apps and two-player browser games in action with recordings.
+
+## Choose where to run
+
+- **Local** keeps reviews on this machine and fast-forwards a clean checkout when you approve.
+- **Cloud** uses a private Cloudflare Worker and separate GitHub Actions jobs for building and publishing. Run `pnpm cloud:demo` after the install steps below to try a [disposable preview](http://127.0.0.1:4319). See the [deployment and recovery guide](cloud/README.md) for private hosting.
 
 ## Run locally
 
@@ -75,7 +80,7 @@ Use self-contained projects with tracked dependencies. Runners copy tracked regu
 1. The local Hono service pins the branch, base commit and project settings. React renders the feed from its state.
 2. The builder asks Codex for structured file replacements from a temporary directory in read-only mode. Slopworks validates paths against the editable list, writes a private Git index and records the candidate under `refs/slopworks/<run-id>`. The builder receives no merge tool from Slopworks.
 3. The verifier runs the project contract against both commits and captures evidence with Playwright in fresh Chromium contexts. Web projects must pass visibility and overflow checks and change at least one final screenshot. A transient change that disappears before the final screenshot will fail this check. CLI projects compare output instead.
-4. Approval requires the original branch, a clean checkout, the original base and the exact verified candidate. A fast-forward updates local files. Slopworks never pushes or deploys. If the branch moved, reject the stale change and start again.
+4. Approval requires the original branch, a clean checkout, the original base and the exact verified candidate. A fast-forward updates local files. The local runner never pushes or deploys. If the branch moved, reject the stale change and start again.
 
 Only connect trusted repositories and review commands before starting work. Project commands and browser scenarios can execute proposed code before approval. Commands use sandbox-exec on macOS or Bubblewrap on Linux. Keep the single-user loopback server private. Passing checks establish only what the configured scenario covers. Review the diff for data handling, security, performance and other behavior outside the recording.
 
@@ -83,7 +88,7 @@ Only connect trusted repositories and review commands before starting work. Proj
 
 The UI uses React, Tailwind CSS 4 and selected TypeScript components adapted from the owner's Tailwind Plus Catalyst kit under `src/catalyst`. Keep the commercial source private. The original download and demo are outside this repository.
 
-- `pnpm verify` runs TypeScript checks, a production build and tests with temporary Git repositories and Chromium. Tests substitute a deterministic builder and use no account.
+- `pnpm verify` runs TypeScript checks, a frontend build, a Worker dry run and integration tests with local D1, R2, temporary Git repositories and Chromium. Tests substitute a deterministic builder and use no account.
 - `pnpm dev` builds the frontend once, then starts the server. Restart after changes. `pnpm start` reuses an existing build.
 - The default port is 4317. Set `PORT` or `SLOPWORKS_DATA` to choose another port or data directory. Use a separate data directory for each instance.
 - The ignored data directory stores local JSON state, screenshots, recordings, diffs and the sample repo. Keep it private. Old review refs and artifacts are retained. For a fresh demo use a new data directory.

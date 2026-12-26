@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { git } from './git.ts'
 import type { Store } from './store.ts'
 
-const examples = {
+export const examples = {
   cli: {
     goal: 'Show the combined length of the walking routes',
     file: 'report.mjs',

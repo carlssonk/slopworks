@@ -13,7 +13,14 @@ export type Builder = (
   signal: AbortSignal,
   image?: string,
 ) => Promise<Record<string, string>>
-export const codex: Builder = async (p, run, start, signal, image) => {
+export const codex: Builder = codexBuilder()
+export function codexBuilder(apiKey?: string): Builder {
+  return (...args) => build(apiKey, ...args)
+}
+async function build(
+  apiKey: string | undefined,
+  ...[p, run, start, signal, image]: Parameters<Builder>
+) {
   const box = run.region
   if ((box || run.moment) && !image) throw new Error('The selected screenshot is missing.')
   const prompt = [
@@ -52,7 +59,10 @@ export const codex: Builder = async (p, run, start, signal, image) => {
           type: 'array',
           items: {
             type: 'object',
-            properties: { path: { type: 'string', enum: p.editable }, content: { type: 'string' } },
+            properties: {
+              path: { type: 'string', enum: p.editable },
+              content: { type: 'string' },
+            },
             required: ['path', 'content'],
             additionalProperties: false,
           },
@@ -89,6 +99,7 @@ export const codex: Builder = async (p, run, start, signal, image) => {
             PATH: process.env.PATH,
             HOME: process.env.HOME,
             CODEX_HOME: process.env.CODEX_HOME,
+            CODEX_API_KEY: apiKey,
             TMPDIR: process.env.TMPDIR,
           },
           detached: true,

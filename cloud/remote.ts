@@ -1,0 +1,30 @@
+import { codexBuilder } from '../server/builder.ts'
+import { executeJob } from './runner.ts'
+
+function required(name: string) {
+  const value = process.env[name]
+  if (!value) throw new Error('Missing ' + name)
+  return value
+}
+const role = required('JOB_ROLE')
+if (role !== 'build' && role !== 'publish') throw new Error('Invalid role.')
+const origin = new URL(required('SLOPWORKS_URL'))
+if (origin.protocol !== 'https:') throw new Error('Use HTTPS for the Worker.')
+const options = {
+  url: origin.origin,
+  role: role as 'build' | 'publish',
+  jobId: required('JOB_ID'),
+  secret: required('RUNNER_SECRET'),
+  token: required('PROJECT_TOKEN'),
+  access: { id: required('ACCESS_CLIENT_ID'), secret: required('ACCESS_CLIENT_SECRET') },
+  builder: role === 'build' ? codexBuilder(required('CODEX_API_KEY')) : undefined,
+}
+for (const key of [
+  'ACCESS_CLIENT_ID',
+  'ACCESS_CLIENT_SECRET',
+  'PROJECT_TOKEN',
+  'RUNNER_SECRET',
+  'CODEX_API_KEY',
+])
+  delete process.env[key]
+await executeJob(options)

@@ -35,11 +35,13 @@ import { RegionPreview } from './RegionPreview'
 import { RevisionPicker } from './RevisionPicker'
 export function Review({
   initial,
+  preview,
   history,
   project,
   locked,
   act,
 }: {
+  preview?: boolean
   initial: Run
   history: Run[]
   project: Project
@@ -542,12 +544,17 @@ export function Review({
                 </label>
                 {redirect && (
                   <p>
-                    {moment
-                      ? 'Sends the attached frame, timestamp, feedback and editable files to Codex.'
-                      : region
-                        ? 'Sends the full screenshot, selection, feedback and editable files to Codex.'
-                        : 'Sends feedback and editable files to Codex.'}{' '}
-                    Uses your local Codex account.
+                    {preview
+                      ? 'Runs a scripted edit on the sample repository.'
+                      : moment
+                        ? 'Sends the attached frame, timestamp, feedback and editable files to Codex.'
+                        : region
+                          ? 'Sends the full screenshot, selection, feedback and editable files to Codex.'
+                          : 'Sends feedback and editable files to Codex.'}{' '}
+                    {!preview &&
+                      (project.github
+                        ? 'Uses the cloud API key.'
+                        : 'Uses your local Codex account.')}
                   </p>
                 )}
               </>
@@ -555,7 +562,12 @@ export function Review({
               <>
                 <p>
                   Fast-forward <b>{project.name}</b> on <b>{run.branch}</b> to the exact commit
-                  shown here. This changes files locally and does not push.
+                  shown here.{' '}
+                  {preview
+                    ? 'This pushes only to the disposable preview repository.'
+                    : project.github
+                      ? 'An isolated job will push this commit to GitHub. Repository automations may run.'
+                      : 'This changes files locally and does not push.'}
                 </p>
                 <code>
                   {project.path}
@@ -577,7 +589,11 @@ export function Review({
                   ? 'Start revision'
                   : panel === 'reject'
                     ? 'Reject change'
-                    : 'Merge locally'}
+                    : preview
+                      ? 'Publish to demo'
+                      : project.github
+                        ? 'Publish to GitHub'
+                        : 'Merge locally'}
               </Button>
             </div>
           </form>
