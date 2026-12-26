@@ -86,7 +86,7 @@ Only connect trusted repositories and review commands before starting work. Proj
 
 ## Development
 
-The UI uses React, Tailwind CSS 4 and selected TypeScript components adapted from the owner's Tailwind Plus Catalyst kit under `src/catalyst`. Keep the commercial source private. The original download and demo are outside this repository.
+The UI uses React and Tailwind CSS 4. The controls in `src/catalyst` are adapted from [Tailwind Plus Catalyst](https://catalyst.tailwindui.com/) for use in Slopworks. They remain subject to the [Tailwind Plus license](https://tailwindcss.com/plus/license). Do not redistribute them separately as a component library or template.
 
 - `pnpm verify` runs TypeScript checks, a frontend build, a Worker dry run and integration tests with local D1, R2, temporary Git repositories and Chromium. Tests substitute a deterministic builder and use no account.
 - `pnpm dev` builds the frontend once, then starts the server. Restart after changes. `pnpm start` reuses an existing build.

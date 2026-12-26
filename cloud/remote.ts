@@ -27,4 +27,11 @@ for (const key of [
   'CODEX_API_KEY',
 ])
   delete process.env[key]
-await executeJob(options)
+// The runner sends detailed errors to the private feed. Project output can
+// contain private data, so keep it out of the public Actions log.
+try {
+  await executeJob(options)
+} catch {
+  console.error('Slopworks job failed. Check Activity in the private feed and runner settings.')
+  process.exitCode = 1
+}

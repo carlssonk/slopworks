@@ -6,7 +6,7 @@ Run `pnpm cloud:demo` for the [local cloud preview](http://127.0.0.1:4319). Each
 
 1. Cloudflare Access authenticates the owner. The Worker checks the signed token, audience, issuer, expiration and email before serving the app, API or media. Build and publish jobs have separate credentials limited to job routes.
 2. Connect an allowed GitHub repository by `owner/repository`. The Worker reads the default branch and its committed `.slopworks/project.yaml`. Review the contract under **Projects**. Use **Reload settings** after changing it.
-3. An objective pins the branch and base SHA. D1 records the job before the Worker dispatches a fresh GitHub Actions runner in the private Slopworks repository. The build job fetches the project read-only, checks the pinned contract and runs Codex and Playwright. It uploads a Git bundle and evidence to a private R2 bucket. Each object has a 64 MiB limit and the diff has a 400,000 character limit. A review appears only after every expected object exists.
+3. An objective pins the branch and base SHA. D1 records the job before the Worker dispatches a fresh GitHub Actions runner in the Slopworks control repository. The build job fetches the project read-only, checks the pinned contract and runs Codex and Playwright. It uploads a Git bundle and evidence to a private R2 bucket. Each object has a 64 MiB limit and the diff has a 400,000 character limit. A review appears only after every expected object exists.
 4. Approval can wait indefinitely. D1 stores each transition in a versioned transaction. A second simultaneous decision cannot claim the same review. Redirects import the previous bundle and reuse its original base. The previous review remains available if a redirect fails.
 5. **Publish to GitHub** starts a separate job with write access. It never runs project commands or Codex. It checks the SHA, single parent, diff, file allowlist and modes, then pushes the exact commit with a lease on the original SHA. The Worker reads the remote branch before marking it approved. This is a direct fast-forward to the configured branch. Push-triggered automations may run. Use a project that permits direct updates. Required PR policies can block publication.
 
@@ -14,7 +14,7 @@ One job runs at a time. The **Stop** button invalidates the build immediately. T
 
 ## Provisioning
 
-Use a private Slopworks repository on GitHub with `main` as its default branch, GitHub Actions enabled and support for environment secrets. Keep control of that repository separate from agent projects. The builder should never be able to modify this workflow. Restrict changes to `main` and restrict both environments to that branch. Keep the Tailwind Plus source private.
+Use a Slopworks repository you control on GitHub with `main` as its default branch, GitHub Actions enabled and support for environment secrets. Keep control of that repository separate from agent projects. The builder should never be able to modify this workflow. Restrict changes to `main` and restrict both environments to that branch. The source repository can be public while the feed and its evidence stay private. On a public repository, treat workflow logs as public. Keep job inputs limited to the random job ID and role, and keep project details and errors in the authenticated feed. Use a private control repository if the existence or timing of runs is sensitive.
 
 ### Cloudflare
 
@@ -51,7 +51,7 @@ Use dedicated, expiring, fine-grained tokens. Limit target access to the reposit
 | Worker secret | Scope |
 | --- | --- |
 | `READ_TOKEN` | GitHub Contents read on target repositories |
-| `DISPATCH_TOKEN` | GitHub Actions write on the private control repository for [workflow dispatch](https://docs.github.com/en/rest/actions/workflows#create-a-workflow-dispatch-event) |
+| `DISPATCH_TOKEN` | GitHub Actions write on the control repository for [workflow dispatch](https://docs.github.com/en/rest/actions/workflows#create-a-workflow-dispatch-event) |
 | `BUILD_SECRET` | Random bearer secret shared only with the build environment |
 | `PUBLISH_SECRET` | Different random bearer secret shared only with the publish environment |
 
@@ -70,7 +70,7 @@ Review billing limits for Actions, model calls and Cloudflare. The time limit in
 
 ### Deploy and check
 
-Commit the workflow to the private control repository first. Run the migration and deploy the local build with the production configuration. The Worker denies access by default while secrets are missing. Enter the secrets at Wrangler's prompts.
+Commit the workflow to the control repository first. Run the migration and deploy the local build with the production configuration. The Worker denies access by default while secrets are missing. Enter the secrets at Wrangler's prompts.
 
 ```sh
 pnpm install --frozen-lockfile
