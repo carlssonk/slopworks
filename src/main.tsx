@@ -1,7 +1,7 @@
-import { Input } from './catalyst/input'
-import { Select } from './catalyst/select'
-import { Button } from './catalyst/button'
-import { Textarea } from './catalyst/textarea'
+import { Input } from '@/components/ui/input'
+import { NativeSelect } from '@/components/ui/native-select'
+import { Button } from '@/components/ui/button'
+import { Textarea } from '@/components/ui/textarea'
 import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
@@ -132,6 +132,7 @@ function App() {
   }
   if (!state) return <p className="initial">{error || 'Opening Slopworks…'}</p>
   const { projects, runs, cloud, preview } = state
+  const agent = preview ? 'Sample agent' : (state.agent ?? 'Coding agent')
   const active = runs.find(busy)
   const reviews = runs.filter((r) => r.status === 'review' && r.id !== active?.parent)
   const available = projects.filter((p) => !reviews.some((r) => r.project === p.id))
@@ -166,6 +167,7 @@ function App() {
         history={revisionHistory(r, runs)}
         project={choose(r.project)}
         preview={preview}
+        agent={agent}
         locked={sending || !!active}
         act={async (candidate, action, reason, region, moment) => {
           const ok = await send(
@@ -302,7 +304,7 @@ function App() {
           <div className="between heading">
             <h1>{page}</h1>
             {page === 'Projects' && (
-              <Button color="slopworks" onClick={() => setModal('connect')}>
+              <Button onClick={() => setModal('connect')}>
                 <Plus />
                 Connect project
               </Button>
@@ -336,7 +338,7 @@ function App() {
                 </div>
                 {active.status !== 'publishing' && (
                   <Button
-                    outline
+                    variant="outline"
                     onClick={() => send('runs/' + active.id, { action: 'cancel' }, 'Stopping run')}
                   >
                     <Square />
@@ -375,11 +377,11 @@ function App() {
                       : 'Your next verified change will appear here.'}
                 </p>
                 {!projects.length ? (
-                  <Button color="slopworks" onClick={() => setModal('connect')}>
+                  <Button onClick={() => setModal('connect')}>
                     <Plus /> Connect project
                   </Button>
                 ) : (
-                  <Button outline onClick={() => go('Activity')}>
+                  <Button variant="outline" onClick={() => go('Activity')}>
                     <History />
                     View activity
                   </Button>
@@ -428,7 +430,7 @@ function App() {
                   <ProjectIcon project={p} />
                   {p.name}
                 </h2>
-                <Button outline onClick={() => go('Review feed', p.id)}>
+                <Button variant="outline" onClick={() => go('Review feed', p.id)}>
                   Open feed
                   <ArrowUpRight />
                 </Button>
@@ -501,7 +503,7 @@ function App() {
                   project's branch.
                 </p>
                 <Button
-                  outline
+                  variant="outline"
                   disabled={sending || !!active}
                   onClick={() =>
                     send('projects/' + p.id + '/reload', {}, 'Project settings reloaded')
@@ -516,14 +518,14 @@ function App() {
           <section className="card project">
             <h2 className="row">
               <Bot />
-              Codex
+              {agent}
             </h2>
             <p>
               {preview
                 ? 'Local cloud preview. Uses scripted edits and a disposable Git repository.'
                 : cloud
                   ? 'One isolated GitHub Actions job at a time. The builder reads the repository. A separate job can publish your approved commit.'
-                  : 'One local builder at a time. Uses the Codex CLI and your account.'}{' '}
+                  : 'One local builder at a time. Configure the agent when starting the server.'}{' '}
               Only editable files are supplied as source.
             </p>
             <form
@@ -548,7 +550,7 @@ function App() {
                 />
               </label>
               <div className="row">
-                <Button type="submit" outline disabled={sending}>
+                <Button type="submit" variant="outline" disabled={sending}>
                   Save settings
                 </Button>
               </div>
@@ -577,7 +579,7 @@ function App() {
             <hr />
             <label className="gap-2 font-medium">
               Review actions on desktop
-              <Select
+              <NativeSelect
                 value={actionsBelow ? 'below' : 'beside'}
                 onChange={(e) => {
                   setActionsBelow(e.target.value === 'below')
@@ -590,7 +592,7 @@ function App() {
               >
                 <option value="beside">Beside the preview</option>
                 <option value="below">Below the preview</option>
-              </Select>
+              </NativeSelect>
             </label>
           </div>
         </Modal>
@@ -632,7 +634,7 @@ function App() {
               />
             </label>
             <div className="end">
-              <Button type="submit" color="slopworks" disabled={sending}>
+              <Button type="submit" disabled={sending}>
                 Connect project
               </Button>
             </div>
@@ -657,13 +659,13 @@ function App() {
           >
             <label>
               Project
-              <Select value={target} onChange={(e) => setTarget(e.target.value)}>
+              <NativeSelect value={target} onChange={(e) => setTarget(e.target.value)}>
                 {projects.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.name}
                   </option>
                 ))}
-              </Select>
+              </NativeSelect>
             </label>
             {actionable ? (
               <>
@@ -688,10 +690,9 @@ function App() {
                     'This preview applies a scripted edit to the sample repository.'
                   ) : (
                     <>
-                      Codex receives {actionable.editable.join(', ')}, the project configuration and
-                      this objective. Uses{' '}
-                      {cloud ? 'the cloud API key' : 'your local Codex account'} with a{' '}
-                      {state.timeout} minute time limit.
+                      {agent} receives {actionable.editable.join(', ')}, the project configuration
+                      and this objective. Time limit of {state.timeout} minutes. Provider charges
+                      may apply.
                     </>
                   )}
                 </p>
@@ -702,9 +703,9 @@ function App() {
                   </p>
                 )}
                 <div className="end">
-                  <Button type="submit" color="slopworks" disabled={sending}>
+                  <Button type="submit" disabled={sending}>
                     <Terminal />
-                    {preview ? 'Run sample' : 'Start with Codex'}
+                    {preview ? 'Run sample' : 'Start run'}
                   </Button>
                 </div>
               </>
@@ -715,12 +716,11 @@ function App() {
                   reject it first.
                 </p>
                 <div className="end">
-                  <Button outline type="button" onClick={() => setModal('connect')}>
+                  <Button variant="outline" type="button" onClick={() => setModal('connect')}>
                     Connect another project
                   </Button>
                   <Button
                     type="button"
-                    color="slopworks"
                     onClick={() => {
                       setModal('')
                       go('Review feed', target)

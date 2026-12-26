@@ -2,6 +2,7 @@
   "name": "slopworks-local",
   "type": "module",
   "private": true,
+  "license": "MIT",
   "packageManager": "pnpm@10.24.0",
   "engines": {
     "node": ">=24"
@@ -18,8 +19,8 @@
   },
   "dependencies": {
     "@fontsource-variable/inter": "^6.0.0",
-    "@headlessui/react": "^2.2.10",
     "@hono/node-server": "^2.2.0",
+    "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "hono": "^5.0.6",
     "jose": "^6.3.1",
@@ -27,6 +28,7 @@
     "playwright": "1.66.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
+    "tailwind-merge": "^3.7.3",
     "yaml": "^2.9.1",
     "zod": "^4.6.7"
   },

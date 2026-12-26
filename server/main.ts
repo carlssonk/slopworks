@@ -2,6 +2,7 @@ import { serve } from '@hono/node-server'
 import { resolve, join } from 'node:path'
 import { mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
 import { example } from './examples.ts'
+import { commandBuilder } from './builder.ts'
 import { Store } from './store.ts'
 import { api } from './api.ts'
 
@@ -28,7 +29,11 @@ if (existsSync(lock)) {
 }
 writeFileSync(lock, String(process.pid), { flag: 'wx' })
 process.on('exit', () => rmSync(lock, { force: true }))
-const store = new Store(dir)
+const command = process.env.SLOPWORKS_BUILDER
+const store = command
+  ? new Store(dir, commandBuilder(command, process.env.SLOPWORKS_BUILDER_KEY))
+  : new Store(dir)
+delete process.env.SLOPWORKS_BUILDER_KEY
 for (const signal of ['SIGINT', 'SIGTERM'] as const)
   process.once(signal, () => {
     store.current?.controller.abort('Runner stopped.')

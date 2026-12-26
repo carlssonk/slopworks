@@ -1,4 +1,4 @@
-import { codexBuilder } from '../server/builder.ts'
+import { codexBuilder, commandBuilder } from '../server/builder.ts'
 import { executeJob } from './runner.ts'
 
 function required(name: string) {
@@ -10,6 +10,7 @@ const role = required('JOB_ROLE')
 if (role !== 'build' && role !== 'publish') throw new Error('Invalid role.')
 const origin = new URL(required('SLOPWORKS_URL'))
 if (origin.protocol !== 'https:') throw new Error('Use HTTPS for the Worker.')
+const command = process.env.SLOPWORKS_BUILDER
 const options = {
   url: origin.origin,
   role: role as 'build' | 'publish',
@@ -17,7 +18,12 @@ const options = {
   secret: required('RUNNER_SECRET'),
   token: required('PROJECT_TOKEN'),
   access: { id: required('ACCESS_CLIENT_ID'), secret: required('ACCESS_CLIENT_SECRET') },
-  builder: role === 'build' ? codexBuilder(required('CODEX_API_KEY')) : undefined,
+  builder:
+    role !== 'build'
+      ? undefined
+      : command
+        ? commandBuilder(command, process.env.SLOPWORKS_BUILDER_KEY)
+        : codexBuilder(required('CODEX_API_KEY')),
 }
 for (const key of [
   'ACCESS_CLIENT_ID',
@@ -25,6 +31,7 @@ for (const key of [
   'PROJECT_TOKEN',
   'RUNNER_SECRET',
   'CODEX_API_KEY',
+  'SLOPWORKS_BUILDER_KEY',
 ])
   delete process.env[key]
 // The runner sends detailed errors to the private feed. Project output can

@@ -15,6 +15,11 @@
   --accent: light-dark(#cf1143, #ff3b64);
   --hot: #f32451;
   --muted: light-dark(#63636b, #aaaab2);
+  --primary: light-dark(#df1444, var(--hot));
+  --primary-foreground: #fff;
+  --field: light-dark(transparent, rgb(255 255 255 / 5%));
+  --input: light-dark(rgb(24 24 27 / 12%), rgb(255 255 255 / 12%));
+  --radius: 7px;
   --green: light-dark(#097655, #55d9ac);
   color: var(--text);
   background: var(--bg);
@@ -48,7 +53,7 @@ button,
 select {
   cursor: pointer;
 }
-button:where(:not([data-catalyst])) {
+button:where(:not([data-slot='button'])) {
   font-weight: 550;
   display: inline-flex;
   align-items: center;
@@ -63,7 +68,7 @@ button:where(:not([data-catalyst])) {
 
   transition: background 0.12s;
 }
-button:where(:not([data-catalyst])):hover {
+button:where(:not([data-slot='button'])):hover {
   background: var(--soft);
 }
 button:disabled {

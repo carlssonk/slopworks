@@ -30,7 +30,7 @@ export function api(store: Store, port: number) {
     await next()
   })
   app.onError((e, c) => c.json({ error: errorText(e) }, 400))
-  app.get('/api/state', (c) => c.json(store.state))
+  app.get('/api/state', (c) => c.json({ ...store.state, agent: store.agent }))
   app.post('/api/projects', async (c) => {
     const { path } = z.object({ path: z.string().min(1) }).parse(await c.req.json())
     return c.json(store.add(path))

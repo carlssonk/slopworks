@@ -1,5 +1,5 @@
-import { Button } from './catalyst/button'
-import { Textarea } from './catalyst/textarea'
+import { Button } from '@/components/ui/button'
+import { Textarea } from '@/components/ui/textarea'
 import { useState, useRef } from 'react'
 import {
   Check,
@@ -36,12 +36,14 @@ import { RevisionPicker } from './RevisionPicker'
 export function Review({
   initial,
   preview,
+  agent,
   history,
   project,
   locked,
   act,
 }: {
   preview?: boolean
+  agent: string
   initial: Run
   history: Run[]
   project: Project
@@ -544,17 +546,19 @@ export function Review({
                 </label>
                 {redirect && (
                   <p>
-                    {preview
-                      ? 'Runs a scripted edit on the sample repository.'
-                      : moment
-                        ? 'Sends the attached frame, timestamp, feedback and editable files to Codex.'
-                        : region
-                          ? 'Sends the full screenshot, selection, feedback and editable files to Codex.'
-                          : 'Sends feedback and editable files to Codex.'}{' '}
-                    {!preview &&
-                      (project.github
-                        ? 'Uses the cloud API key.'
-                        : 'Uses your local Codex account.')}
+                    {preview ? (
+                      'Runs a scripted edit on the sample repository.'
+                    ) : (
+                      <>
+                        {agent} receives{' '}
+                        {moment
+                          ? 'the attached frame, timestamp, '
+                          : region
+                            ? 'the full screenshot, selection, '
+                            : ''}
+                        feedback and editable files. Provider charges may apply.
+                      </>
+                    )}
                   </p>
                 )}
               </>
@@ -577,14 +581,10 @@ export function Review({
               </>
             )}
             <div className="end">
-              <Button outline type="button" onClick={closeDecision}>
+              <Button variant="outline" type="button" onClick={closeDecision}>
                 Cancel
               </Button>
-              <Button
-                type="submit"
-                color="slopworks"
-                disabled={locked || (feedback && !reason.trim())}
-              >
+              <Button type="submit" disabled={locked || (feedback && !reason.trim())}>
                 {panel === 'redirect'
                   ? 'Start revision'
                   : panel === 'reject'

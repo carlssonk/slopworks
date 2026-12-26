@@ -1,0 +1,2 @@
+export const fieldStyles =
+  'w-full min-w-0 rounded-md border border-input bg-field px-[13px] py-[9px] text-base/6 text-foreground shadow-xs transition-[color,box-shadow,border-color] outline-none selection:bg-primary selection:text-primary-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/25 disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 sm:px-[11px] sm:py-[5px] sm:text-sm/6'

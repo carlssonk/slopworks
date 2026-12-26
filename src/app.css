@@ -4,10 +4,34 @@
 @import './style.css' layer(components);
 @import 'tailwindcss/utilities.css' layer(utilities) source(none);
 @source './**/*.tsx';
+@source './components/ui/*.ts';
 
 @custom-variant dark (&:where(.dark, .dark *));
 @theme {
   --text-sm: 13px;
   --text-base: 14px;
   --spacing: 4px;
+}
+
+@theme inline {
+  --color-background: var(--bg);
+  --color-foreground: var(--text);
+  --color-card: var(--panel);
+  --color-card-foreground: var(--text);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--soft);
+  --color-secondary-foreground: var(--text);
+  --color-muted: var(--soft);
+  --color-muted-foreground: var(--muted);
+  --color-accent: var(--hover);
+  --color-accent-foreground: var(--text);
+  --color-destructive: var(--accent);
+  --color-border: var(--line);
+  --color-input: var(--input);
+  --color-field: var(--field);
+  --color-ring: var(--accent);
+  --radius-sm: calc(var(--radius) - 2px);
+  --radius-md: var(--radius);
+  --radius-lg: calc(var(--radius) + 2px);
 }

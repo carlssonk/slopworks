@@ -93,6 +93,7 @@ export function application({ source, authenticate }: Services) {
       runs: state.runs,
       timeout: state.timeout,
       cloud: true,
+      agent: 'Cloud agent',
     })
   })
   app.post('/api/settings', async (c) => {
@@ -171,7 +172,7 @@ export function application({ source, authenticate }: Services) {
       branch: p.github!.branch,
       base: await source.head(p),
       revision: 1,
-      provider: 'Codex',
+      provider: 'Cloud agent',
       status: 'building',
       recording: p.runner
         ? { kind: p.runner.kind, seed: p.runner.kind === 'game' ? p.runner.seed : undefined }

@@ -50,7 +50,7 @@ export interface Run {
   project: string
   goal: string
   criteria: string
-  provider: 'Sample' | 'Codex'
+  provider: 'Sample' | 'Codex' | 'External agent' | 'Cloud agent'
   time: number
   status: Status
   branch: string
@@ -70,6 +70,7 @@ export interface Run {
   error?: string
 }
 export interface State {
+  agent?: Run['provider']
   cloud?: boolean
   preview?: boolean
   projects: Project[]

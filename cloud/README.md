@@ -1,14 +1,14 @@
 # Private cloud deployment
 
-Run `pnpm cloud:demo` for the [local cloud preview](http://127.0.0.1:4319). Each launch starts the bundled Worker with local D1 and R2, a disposable Git remote and a scripted change to Trail log. Try a redirect to turn the highlight orange, then approve. The preview simulates Access, GitHub's API, Actions dispatch and Codex. Git, Chromium, recordings, review decisions and the push to the temporary remote are real. No external account is required. The preview resets on restart.
+Run `pnpm cloud:demo` for the [local cloud preview](http://127.0.0.1:4319). Each launch starts the bundled Worker with local D1 and R2, a disposable Git remote and a scripted change to Trail log. Try a redirect to turn the highlight orange, then approve. The preview simulates Access, GitHub's API, Actions dispatch and the coding agent. Git, Chromium, recordings, review decisions and the push to the temporary remote are real. No external account is required. The preview resets on restart.
 
 ## How a live run works
 
 1. Cloudflare Access authenticates the owner. The Worker checks the signed token, audience, issuer, expiration and email before serving the app, API or media. Build and publish jobs have separate credentials limited to job routes.
 2. Connect an allowed GitHub repository by `owner/repository`. The Worker reads the default branch and its committed `.slopworks/project.yaml`. Review the contract under **Projects**. Use **Reload settings** after changing it.
-3. An objective pins the branch and base SHA. D1 records the job before the Worker dispatches a fresh GitHub Actions runner in the Slopworks control repository. The build job fetches the project read-only, checks the pinned contract and runs Codex and Playwright. It uploads a Git bundle and evidence to a private R2 bucket. Each object has a 64 MiB limit and the diff has a 400,000 character limit. A review appears only after every expected object exists.
+3. An objective pins the branch and base SHA. D1 records the job before the Worker dispatches a fresh GitHub Actions runner in the Slopworks control repository. The build job fetches the project read-only, checks the pinned contract and runs the configured agent and Playwright. It uploads a Git bundle and evidence to a private R2 bucket. Each object has a 64 MiB limit and the diff has a 400,000 character limit. A review appears only after every expected object exists.
 4. Approval can wait indefinitely. D1 stores each transition in a versioned transaction. A second simultaneous decision cannot claim the same review. Redirects import the previous bundle and reuse its original base. The previous review remains available if a redirect fails.
-5. **Publish to GitHub** starts a separate job with write access. It never runs project commands or Codex. It checks the SHA, single parent, diff, file allowlist and modes, then pushes the exact commit with a lease on the original SHA. The Worker reads the remote branch before marking it approved. This is a direct fast-forward to the configured branch. Push-triggered automations may run. Use a project that permits direct updates. Required PR policies can block publication.
+5. **Publish to GitHub** starts a separate job with write access. It never runs project commands or the coding agent. It checks the SHA, single parent, diff, file allowlist and modes, then pushes the exact commit with a lease on the original SHA. The Worker reads the remote branch before marking it approved. This is a direct fast-forward to the configured branch. Push-triggered automations may run. Use a project that permits direct updates. Required PR policies can block publication.
 
 One job runs at a time. The **Stop** button invalidates the build immediately. The runner polls every three seconds and aborts active work. A queued VM may finish setup and a synchronous Git operation may finish before the stop takes effect. Publication cannot be cancelled from the feed once approved.
 
@@ -64,7 +64,9 @@ In the control repository, set the Actions variable `SLOPWORKS_URL` to the HTTPS
 | `RUNNER_SECRET` | Value of BUILD_SECRET | Value of PUBLISH_SECRET |
 | `ACCESS_CLIENT_ID`, `ACCESS_CLIENT_SECRET` | Build service token | Separate publish service token |
 | `PROJECT_TOKEN` | Target Contents read | Target Contents read and write |
-| `CODEX_API_KEY` | Dedicated [Codex API key](https://learn.chatgpt.com/docs/non-interactive-mode) | Omit |
+| `CODEX_API_KEY` | For the built-in adapter only, a dedicated [Codex API key](https://learn.chatgpt.com/docs/non-interactive-mode) | Omit |
+
+For another provider, commit a trusted executable [adapter](../docs/guide.md#choose-a-coding-agent) to the control repository. Set the Actions variable `SLOPWORKS_BUILDER` to the executable path relative to the control repo root. Supply `SLOPWORKS_BUILDER_KEY` as a **build** environment secret if needed. Omit `CODEX_API_KEY` in this configuration. Install any adapter dependencies in the build job before running `cloud/remote.ts`. Never load the adapter from an agent project.
 
 Review billing limits for Actions, model calls and Cloudflare. The time limit in **Agents** applies after the build job claims its assignment. The initial deadline allows up to five extra minutes for setup. Publication has ten minutes. Timeouts cannot enforce a dollar limit.
 

@@ -38,6 +38,9 @@ export class Store {
     }
     this.save()
   }
+  get agent() {
+    return this.builder === codex ? 'Codex' : 'External agent'
+  }
   save() {
     writeFileSync(this.file + '.tmp', JSON.stringify(this.state), { mode: 0o600 })
     renameSync(this.file + '.tmp', this.file)
@@ -155,7 +158,7 @@ export class Store {
         : undefined,
       parent,
       revision: old ? old.revision + 1 : 1,
-      provider: sample ? 'Sample' : 'Codex',
+      provider: sample ? 'Sample' : this.agent,
       time: Date.now(),
       status: 'building',
     }

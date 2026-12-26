@@ -428,7 +428,7 @@ test('browser can compare, redirect, approve and start another objective', async
   })
   await click('New objective')
   await page.getByLabel('What should change?').fill('Make the title red')
-  await click('Start with Codex')
+  await click('Start run')
   await page.getByRole('heading', { name: 'Make the title red' }).waitFor()
   await click('Reject')
   await page.getByRole('textbox').fill('Keep the original color')

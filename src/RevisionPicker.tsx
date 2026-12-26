@@ -1,5 +1,5 @@
 import { ChevronLeft, ChevronRight } from 'lucide-react'
-import { Select } from './catalyst/select'
+import { NativeSelect } from '@/components/ui/native-select'
 import type { Run } from './model'
 
 export function RevisionPicker({
@@ -28,11 +28,12 @@ export function RevisionPicker({
       >
         <ChevronLeft />
       </button>
-      <Select
+      <NativeSelect
         aria-label="Revision"
         value={selected.id}
         onChange={(e) => onChange(e.target.value)}
-        className="min-w-[100px] tabular-nums [&_select]:text-[13px] [&_select]:font-medium [&_select]:py-1"
+        size="sm"
+        className="min-w-[100px] tabular-nums"
       >
         {history.map((r, i) => (
           <option key={r.id} value={r.id}>
@@ -40,7 +41,7 @@ export function RevisionPicker({
             {i === 0 ? ' · Latest' : ''}
           </option>
         ))}
-      </Select>
+      </NativeSelect>
       <button
         className={arrow}
         aria-label="Next revision"
