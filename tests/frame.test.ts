@@ -185,8 +185,53 @@ test('browser can compare, redirect, approve and start another objective', async
       const actions = viewer.querySelector('.actions')!.getBoundingClientRect()
       if (actions.left >= preview.right && actions.top < preview.bottom) return 'beside'
       if (actions.top >= preview.bottom && actions.left < preview.right) return 'below'
+      const image = viewer.querySelector('.viewport')!.getBoundingClientRect()
+      if (
+        actions.left >= image.right &&
+        actions.right <= preview.right &&
+        actions.bottom <= preview.bottom
+      )
+        return 'inside'
       return 'overlap'
     })
+  const assertFits = async () => {
+    const overflow = await page
+      .getByRole('article')
+      .first()
+      .evaluate((card) => {
+        const area = card.getBoundingClientRect()
+        const header = document.querySelector('.feed-heading')!.getBoundingClientRect()
+        const nav = document.querySelector('nav')!.getBoundingClientRect()
+        const bottom =
+          getComputedStyle(document.querySelector('nav')!).position === 'fixed'
+            ? nav.top
+            : innerHeight
+        if (area.top < header.bottom - 1 || area.bottom > bottom + 1) return 'card'
+        for (const element of card.querySelectorAll(
+          '.post button, .post select, .viewport, .proof, .meta, .caption, .evidence',
+        )) {
+          const rect = element.getBoundingClientRect()
+          if (!rect.height) continue
+          if (
+            rect.top < area.top - 1 ||
+            rect.bottom > area.bottom + 1 ||
+            rect.right > innerWidth ||
+            rect.left < 0
+          )
+            return element.outerHTML.slice(0, 100)
+          if (
+            element.matches('button:enabled, select:enabled') &&
+            !element.contains(
+              document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2),
+            )
+          )
+            return 'Covered ' + element.outerHTML.slice(0, 100)
+        }
+        return null
+      })
+    assert.equal(overflow, null, JSON.stringify(page.viewportSize()))
+  }
+  await assertFits()
   assert.equal(await layout(), 'beside')
   assert.equal(await theme.count(), 0)
   assert.equal(await scheme(), 'dark')
@@ -196,6 +241,7 @@ test('browser can compare, redirect, approve and start another objective', async
   await placement.selectOption('below')
   await page.reload()
   assert.equal(await layout(), 'below')
+  await assertFits()
   assert.equal(await scheme(), 'light')
   await click('Settings')
   assert.equal(await theme.getAttribute('aria-checked'), 'false')
@@ -213,9 +259,10 @@ test('browser can compare, redirect, approve and start another objective', async
   await page.keyboard.press('Escape')
   await click('After')
   await click('Redirect')
-  await page.getByRole('textbox').fill('Make the heading golden')
+  const request = 'Make the heading golden' + ' and preserve the rest of the design'.repeat(30)
+  await page.getByRole('textbox').fill(request)
   await click('Start revision')
-  await page.getByText('Make the heading golden', { exact: true }).waitFor()
+  await page.getByText(request, { exact: true }).waitFor()
   assert.equal(run.status, 'revised')
   const revision = store.state.runs[0]
   assert.equal(revision.revision, 2)
@@ -226,8 +273,20 @@ test('browser can compare, redirect, approve and start another objective', async
   await click('Mobile')
   await click('Split')
   await page.getByRole('slider').fill('57')
-  await page.setViewportSize({ width: 390, height: 844 })
-  assert.equal(await layout(), 'below')
+  assert.equal(await page.locator('pre').count(), 0)
+  for (const [width, height] of [
+    [320, 568],
+    [568, 320],
+    [812, 375],
+    [390, 844],
+  ]) {
+    await page.setViewportSize({ width, height })
+    await assertFits()
+  }
+  assert.equal(await layout(), 'inside')
+  await click('View full description')
+  assert.ok((await page.getByRole('dialog').innerText()).includes(request))
+  await click('Close')
   await click('Settings')
   assert.equal(await theme.isVisible(), true)
   assert.equal(await placement.isVisible(), false)
@@ -235,6 +294,8 @@ test('browser can compare, redirect, approve and start another objective', async
   const top = () =>
     page.locator('.stage').evaluate((el) => el.getBoundingClientRect().top + scrollY)
   const position = await top()
+  await click('View diff')
+  await assertFits()
   await click('Previous revision')
   assert.equal(await top(), position)
   assert.equal(await picker.inputValue(), run.id)
@@ -242,12 +303,15 @@ test('browser can compare, redirect, approve and start another objective', async
     await page.locator('.viewport img').last().getAttribute('src'),
     '/api/media/' + run.id + '/mobile-after.png',
   )
-  assert.equal(await page.getByRole('slider').inputValue(), '57')
   assert.doesNotMatch(await page.locator('pre').innerText(), /color:gold/)
+  await assertFits()
+  await click('Close panel')
+  assert.equal(await page.getByRole('slider').inputValue(), '57')
   assert.equal(await page.getByRole('button', { name: /Approve|Reject|Redirect/ }).count(), 0)
   assert.equal(await page.getByText('Make the heading golden').count(), 0)
   assert.throws(() => store.decide(run.id, 'approve', ''))
   await page.getByRole('button', { name: /checks passed/ }).click()
+  await assertFits()
   assert.ok((await page.locator('.details').innerText()).includes(run.candidate!.slice(0, 8)))
   await click('Expand comparison')
   await page.getByRole('dialog').getByLabel('Revision', { exact: true }).selectOption(revision.id)
@@ -293,6 +357,7 @@ test('browser can compare, redirect, approve and start another objective', async
   assert.equal(await page.getByRole('button', { name: 'Approve' }).count(), 0)
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375)
   const first = page.getByRole('article').first()
+  await assertFits()
   const decision = first.locator('.decision')
   await decision.evaluate((el) => el.scrollIntoView({ block: 'end', behavior: 'instant' }))
   const bounds = await decision.boundingBox()

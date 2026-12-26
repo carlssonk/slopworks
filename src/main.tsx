@@ -247,27 +247,35 @@ function App() {
         data-actions={actionsBelow ? 'below' : 'beside'}
         className={page === 'Review feed' ? 'feed' : ''}
       >
-        {page === 'Review feed' && !current ? (
+        {page === 'Review feed' ? (
           <div className="feed-heading">
-            <h1 className="sr-only">Review feed</h1>
-            {selectedProject && (
-              <button className="project-filter" onClick={() => go('Review feed')}>
-                {selectedProject.name}
-                <X />
+            {current ? (
+              <button className="plain back" onClick={() => go('Activity')}>
+                <ArrowLeft /> Activity
               </button>
+            ) : (
+              <>
+                <h1 className="sr-only">Review feed</h1>
+                {selectedProject && (
+                  <button className="project-filter" onClick={() => go('Review feed')}>
+                    <span className="truncate">{selectedProject.name}</span>
+                    <X />
+                  </button>
+                )}
+                <div className="feed-tabs">
+                  <button aria-pressed={!reviewed} onClick={() => showReviewed(false)}>
+                    For review
+                  </button>
+                  <button aria-pressed={reviewed} onClick={() => showReviewed(true)}>
+                    Reviewed
+                  </button>
+                </div>
+              </>
             )}
-            <div className="feed-tabs">
-              <button aria-pressed={!reviewed} onClick={() => showReviewed(false)}>
-                For review
-              </button>
-              <button aria-pressed={reviewed} onClick={() => showReviewed(true)}>
-                Reviewed
-              </button>
-            </div>
           </div>
         ) : (
           <div className="between heading">
-            <h1>{current ? 'Review' : page}</h1>
+            <h1>{page}</h1>
             {page === 'Projects' && (
               <Button color="frame" onClick={() => setModal('connect')}>
                 <Plus />
@@ -289,11 +297,6 @@ function App() {
             <CircleCheck />
             {notice}
           </div>
-        )}
-        {current && (
-          <button className="plain back" onClick={() => go('Activity')}>
-            <ArrowLeft /> Activity
-          </button>
         )}
         {page === 'Review feed' && (
           <>

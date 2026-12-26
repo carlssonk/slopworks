@@ -1,9 +1,10 @@
 import { Button } from './catalyst/button'
 import { Textarea } from './catalyst/textarea'
-import { useState, useRef, useEffect } from 'react'
+import { useState } from 'react'
 import {
   Check,
   ChevronDown,
+  ChevronRight,
   ChevronsLeftRight,
   CircleCheck,
   Columns2,
@@ -43,11 +44,7 @@ export function Review({
   )
   const [split, setSplit] = useState(40)
   const [panel, setPanel] = useState('')
-  const panelRef = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    if (panel === 'checks' || panel === 'diff')
-      panelRef.current?.firstElementChild?.scrollIntoView({ block: 'nearest' })
-  }, [panel])
+  const evidence = panel === 'checks' || panel === 'diff'
   const [expanded, setExpanded] = useState(false)
   const [reason, setReason] = useState('')
   const feedback = panel === 'redirect' || panel === 'reject'
@@ -62,11 +59,33 @@ export function Review({
   const picker = history.length > 1 && (
     <RevisionPicker history={history} selected={run} onChange={viewRevision} />
   )
+  const description = (
+    <>
+      <h2>{run.goal}</h2>
+      {run.feedback && (
+        <p>
+          <b>v{run.revision} request</b> <span>{run.feedback}</span>
+        </p>
+      )}
+      {run.reason && (
+        <p>
+          <b>Reason</b> {run.reason}
+        </p>
+      )}
+    </>
+  )
   const controls = (
     <div className="controls row">
       <div className="seg">
         {['Before', 'Split', 'After'].map((m) => (
-          <button key={m} aria-pressed={mode === m} onClick={() => setMode(m)}>
+          <button
+            key={m}
+            aria-pressed={mode === m}
+            onClick={() => {
+              if (evidence && !expanded) setPanel('')
+              setMode(m)
+            }}
+          >
             {m === 'Split' && <Columns2 />}
             {m}
           </button>
@@ -79,7 +98,10 @@ export function Review({
             className="icon"
             aria-label={d === 'desktop' ? 'Desktop' : 'Mobile'}
             aria-pressed={device === d}
-            onClick={() => setDevice(d)}
+            onClick={() => {
+              if (evidence && !expanded) setPanel('')
+              setDevice(d)
+            }}
           >
             {d === 'desktop' ? <Monitor /> : <Smartphone />}
           </button>
@@ -94,13 +116,19 @@ export function Review({
   )
   const comparison = (
     <div className={'stage ' + device}>
-      {device === 'mobile' && (
+      {(device === 'mobile' || !expanded) && (
         <img
           className="backdrop"
           alt=""
           draggable={false}
           src={
-            '/api/media/' + run.id + '/mobile-' + (mode === 'Before' ? 'before' : 'after') + '.png'
+            '/api/media/' +
+            run.id +
+            '/' +
+            device +
+            '-' +
+            (mode === 'Before' ? 'before' : 'after') +
+            '.png'
           }
         />
       )}
@@ -145,39 +173,81 @@ export function Review({
     </div>
   )
   return (
-    <article className="review" tabIndex={-1} aria-label={run.goal}>
+    <article
+      className="review"
+      tabIndex={-1}
+      aria-label={run.goal}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape' && !expanded && evidence) setPanel('')
+      }}
+    >
       <div className="post">
         <div className="viewer">
           {controls}
-          {comparison}
+          <div className="media">
+            <div className="capture" inert={evidence}>
+              {comparison}
+            </div>
+            {evidence && (
+              <div className="evidence" key={run.id}>
+                <div className="between">
+                  <strong>
+                    {panel === 'checks' ? 'Checks' : 'Diff'} · v{run.revision}
+                  </strong>
+                  <button className="icon" aria-label="Close panel" onClick={() => setPanel('')}>
+                    <X />
+                  </button>
+                </div>
+
+                {panel === 'checks' && (
+                  <section className="details" tabIndex={0}>
+                    {run.checks?.map((c) => (
+                      <div key={c} className="row">
+                        <Check />
+                        {c}
+                      </div>
+                    ))}
+                    <p>
+                      Static Chromium captures at 1280 × 580 and 390 × 844. JavaScript,
+                      interactions, accessibility and performance are untested.
+                    </p>
+                    <code>
+                      {run.base.slice(0, 8)} → {run.candidate?.slice(0, 8)}
+                    </code>
+                  </section>
+                )}
+                {panel === 'diff' && <pre tabIndex={0}>{run.diff}</pre>}
+              </div>
+            )}
+          </div>
           <div className="actions">
             {actionable && (
               <>
                 <button className="approve" disabled={locked} onClick={() => toggle('approve')}>
-                  <span>
+                  <span className="action-icon">
                     <Check />
                   </span>
-                  Approve
+                  <span className="action-label">Approve</span>
                 </button>
                 <button disabled={locked} onClick={() => toggle('redirect')}>
-                  <span>
+                  <span className="action-icon">
                     <MessageCircle />
                   </span>
-                  Redirect
+                  <span className="action-label">Redirect</span>
                 </button>
                 <button className="reject" disabled={locked} onClick={() => toggle('reject')}>
-                  <span>
+                  <span className="action-icon">
                     <X />
                   </span>
-                  Reject
+                  <span className="action-label">Reject</span>
                 </button>
               </>
             )}
             <button aria-expanded={panel === 'diff'} onClick={() => toggle('diff')}>
-              <span>
+              <span className="action-icon">
                 <CodeXml />
               </span>
-              View diff
+              <span className="action-label">View diff</span>
             </button>
           </div>
         </div>
@@ -199,18 +269,24 @@ export function Review({
           {picker || <span className="version">v{run.revision}</span>}
         </div>
         <div className="caption">
-          <h2>{run.goal}</h2>
-          {run.feedback && (
-            <p>
-              <b>v{run.revision} request</b> <span>{run.feedback}</span>
-            </p>
-          )}
-          {run.reason && (
-            <p>
-              <b>Reason</b> {run.reason}
-            </p>
-          )}
+          {description}
+          <button
+            className="icon"
+            aria-haspopup="dialog"
+            aria-label="View full description"
+            onClick={() => setPanel('description')}
+          >
+            <ChevronRight />
+          </button>
         </div>
+        {panel === 'description' && (
+          <Modal title="Review details" close={() => setPanel('')}>
+            <p>
+              {project.name} · {run.branch} · v{run.revision}
+            </p>
+            {description}
+          </Modal>
+        )}
         {expanded && (
           <Modal title={project.name} large close={() => setExpanded(false)}>
             <div className="flex flex-wrap items-center justify-center gap-3">
@@ -237,35 +313,20 @@ export function Review({
             </span>
             <ChevronDown />
           </button>
-          <p className="limit">Screenshots only. Interactions untested.</p>
-        </div>
-        <div ref={panelRef}>
-          {panel === 'checks' && (
-            <section className="details">
-              {run.checks?.map((c) => (
-                <div key={c} className="row">
-                  <Check />
-                  {c}
-                </div>
-              ))}
-              <p>
-                Static Chromium captures at 1280 × 580 and 390 × 844. JavaScript, interactions,
-                accessibility and performance are untested.
-              </p>
-              <code>
-                {run.base.slice(0, 8)} → {run.candidate?.slice(0, 8)}
-              </code>
-            </section>
+          {historical ? (
+            <button
+              className="plain latest"
+              aria-label={'Back to latest · v' + latest.revision}
+              onClick={() => viewRevision(latest.id)}
+            >
+              Latest · v{latest.revision} <ChevronRight />
+            </button>
+          ) : !actionable ? (
+            <strong className="decision">{labels[run.status]}</strong>
+          ) : (
+            <p className="limit">Screenshots only. Interactions untested.</p>
           )}
-          {panel === 'diff' && <pre>{run.diff}</pre>}
         </div>
-        {historical ? (
-          <Button outline onClick={() => viewRevision(latest.id)}>
-            Back to latest · v{latest.revision}
-          </Button>
-        ) : (
-          !actionable && <strong className="decision">{labels[run.status]}</strong>
-        )}
       </div>
       {(panel === 'approve' || feedback) && actionable && (
         <Modal

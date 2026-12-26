@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, useCallback, type ReactNode } from 'react'
 import { ChevronUp, ChevronDown } from 'lucide-react'
 
-// Keep the browser's normal scroll behavior for long captions, diffs and narrow screens.
+// Leave keyboard scrolling inside evidence panels and controls to the browser.
 export function Feed({ children }: { children: ReactNode[] }) {
   const stream = useRef<HTMLDivElement>(null)
   const [index, setIndex] = useState(0)
