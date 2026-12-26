@@ -1,5 +1,5 @@
 import { useEffect, useRef, type ReactNode } from 'react'
-import { X, Mountain, FolderGit2 } from 'lucide-react'
+import { X, Mountain, FolderGit2, Gamepad2, Terminal, PanelsTopLeft } from 'lucide-react'
 import type { Project } from './model'
 export const labels = {
   building: 'Building',
@@ -61,9 +61,17 @@ export function Modal({
   )
 }
 export function ProjectIcon({ project }: { project: Project }) {
+  const kind = project.runner?.kind ?? (project.name === 'Fjord' ? 'fjord' : 'static')
+  const Icon = {
+    game: Gamepad2,
+    cli: Terminal,
+    browser: PanelsTopLeft,
+    fjord: Mountain,
+    static: FolderGit2,
+  }[kind]
   return (
-    <span className={project.name === 'Fjord' ? 'project-icon fjord' : 'project-icon'}>
-      {project.name === 'Fjord' ? <Mountain /> : <FolderGit2 />}
+    <span className={'project-icon ' + kind}>
+      <Icon />
     </span>
   )
 }

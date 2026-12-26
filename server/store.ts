@@ -8,9 +8,10 @@ import {
   realpathSync,
 } from 'node:fs'
 import { resolve, join } from 'node:path'
-import { type Run, type State, type Region, busy } from '../src/model.ts'
+import { type Run, type State, type Region, type Moment, viewsFor, busy } from '../src/model.ts'
 import { approve, clean, connect, getContract, git, propose } from './git.ts'
 import { codex, type Builder } from './builder.ts'
+import { extractMoment } from './providers/moment.ts'
 import { verify } from './verify.ts'
 
 export function errorText(e: unknown) {
@@ -46,6 +47,7 @@ export class Store {
     if (this.state.runs.some((r) => r.project === id && (busy(r) || r.status === 'review')))
       throw new Error('Finish this project’s pending review before reloading its settings.')
     const contract = getContract(project.path, clean(project.path).base)
+    delete project.runner
     Object.assign(project, contract)
     this.save()
     return project
@@ -106,14 +108,22 @@ export class Store {
     criteria: string,
     parent?: string,
     feedback?: string,
-    { sample, region }: { sample?: boolean; region?: Region } = {},
+    { sample, region, moment }: { sample?: boolean; region?: Region; moment?: Moment } = {},
   ) {
     if (this.current) throw new Error('The local runner is busy.')
     const p = this.project(project)
     const { base, branch } = clean(p.path)
     const old = parent ? this.run(parent) : undefined
-    if (region && (!old?.checks?.length || !old.candidate || !feedback))
-      throw new Error('A selection needs feedback on a verified revision.')
+    const mark = region ?? moment
+    if (
+      mark &&
+      (!old?.checks?.length ||
+        !old.candidate ||
+        !feedback ||
+        !viewsFor(old.recording?.kind).includes(mark.device) ||
+        (moment && (!old.recording || region)))
+    )
+      throw new Error('Choose a single screenshot or recording on a verified revision.')
     if (
       old &&
       (old.project !== project ||
@@ -127,6 +137,8 @@ export class Store {
     const contract = getContract(p.path, base)
     if (JSON.stringify(contract.editable) !== JSON.stringify(p.editable))
       throw new Error('The file list changed. Reload settings in Projects before continuing.')
+    if (JSON.stringify(contract.runner) !== JSON.stringify(p.runner))
+      throw new Error('The runner changed. Reload settings in Projects before continuing.')
     Object.assign(p, contract)
     const run: Run = {
       project,
@@ -137,6 +149,10 @@ export class Store {
       criteria,
       feedback,
       region,
+      moment,
+      recording: p.runner
+        ? { kind: p.runner.kind, seed: p.runner.kind === 'game' ? p.runner.seed : undefined }
+        : undefined,
       parent,
       revision: old ? old.revision + 1 : 1,
       provider: sample ? 'Sample' : 'Codex',
@@ -148,7 +164,7 @@ export class Store {
     this.save()
     return run
   }
-  async execute(run: Run) {
+  async execute(run: Run, exampleEdits?: Record<string, string>) {
     const active = this.current
     if (!active || active.id !== run.id) throw new Error('Run not scheduled.')
     const p = this.project(run.project)
@@ -160,24 +176,31 @@ export class Store {
     try {
       const parent = run.parent ? this.run(run.parent) : undefined
       const start = parent?.candidate ?? run.base
+      const dir = join(this.dir, run.id)
+      let image: string | undefined
+      if (parent && run.region)
+        image = resolve(this.dir, parent.id, run.region.device + '-after.png')
+      if (parent && run.moment) {
+        mkdirSync(dir, { recursive: true })
+        image = await extractMoment(
+          resolve(this.dir, parent.id, run.moment.device + '-after.webm'),
+          join(dir, 'feedback.png'),
+          run.moment,
+          signal,
+        )
+      }
       const updates =
         run.provider === 'Sample'
-          ? { 'site/style.css': readFileSync(resolve('sample/editorial.css'), 'utf8') }
-          : await this.builder(
-              p,
-              run,
-              start,
-              signal,
-              parent && run.region
-                ? resolve(this.dir, parent.id, run.region.device + '-after.png')
-                : undefined,
-            )
+          ? (exampleEdits ?? {
+              'site/style.css': readFileSync(resolve('sample/editorial.css'), 'utf8'),
+            })
+          : await this.builder(p, run, start, signal, image)
       signal.throwIfAborted()
       run.candidate = propose(p, run, start, updates)
       run.diff = git(p.path, 'diff', '--no-ext-diff', '--no-textconv', run.base, run.candidate)
       run.status = 'verifying'
       this.save()
-      run.checks = await verify(p, run, join(this.dir, run.id), signal)
+      run.checks = await verify(p, run, dir, signal)
       signal.throwIfAborted()
       if (parent) parent.status = 'revised'
       run.status = 'review'
@@ -195,8 +218,10 @@ export class Store {
     action: 'approve' | 'reject' | 'redirect' | 'cancel',
     reason: string,
     region?: Region,
+    moment?: Moment,
   ) {
-    if (region && action !== 'redirect') throw new Error('Only redirects can include a selection.')
+    if ((region || moment) && action !== 'redirect')
+      throw new Error('Only redirects can include a selection.')
     const run = this.run(id)
     if (action === 'cancel' && this.current?.id === id) {
       this.current.controller.abort('Stopped by you.')
@@ -211,7 +236,7 @@ export class Store {
       run.reason = reason
       run.status = 'rejected'
     } else if (action === 'redirect' && reason) {
-      const next = this.start(run.project, run.goal, run.criteria, id, reason, { region })
+      const next = this.start(run.project, run.goal, run.criteria, id, reason, { region, moment })
       void this.execute(next)
     } else throw new Error('A reason is required.')
     this.save()

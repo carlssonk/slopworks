@@ -1,16 +1,20 @@
 import { serve } from '@hono/node-server'
 import { resolve, join } from 'node:path'
 import { mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
+import { example } from './examples.ts'
 import { Store } from './store.ts'
 import { api } from './api.ts'
 
-const port = Number(process.env.PORT ?? 4317)
+const demo = process.argv.includes('--demo')
+const port = Number(process.env.PORT ?? (demo ? 4318 : 4317))
 const previous = existsSync('.frame-local/state.json') && !existsSync('.slopworks-local/state.json')
-const dir = resolve(
-  process.env.SLOPWORKS_DATA ??
-    process.env.FRAME_DATA ??
-    (previous ? '.frame-local' : '.slopworks-local'),
-)
+const dir = demo
+  ? resolve('.slopworks-demo')
+  : resolve(
+      process.env.SLOPWORKS_DATA ??
+        process.env.FRAME_DATA ??
+        (previous ? '.frame-local' : '.slopworks-local'),
+    )
 mkdirSync(dir, { recursive: true, mode: 0o700 })
 const lock = join(dir, 'runner.pid')
 if (existsSync(lock)) {
@@ -30,7 +34,13 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const)
     store.current?.controller.abort('Runner stopped.')
     process.exit(0)
   })
-await store.sample()
+if (demo) {
+  for (const kind of ['cli', 'browser', 'game'] as const) {
+    if (store.state.projects.some((p) => p.path === join(dir, kind))) continue
+    console.log('Recording ' + kind + ' example…')
+    await example(store, kind)
+  }
+} else await store.sample()
 serve({ fetch: api(store, port).fetch, port, hostname: '127.0.0.1' }, () =>
   console.log('Slopworks → http://127.0.0.1:' + port),
 )

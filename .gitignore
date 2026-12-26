@@ -2,6 +2,7 @@ node_modules
 dist
 .frame-local
 .slopworks-local
+.slopworks-demo
 .DS_Store
 .env*
 *.local

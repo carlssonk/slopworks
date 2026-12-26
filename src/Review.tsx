@@ -1,6 +1,6 @@
 import { Button } from './catalyst/button'
 import { Textarea } from './catalyst/textarea'
-import { useState } from 'react'
+import { useState, useRef } from 'react'
 import {
   Check,
   ChevronDown,
@@ -10,6 +10,8 @@ import {
   Columns2,
   GitBranch,
   Maximize2,
+  Film,
+  Image as Picture,
   Scan,
   MessageCircle,
   Monitor,
@@ -18,8 +20,17 @@ import {
   X,
   CodeXml,
 } from 'lucide-react'
-import { devices, type Run, type Project, type Region } from './model'
+import {
+  views,
+  viewsFor,
+  type View,
+  type Moment,
+  type Run,
+  type Project,
+  type Region,
+} from './model'
 import { Modal, ProjectIcon, labels, ago } from './shared'
+import { Recording } from './Recording'
 import { RegionPreview } from './RegionPreview'
 import { RevisionPicker } from './RevisionPicker'
 export function Review({
@@ -33,7 +44,13 @@ export function Review({
   history: Run[]
   project: Project
   locked: boolean
-  act: (candidate: Run, action: string, reason?: string, region?: Region) => Promise<boolean>
+  act: (
+    candidate: Run,
+    action: string,
+    reason?: string,
+    region?: Region,
+    moment?: Moment,
+  ) => Promise<boolean>
 }) {
   const [revision, setRevision] = useState(initial.id)
   const run = history.find((item) => item.id === revision) ?? initial
@@ -41,9 +58,18 @@ export function Review({
   const historical = latest.id !== run.id
   const actionable = !historical && run.status === 'review'
   const [mode, setMode] = useState('After')
-  const [device, setDevice] = useState<keyof typeof devices>(() =>
-    matchMedia('(max-width: 640px)').matches ? 'mobile' : 'desktop',
+  const available = viewsFor(run.recording?.kind)
+  const [device, setDevice] = useState<View>(() =>
+    available.includes('mobile') && matchMedia('(max-width: 640px)').matches
+      ? 'mobile'
+      : available[0],
   )
+  const [playback, setPlayback] = useState(!!run.recording)
+  const elapsed = useRef(0)
+  const [cue, setCue] = useState(0)
+  const [moment, setMoment] = useState<Moment>()
+  const orientation = device === 'mobile' ? 'mobile' : 'desktop'
+  const viewLabel = device[0].toUpperCase() + device.slice(1)
   const [split, setSplit] = useState(40)
   const [panel, setPanel] = useState('')
   const evidence = panel === 'checks' || panel === 'diff'
@@ -55,14 +81,23 @@ export function Review({
     setPanel('')
     setReason('')
     setRegion(undefined)
+    setMoment(undefined)
   }
   const feedback = panel === 'redirect' || panel === 'reject'
-  const risk = run.diff?.split('\n').some((line) => /^\+\+\+ b\/.+\.html$/.test(line))
-    ? 'Markup changed'
-    : 'CSS only'
+  const risk =
+    run.recording?.kind === 'game'
+      ? 'Seed ' + run.recording.seed
+      : run.recording?.kind === 'cli'
+        ? 'CLI'
+        : run.recording
+          ? 'Browser app'
+          : run.diff?.split('\n').some((line) => /^\+\+\+ b\/.+\.html$/.test(line))
+            ? 'Markup changed'
+            : 'CSS only'
   const toggle = (s: string) => setPanel(panel === s ? '' : s)
   function viewRevision(id: string) {
     setRevision(id)
+    elapsed.current = 0
     if (mode === 'Before') setMode('After')
   }
   const picker = history.length > 1 && (
@@ -73,6 +108,11 @@ export function Review({
       <h2>{run.goal}</h2>
       {run.feedback && (
         <p>
+          {run.moment && (
+            <b>
+              {run.moment.device} · {run.moment.seconds.toFixed(2)}s
+            </b>
+          )}
           {run.region && <Scan className="mr-1 inline-block" aria-label="Marked screenshot" />}
           <b>v{run.revision} request</b> <span>{run.feedback}</span>
         </p>
@@ -85,14 +125,15 @@ export function Review({
     </>
   )
   const controls = (
-    <div className="controls row">
+    <div className="controls row" data-stills={(run.recording && !playback) || undefined}>
       <div className="seg">
-        {['Before', 'Split', 'After'].map((m) => (
+        {(playback ? ['Before', 'After'] : ['Before', 'Split', 'After']).map((m) => (
           <button
             key={m}
             aria-pressed={mode === m}
             onClick={() => {
               if (evidence && !expanded) setPanel('')
+              if (mode !== m) elapsed.current = 0
               setMode(m)
             }}
           >
@@ -102,20 +143,51 @@ export function Review({
         ))}
       </div>
       <div className="row devices">
-        {(['desktop', 'mobile'] as const).map((d) => (
+        {run.recording && (
           <button
-            key={d}
             className="icon"
-            aria-label={d === 'desktop' ? 'Desktop' : 'Mobile'}
-            aria-pressed={device === d}
+            aria-label={playback ? 'Compare screenshots' : 'Play recordings'}
+            title={playback ? 'Compare screenshots' : 'Play recordings'}
             onClick={() => {
               if (evidence && !expanded) setPanel('')
-              setDevice(d)
+              if (mode === 'Split') setMode('After')
+              setPlayback(!playback)
+              elapsed.current = 0
             }}
           >
-            {d === 'desktop' ? <Monitor /> : <Smartphone />}
+            {playback ? <Picture /> : <Film />}
           </button>
-        ))}
+        )}
+        {run.recording?.kind === 'game' ? (
+          <select
+            aria-label="Player view"
+            value={device}
+            onChange={(e) => {
+              setDevice(e.target.value as View)
+              elapsed.current = 0
+            }}
+          >
+            <option value="host">Host</option>
+            <option value="guest">Guest</option>
+          </select>
+        ) : (
+          available.length > 1 &&
+          available.map((d) => (
+            <button
+              key={d}
+              className="icon"
+              aria-label={d === 'desktop' ? 'Desktop' : 'Mobile'}
+              aria-pressed={device === d}
+              onClick={() => {
+                if (evidence && !expanded) setPanel('')
+                if (device !== d) elapsed.current = 0
+                setDevice(d)
+              }}
+            >
+              {d === 'desktop' ? <Monitor /> : <Smartphone />}
+            </button>
+          ))
+        )}
         {!expanded && (
           <button className="icon" aria-label="Expand comparison" onClick={() => setExpanded(true)}>
             <Maximize2 />
@@ -125,7 +197,7 @@ export function Review({
     </div>
   )
   const comparison = (
-    <div className={'stage ' + device}>
+    <div className={'stage ' + orientation}>
       {(device === 'mobile' || !expanded) && (
         <img
           className="backdrop"
@@ -144,24 +216,35 @@ export function Review({
       )}
       <div
         className="viewport"
-        style={{ aspectRatio: devices[device].width + '/' + devices[device].height }}
+        style={{ aspectRatio: views[device].width + '/' + views[device].height }}
       >
-        {['before', 'after'].map((side, i) => (
-          <img
-            key={run.id + device + side}
-            alt={side + ' · ' + device + ' · v' + run.revision + ' · ' + run.goal}
-            draggable={false}
-            src={'/api/media/' + run.id + '/' + device + '-' + side + '.png'}
-            style={{
-              clipPath:
-                i === 0
-                  ? 'none'
-                  : 'inset(0 0 0 ' +
-                    (mode === 'Before' ? 100 : mode === 'After' ? 0 : split) +
-                    '%)',
+        {playback ? (
+          <Recording
+            id={run.id}
+            device={device}
+            before={mode === 'Before'}
+            onTime={(seconds) => {
+              elapsed.current = seconds
             }}
           />
-        ))}
+        ) : (
+          ['before', 'after'].map((side, i) => (
+            <img
+              key={run.id + device + side}
+              alt={side + ' · ' + device + ' · v' + run.revision + ' · ' + run.goal}
+              draggable={false}
+              src={'/api/media/' + run.id + '/' + device + '-' + side + '.png'}
+              style={{
+                clipPath:
+                  i === 0
+                    ? 'none'
+                    : 'inset(0 0 0 ' +
+                      (mode === 'Before' ? 100 : mode === 'After' ? 0 : split) +
+                      '%)',
+              }}
+            />
+          ))
+        )}
         {mode === 'Split' && (
           <>
             <span className="wire" style={{ left: split + '%' }}>
@@ -192,11 +275,11 @@ export function Review({
       }}
     >
       <div className="post">
-        <div className="viewer">
+        <div className={'viewer ' + orientation + '-view'}>
           {controls}
           <div className="media">
             <div className="capture" inert={evidence}>
-              {comparison}
+              {!(playback && (expanded || evidence || panel)) && comparison}
             </div>
             {evidence && (
               <div className="evidence" key={run.id}>
@@ -218,8 +301,9 @@ export function Review({
                       </div>
                     ))}
                     <p>
-                      Static Chromium captures at 1280 × 580 and 390 × 844. JavaScript,
-                      interactions, accessibility and performance are untested.
+                      {run.recording
+                        ? 'Only the configured scenario was checked. Recordings are silent. Other interactions, accessibility and performance are untested.'
+                        : 'Static Chromium captures at 1280 × 580 and 390 × 844. JavaScript, interactions, accessibility and performance are untested.'}
                     </p>
                     <code>
                       {run.base.slice(0, 8)} → {run.candidate?.slice(0, 8)}
@@ -239,7 +323,13 @@ export function Review({
                   </span>
                   <span className="action-label">Approve</span>
                 </button>
-                <button disabled={locked} onClick={() => toggle('redirect')}>
+                <button
+                  disabled={locked}
+                  onClick={() => {
+                    setCue(mode === 'After' ? elapsed.current : 0)
+                    toggle('redirect')
+                  }}
+                >
                   <span className="action-icon">
                     <MessageCircle />
                   </span>
@@ -295,6 +385,9 @@ export function Review({
               {project.name} · {run.branch} · v{run.revision}
             </p>
             {description}
+            {run.moment && run.parent && (
+              <Recording id={run.parent} device={run.moment.device} start={run.moment.seconds} />
+            )}
             {run.region && run.parent && (
               <div className="grid gap-2">
                 <strong>
@@ -342,7 +435,11 @@ export function Review({
           ) : !actionable ? (
             <strong className="decision">{labels[run.status]}</strong>
           ) : (
-            <p className="limit">Screenshots only. Interactions untested.</p>
+            <p className="limit">
+              {run.recording
+                ? 'Only the configured scenario was tested.'
+                : 'Screenshots only. Interactions untested.'}
+            </p>
           )}
         </div>
       </div>
@@ -361,17 +458,49 @@ export function Review({
             className={redirect ? 'redirect-form' : undefined}
             onSubmit={async (e) => {
               e.preventDefault()
-              await act(run, panel, reason, redirect ? region : undefined)
+              await act(
+                run,
+                panel,
+                reason,
+                redirect ? region : undefined,
+                redirect ? moment : undefined,
+              )
               closeDecision()
             }}
           >
             {feedback ? (
               <>
-                {redirect && (
+                {redirect && playback && (
                   <div className="region-editor">
                     <div className="between">
                       <strong>
-                        {device === 'desktop' ? 'Desktop' : 'Mobile'} · After · v{run.revision}
+                        {viewLabel} · After · v{run.revision}
+                      </strong>
+                      <button
+                        className="plain"
+                        type="button"
+                        onClick={() =>
+                          setMoment(
+                            moment ? undefined : { device, seconds: Number(cue.toFixed(2)) },
+                          )
+                        }
+                      >
+                        {moment ? 'Remove frame' : 'Attach frame'}
+                      </button>
+                    </div>
+                    <Recording id={run.id} device={device} start={cue} onTime={setCue} />
+                    <p>
+                      {moment
+                        ? 'Attached frame at ' + moment.seconds.toFixed(2) + 's'
+                        : 'Pause to attach a frame · ' + cue.toFixed(2) + 's'}
+                    </p>
+                  </div>
+                )}
+                {redirect && !playback && (
+                  <div className="region-editor">
+                    <div className="between">
+                      <strong>
+                        {viewLabel} · After · v{run.revision}
                       </strong>
                       {region && (
                         <button
@@ -413,9 +542,11 @@ export function Review({
                 </label>
                 {redirect && (
                   <p>
-                    {region
-                      ? 'Sends the full screenshot, selection, feedback and editable files to Codex.'
-                      : 'Sends feedback and editable files to Codex.'}{' '}
+                    {moment
+                      ? 'Sends the attached frame, timestamp, feedback and editable files to Codex.'
+                      : region
+                        ? 'Sends the full screenshot, selection, feedback and editable files to Codex.'
+                        : 'Sends feedback and editable files to Codex.'}{' '}
                     Uses your local Codex account.
                   </p>
                 )}

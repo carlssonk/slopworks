@@ -300,6 +300,15 @@ button.sideproject {
   width: 34px;
   height: 34px;
 }
+.project-icon.cli {
+  background: linear-gradient(150deg, #25886e, #154450);
+}
+.project-icon.game {
+  background: linear-gradient(150deg, #6277eb, #422b8d);
+}
+.project-icon.browser {
+  background: linear-gradient(150deg, #d76b46, #9d3943);
+}
 .project-icon.fjord {
   background: linear-gradient(150deg, #329fa9, #174151);
 }
@@ -492,7 +501,7 @@ html:has(.review + .review) {
   container: viewer / size;
 }
 @media (min-width: 741px) and (min-height: 551px) {
-  .viewer:has(.desktop) {
+  .viewer.desktop-view {
     max-height: calc(100cqw * 580 / 1280 + 49px + var(--action-row, 0px));
   }
 }
@@ -604,7 +613,7 @@ html:has(.review + .review) {
   }
 }
 @media (min-width: 741px) and (min-height: 451px) {
-  .review:has(.viewer .mobile) {
+  .review:has(.viewer.mobile-view) {
     max-width: calc(540px + var(--rail));
     margin-inline: auto;
   }
@@ -1670,5 +1679,41 @@ button.region-image {
   }
   .region-editor {
     gap: 4px;
+  }
+}
+
+.devices select {
+  border-radius: 9px;
+  padding: 6px;
+  font-size: 13px;
+  background: var(--soft);
+}
+.viewport video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: #08090b;
+}
+.dialogbody > video,
+.region-editor video {
+  background: #08090b;
+  width: 100%;
+  max-height: 40dvh;
+  border-radius: 10px;
+}
+@media (max-width: 440px) {
+  .viewer:has(video, select) .seg button,
+  .large:has(video, select) .seg button {
+    padding-inline: 6px;
+  }
+  .controls[data-stills] .seg svg {
+    display: none;
+  }
+  .controls[data-stills] .seg button {
+    padding-inline: 5px;
+  }
+  .devices select {
+    max-width: 74px;
+    font-size: 12px;
   }
 }

@@ -14,14 +14,17 @@ The owner should be able to steer projects by judging a small number of useful o
 
 - [x] Mark one region on the desktop or mobile After screenshot per redirect, send the matching image and coordinates to the builder, and retain the selection in revision history.
 - [ ] Compare alternative candidates for the same objective.
-- [ ] Add timestamped comments when recording support lands in phase 3.
+- [x] Attach a timestamp and the matching After frame to a redirect and revisit it from revision history.
 - [ ] Propose scoped preferences from accepted and rejected examples. Let the owner confirm persistent rules.
 - [ ] Add executable checks for recurring failures. Keep hard permissions and budgets outside builder control.
 
-## 3. Portability
+## 3. Portability · implemented locally
 
-- Extract project-specific setup, run, check and evidence providers. Add a CLI project with terminal evidence.
-- Add a browser app runner and recordings. Validate a game scenario with matched seeds and host and guest views before adopting it for Headlights.
+- [x] Run project-specific setup and checks against isolated copies of both commits. Keep static sites compatible.
+- [x] Capture a CLI report and an interactive browser form as before and after recordings and stills.
+- [x] Validate a two-player scenario in Relay with matching seeds, host and guest actions, checks and separate recordings.
+
+Try all three with `pnpm demo`. Relay uses two local tabs. Connecting Headlights and testing its actual network and game build remain separate work.
 
 ## 4. Cloud
 

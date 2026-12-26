@@ -148,10 +148,10 @@ function App() {
         history={revisionHistory(r, runs)}
         project={choose(r.project)}
         locked={sending || !!active}
-        act={async (candidate, action, reason, region) => {
+        act={async (candidate, action, reason, region, moment) => {
           const ok = await send(
             'runs/' + candidate.id,
-            { action, reason, region },
+            { action, reason, region, moment },
             action === 'approve'
               ? 'Merged locally into ' + candidate.branch
               : action === 'reject'
@@ -395,12 +395,65 @@ function App() {
               </div>
               <p>{p.path}</p>
               <dl>
-                <dt>Page</dt>
+                <dt>Runner</dt>
+                <dd>
+                  {p.runner?.kind === 'cli'
+                    ? 'CLI'
+                    : p.runner?.kind === 'game'
+                      ? 'Game · seed ' + p.runner.seed
+                      : p.runner
+                        ? 'Browser app'
+                        : 'Static site'}
+                </dd>
+                <dt>Entry</dt>
                 <dd>{p.entry}</dd>
+                {p.runner?.setup && (
+                  <>
+                    <dt>Setup</dt>
+                    <dd>
+                      <code>{p.runner.setup.join(' ')}</code>
+                    </dd>
+                  </>
+                )}
+                {p.runner?.check && (
+                  <>
+                    <dt>Check</dt>
+                    <dd>
+                      <code>{p.runner.check.join(' ')}</code>
+                    </dd>
+                  </>
+                )}
+                {p.runner && (
+                  <>
+                    <dt>Scenario</dt>
+                    <dd>
+                      {p.runner.kind === 'cli' ? (
+                        <code>{p.runner.command.join(' ')}</code>
+                      ) : (
+                        <details>
+                          <summary>{p.runner.steps.length} steps</summary>
+                          <ol>
+                            {p.runner.steps.map((step, i) => (
+                              <li key={i}>
+                                {Object.entries(step)
+                                  .map(([k, v]) => (k === 'role' ? v : k + ' ' + v))
+                                  .join(' · ')}
+                              </li>
+                            ))}
+                          </ol>
+                        </details>
+                      )}
+                    </dd>
+                  </>
+                )}
                 <dt>Editable files</dt>
                 <dd>{p.editable.join(', ')}</dd>
-                <dt>Required elements</dt>
-                <dd>{p.visible.join(', ')}</dd>
+                {!!p.visible.length && (
+                  <>
+                    <dt>Required elements</dt>
+                    <dd>{p.visible.join(', ')}</dd>
+                  </>
+                )}
               </dl>
               <div className="between wrap">
                 <p>
@@ -459,11 +512,11 @@ function App() {
             <hr />
             <h2 className="row">
               <ImageIcon />
-              Playwright verifier
+              Evidence and checks
             </h2>
             <p>
-              Compares committed versions in Chromium. Requires visible project elements, no
-              horizontal overflow and a change in at least one captured viewport.
+              Compares committed versions. Static sites get screenshots. CLI, browser and game
+              runners also capture recordings of the configured scenario.
             </p>
             <div className="row">
               <Monitor />
@@ -499,7 +552,7 @@ function App() {
         </Modal>
       )}
       {modal === 'connect' && (
-        <Modal title="Connect a static site" close={() => setModal('')}>
+        <Modal title="Connect a project" close={() => setModal('')}>
           <form
             onSubmit={async (e) => {
               e.preventDefault()
@@ -515,7 +568,8 @@ function App() {
           >
             <p>
               Choose a trusted, clean local Git repository with a committed{' '}
-              <code>.slopworks/project.yaml</code>. Use paths relative to its root.
+              <code>.slopworks/project.yaml</code>. Static sites, CLI tools, browser apps and games
+              use the same file. Review any commands in the file before connecting.
             </p>
             <pre>
               {
@@ -573,13 +627,21 @@ function App() {
                   />
                 </label>
                 <label>
-                  Required visible text (optional)
+                  {actionable.runner?.kind === 'cli'
+                    ? 'Required terminal output (optional)'
+                    : 'Required visible text (optional)'}
                   <Input name="criteria" maxLength={120} placeholder="Exact phrase to check" />
                 </label>
                 <p>
                   Codex receives {actionable.editable.join(', ')} and this objective. Uses your
                   local Codex account, with a {state.timeout} minute time limit.
                 </p>
+                {actionable.runner && (
+                  <p>
+                    Slopworks runs the configured {actionable.runner.kind} scenario on two temporary
+                    copies, including the proposed code. Review commands in Projects.
+                  </p>
+                )}
                 <div className="end">
                   <Button type="submit" color="slopworks" disabled={sending}>
                     <Terminal />

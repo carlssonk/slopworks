@@ -1,5 +1,5 @@
 import { useRef, type PointerEvent } from 'react'
-import { devices, type Region } from './model'
+import { views, type Region } from './model'
 
 type Point = { x: number; y: number }
 const clamp = (n: number, max: number) => Math.max(0, Math.min(n, max))
@@ -15,7 +15,7 @@ export function RegionPreview({
   region?: Region
   onChange?: (region: Region) => void
 }) {
-  const { width, height } = devices[device]
+  const { width, height } = views[device]
   const origin = useRef<Point | null>(null)
 
   function point(e: PointerEvent<HTMLButtonElement>) {
@@ -75,17 +75,18 @@ export function RegionPreview({
       )}
     </>
   )
+  const orientation = device === 'mobile' ? 'mobile' : 'desktop'
   const layout = { aspectRatio: width + '/' + height }
   if (!onChange)
     return (
-      <div className={'region-image ' + device} style={layout}>
+      <div className={'region-image ' + orientation} style={layout}>
         {image}
       </div>
     )
   return (
     <button
       type="button"
-      className={'region-image ' + device}
+      className={'region-image ' + orientation}
       style={layout}
       aria-label="Mark a region on the screenshot"
       aria-description="Drag or tap to select an area. Use arrow keys to move it and Shift with arrow keys to resize."

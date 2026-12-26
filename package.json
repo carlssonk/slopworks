@@ -8,6 +8,7 @@
   },
   "scripts": {
     "dev": "vite build && tsx server/main.ts",
+    "demo": "pnpm build && tsx server/main.ts --demo",
     "start": "tsx server/main.ts",
     "build": "tsc --noEmit && vite build",
     "test": "pnpm build && tsx --test tests/*.test.ts",

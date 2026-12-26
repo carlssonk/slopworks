@@ -1,0 +1,70 @@
+<!doctype html>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Trail log</title>
+<style>
+  body {
+    margin: 0;
+    padding: 8vh 6vw;
+    background: #f4f3ea;
+    color: #193e35;
+    font: 18px system-ui;
+  }
+  main {
+    max-width: 620px;
+    margin: auto;
+  }
+  small {
+    font-weight: 700;
+    letter-spacing: 3px;
+  }
+  h1 {
+    font: normal clamp(48px, 7vw, 80px) Georgia;
+    margin: 12px 0 32px;
+  }
+  form {
+    display: flex;
+    gap: 8px;
+  }
+  input,
+  button {
+    padding: 14px;
+    border: 1px solid #193e3530;
+    font: inherit;
+    border-radius: 8px;
+  }
+  input {
+    flex: 1;
+    min-width: 0;
+  }
+  button {
+    background: #193e35;
+    color: white;
+  }
+  ul {
+    padding: 0;
+  }
+  li {
+    list-style: none;
+    padding: 18px 0;
+    border-bottom: 1px solid #193e3544;
+  }
+</style>
+<main>
+  <small>LOFOTEN / FIELD NOTES</small>
+  <h1>Trail log</h1>
+  <form>
+    <input aria-label="New entry" placeholder="Where did you go?" required /><button>
+      Log hike
+    </button>
+  </form>
+  <ul></ul>
+</main>
+<script>
+  document.querySelector('form').onsubmit = (event) => {
+    event.preventDefault()
+    const item = document.createElement('li')
+    item.textContent = document.querySelector('input').value
+    document.querySelector('ul').prepend(item)
+    event.target.reset()
+  }
+</script>

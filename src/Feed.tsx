@@ -50,7 +50,7 @@ export function Feed({ children }: { children: ReactNode[] }) {
         return
       if (
         e.target instanceof Element &&
-        e.target.closest('input, textarea, select, [contenteditable], pre, .details')
+        e.target.closest('input, textarea, select, video, [contenteditable], pre, .details')
       )
         return
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {

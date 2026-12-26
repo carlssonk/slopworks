@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, writeFileSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, isAbsolute } from 'node:path'
+import { dirname, join, isAbsolute } from 'node:path'
 import { parse } from 'yaml'
 import { z } from 'zod'
 import type { Contract, Project, Run } from '../src/model.ts'
@@ -10,19 +10,74 @@ const pathRule = z
   .string()
   .regex(/^[a-zA-Z0-9_-][a-zA-Z0-9_.\/-]*$/)
   .refine((p) => p.split('/').every((part) => part.length && !part.startsWith('.')))
+const arg = z
+  .string()
+  .max(512)
+  .regex(/^[^\0]*$/)
+const argv = z.array(arg).min(1).max(32)
+const selector = z.string().trim().min(1).max(150)
+const role = z.enum(['host', 'guest']).optional()
+const steps = z
+  .array(
+    z.union([
+      z.strictObject({ role, click: selector }),
+      z.strictObject({ role, fill: selector, value: arg }),
+      z.strictObject({ role, press: selector }),
+      z.strictObject({ role, visible: selector }),
+      z.strictObject({ role, text: selector }),
+    ]),
+  )
+  .min(1)
+  .max(32)
+const hooks = { setup: argv.optional(), check: argv.optional() }
+const runner = z.discriminatedUnion('kind', [
+  z.strictObject({ ...hooks, kind: z.literal('cli'), command: argv }),
+  z.strictObject({ ...hooks, kind: z.literal('browser'), steps }),
+  z.strictObject({
+    ...hooks,
+    kind: z.literal('game'),
+    seed: z.number().int().nonnegative(),
+    steps,
+  }),
+])
 const contract = z
   .object({
     name: z.string().trim().min(1).max(64),
-    entry: pathRule.refine((p) => p.endsWith('.html')),
-    editable: z
-      .array(pathRule.refine((p) => /\.(css|html)$/.test(p)))
-      .min(1)
-      .max(12),
-    visible: z.array(z.string().trim().min(1).max(150)).min(1).max(12),
+    entry: pathRule,
+    editable: z.array(pathRule).min(1).max(12),
+    visible: z.array(selector).max(12).default([]),
+    runner: runner.optional(),
   })
   .strict()
+  .refine(
+    (p) => p.runner || p.editable.every((file) => /\.(css|html)$/.test(file)),
+    'Static sites only allow HTML and CSS edits.',
+  )
+  .refine(
+    (p) => p.runner?.kind === 'cli' || (p.entry.endsWith('.html') && p.visible.length),
+    'Browser projects need an HTML entry and visible elements.',
+  )
+  .refine(
+    (p) => p.runner?.kind !== 'browser' || p.runner.steps.every((step) => !step.role),
+    'Roles require a game runner.',
+  )
+  .refine(
+    ({ runner: r }) =>
+      r?.kind !== 'game' ||
+      (r.steps.every((step) => step.role) &&
+        ['host', 'guest'].every((role) =>
+          r.steps.some((step) => step.role === role && ('text' in step || 'visible' in step)),
+        )),
+    'Game steps need a role and an assertion for each player.',
+  )
 
-function command(cwd: string, args: string[], input?: string, extra: NodeJS.ProcessEnv = {}) {
+function command(
+  cwd: string,
+  args: string[],
+  input?: string,
+  extra: NodeJS.ProcessEnv = {},
+  maxBuffer = 16000000,
+) {
   try {
     return execFileSync(
       'git',
@@ -32,7 +87,7 @@ function command(cwd: string, args: string[], input?: string, extra: NodeJS.Proc
         input,
         env: { ...process.env, GIT_TERMINAL_PROMPT: '0', ...extra },
         timeout: 15000,
-        maxBuffer: 16000000,
+        maxBuffer,
         stdio: ['pipe', 'pipe', 'pipe'],
       },
     )
@@ -79,7 +134,7 @@ export function getContract(path: string, sha: string): Contract {
   if (!configPath) throw new Error('Commit .slopworks/project.yaml before connecting the project.')
   const config = contract.parse(parse(blob(path, sha, configPath).toString()))
   for (const file of [config.entry, ...config.editable]) {
-    if (!git(path, 'ls-tree', sha, '--', file).startsWith('100644 blob '))
+    if (!/^100(644|755) blob /.test(git(path, 'ls-tree', sha, '--', file)))
       throw new Error('Expected regular file ' + file)
   }
   return { ...config, configPath }
@@ -116,7 +171,8 @@ export function propose(p: Project, run: Run, start: string, updates: Record<str
       if (!p.editable.includes(file) || !content.trim() || content.length > 200000)
         throw new Error('Invalid edit for ' + file)
       const oid = stage(['hash-object', '-w', '--stdin'], content)
-      stage(['update-index', '--cacheinfo', '100644', oid, file])
+      const mode = git(p.path, 'ls-tree', run.base, '--', file).slice(0, 6)
+      stage(['update-index', '--cacheinfo', mode, oid, file])
     }
     const tree = stage(['write-tree'])
     if ([run.base, start].some((ref) => tree === git(p.path, 'rev-parse', ref + '^{tree}')))
@@ -144,4 +200,43 @@ export function approve(p: Project, run: Run) {
   git(p.path, '-c', 'merge.autoStash=false', 'merge', '--ff-only', run.candidate)
   if (git(p.path, 'rev-parse', 'HEAD') !== run.candidate)
     throw new Error('Verify the resulting branch before continuing.')
+}
+
+// Export blobs directly. Avoid hooks, checkout filters, symlinks and untracked files.
+export function snapshot(p: Project, sha: string, root: string) {
+  const entries = command(p.path, ['ls-tree', '-rz', sha]).toString().split('\0').filter(Boolean)
+  if (entries.length > 5000) throw new Error('Runner snapshot exceeds 5,000 files.')
+  const files = entries.map((entry) => {
+    const [meta, ...parts] = entry.split('\t')
+    const [mode, type, oid] = meta.split(' ')
+    const file = parts.join('\t')
+    if (
+      type !== 'blob' ||
+      !['100644', '100755'].includes(mode) ||
+      file.split('/').some((s) => !s || s === '.' || s === '..' || s.toLowerCase() === '.git')
+    )
+      throw new Error('Runner snapshots require regular files: ' + file)
+    return { file, mode, oid }
+  })
+  const data = command(
+    p.path,
+    ['cat-file', '--batch'],
+    files.map((f) => f.oid + '\n').join(''),
+    {},
+    128 * 1024 * 1024,
+  )
+  let offset = 0
+  for (const { file, mode, oid } of files) {
+    const end = data.indexOf(10, offset)
+    const [id, type, size] = data.toString('utf8', offset, end).split(' ')
+    if (id !== oid || type !== 'blob') throw new Error('Could not export ' + file)
+    offset = end + 1
+    const path = join(root, file)
+    mkdirSync(dirname(path), { recursive: true })
+    writeFileSync(path, data.subarray(offset, offset + Number(size)), {
+      flag: 'wx',
+      mode: mode === '100755' ? 0o700 : 0o600,
+    })
+    offset += Number(size) + 1
+  }
 }
