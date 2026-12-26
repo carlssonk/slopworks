@@ -4,12 +4,7 @@ A visual review feed for coding agents. Compare before-and-after screenshots and
 
 *TikTok for pull requests. Doomscroll your way to production.*
 
-<details>
-<summary>See the review feed</summary>
-
 ![Slopworks reviewing a proposed redesign of the Fjord landing page](docs/review.jpg)
-
-</details>
 
 ## Try it locally
 
