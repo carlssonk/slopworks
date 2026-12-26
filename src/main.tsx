@@ -16,7 +16,7 @@ import {
   Inbox,
   Monitor,
   Plus,
-  SlidersHorizontal,
+  House,
   Smartphone,
   Square,
   Terminal,
@@ -31,12 +31,14 @@ import './app.css'
 import { revisionHistory } from './revisions'
 
 import { Modal, ProjectIcon, labels, ago } from './shared'
+import { ThemeSwitch } from './ThemeSwitch'
+import { Feed } from './Feed'
 import { Review } from './Review'
 const pages = {
-  'Review feed': Inbox,
+  'Review feed': House,
   Activity: Activity,
   Projects: FolderGit2,
-  Agents: SlidersHorizontal,
+  Agents: Bot,
 }
 type Page = keyof typeof pages
 async function request(path: string, body?: object) {
@@ -56,6 +58,7 @@ async function request(path: string, body?: object) {
 function App() {
   const [state, setState] = useState<State>()
   const [page, setPage] = useState<Page>('Review feed')
+  const [reviewed, setReviewed] = useState(false)
   const [selected, setSelected] = useState('')
   const [project, setProject] = useState('')
   const [target, setTarget] = useState('')
@@ -105,9 +108,17 @@ function App() {
   const available = projects.filter((p) => !reviews.some((r) => r.project === p.id))
   const choose = (id: string) => projects.find((p) => p.id === id)!
   const current = selected ? runs.find((r) => r.id === selected) : undefined
-  const shown = current ? [current] : reviews.filter((r) => !project || r.project === project)
+  const decisions = runs.filter((r) => r.status === 'approved' || r.status === 'rejected')
+  const shown = current
+    ? [current]
+    : (reviewed ? decisions : reviews).filter((r) => !project || r.project === project)
+  function showReviewed(value: boolean) {
+    setReviewed(value)
+    window.scrollTo(0, 0)
+  }
   const go = (dest: Page, id = '') => {
     setPage(dest)
+    showReviewed(false)
     setSelected('')
     setProject(id)
     setError('')
@@ -147,16 +158,18 @@ function App() {
     <div className="shell">
       <aside>
         <div className="brand">
-          <svg viewBox="0 0 34 34" fill="none" aria-hidden="true">
-            <rect width="34" height="34" rx="10" fill="currentColor" />
-            <path
-              d="M8 21V9h12M14 25h12V13"
-              stroke="white"
-              strokeWidth="3.1"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-            <circle cx="17" cy="17" r="2.6" fill="white" />
+          <svg
+            viewBox="0 0 36 36"
+            aria-hidden="true"
+            fill="none"
+            strokeWidth="4.3"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <path d="M5 22V6h16" stroke="#1ad7ce" />
+            <path d="M15 30h16V14" stroke="#ff3059" />
+            <path d="M8 24V9h15M13 27h15V12" stroke="currentColor" />
+            <circle cx="18" cy="18" r="3" fill="currentColor" />
           </svg>
           Frame
         </div>
@@ -169,13 +182,21 @@ function App() {
                 aria-current={page === name && !project ? 'page' : undefined}
                 onClick={() => go(name)}
               >
-                <Icon />
+                <Icon
+                  fill={
+                    name === 'Review feed' && page === name && !project ? 'currentColor' : 'none'
+                  }
+                />
                 {name}
                 {name === 'Review feed' && <span className="count">{reviews.length}</span>}
               </button>
             )
           })}
         </nav>
+        <button className="create" aria-label="New objective" disabled={!!active} onClick={newGoal}>
+          <Plus />
+          <span>New objective</span>
+        </button>
         <div className="sideprojects">
           <div className="between">
             <small>Projects</small>
@@ -200,27 +221,42 @@ function App() {
             </button>
           ))}
         </div>
+        <ThemeSwitch />
         <div className="local">
           <span className="dot" />
           Local runner <span>{active ? 'Busy' : 'Online'}</span>
         </div>
       </aside>
-      <main>
-        <div className="between heading">
-          <h1>{current ? 'Review' : selectedProject?.name || page}</h1>
-          {page === 'Review feed' && (
-            <Button color="indigo" disabled={!!active} onClick={newGoal}>
-              <Plus />
-              New objective
-            </Button>
-          )}
-          {page === 'Projects' && (
-            <Button color="indigo" onClick={() => setModal('connect')}>
-              <Plus />
-              Connect project
-            </Button>
-          )}
-        </div>
+      <main className={page === 'Review feed' ? 'feed' : ''}>
+        {page === 'Review feed' && !current ? (
+          <div className="feed-heading">
+            <h1 className="sr-only">Review feed</h1>
+            {selectedProject && (
+              <button className="project-filter" onClick={() => go('Review feed')}>
+                {selectedProject.name}
+                <X />
+              </button>
+            )}
+            <div className="feed-tabs">
+              <button aria-pressed={!reviewed} onClick={() => showReviewed(false)}>
+                For review
+              </button>
+              <button aria-pressed={reviewed} onClick={() => showReviewed(true)}>
+                Reviewed
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="between heading">
+            <h1>{current ? 'Review' : page}</h1>
+            {page === 'Projects' && (
+              <Button color="frame" onClick={() => setModal('connect')}>
+                <Plus />
+                Connect project
+              </Button>
+            )}
+          </div>
+        )}
         {error && (
           <div className="warn between" role="alert">
             {error}
@@ -242,7 +278,7 @@ function App() {
         )}
         {page === 'Review feed' && (
           <>
-            {active && (
+            {active && !reviewed && (
               <section className="card between running">
                 <LoaderCircle className="spin" />
                 <div>
@@ -260,7 +296,7 @@ function App() {
                 </Button>
               </section>
             )}
-            {latest?.status === 'failed' && !current && (
+            {latest?.status === 'failed' && !current && !reviewed && (
               <section className="card warn">
                 <div className="row">
                   <TriangleAlert />
@@ -269,12 +305,16 @@ function App() {
                 <p>{latest.error}</p>
               </section>
             )}
-            {shown.map(review)}
-            {!active && !shown.length && (
+            {shown.length > 0 && <Feed>{shown.map(review)}</Feed>}
+            {(!active || reviewed) && !shown.length && (
               <section className="card empty">
                 <Inbox />
-                <h2>All caught up</h2>
-                <p>Your next verified change will appear here.</p>
+                <h2>{reviewed ? 'No decisions yet' : 'All caught up'}</h2>
+                <p>
+                  {reviewed
+                    ? 'Changes you approve or reject will appear here.'
+                    : 'Your next verified change will appear here.'}
+                </p>
                 <Button outline onClick={() => go('Activity')}>
                   <History />
                   View activity
@@ -436,7 +476,7 @@ function App() {
               <Input required autoFocus name="path" placeholder="/Users/you/dev/portfolio" />
             </label>
             <div className="end">
-              <Button type="submit" color="indigo" disabled={sending}>
+              <Button type="submit" color="frame" disabled={sending}>
                 Connect project
               </Button>
             </div>
@@ -490,7 +530,7 @@ function App() {
                   local Codex account, with a {state.timeout} minute time limit.
                 </p>
                 <div className="end">
-                  <Button type="submit" color="indigo" disabled={sending}>
+                  <Button type="submit" color="frame" disabled={sending}>
                     <Terminal />
                     Start with Codex
                   </Button>
@@ -508,7 +548,7 @@ function App() {
                   </Button>
                   <Button
                     type="button"
-                    color="indigo"
+                    color="frame"
                     onClick={() => {
                       setModal('')
                       go('Review feed', target)

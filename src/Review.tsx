@@ -1,6 +1,6 @@
 import { Button } from './catalyst/button'
 import { Textarea } from './catalyst/textarea'
-import { useState } from 'react'
+import { useState, useRef, useEffect } from 'react'
 import {
   Check,
   ChevronDown,
@@ -9,12 +9,12 @@ import {
   Columns2,
   GitBranch,
   Maximize2,
-  MessageSquare,
+  MessageCircle,
   Monitor,
   ShieldCheck,
   Smartphone,
   X,
-  FileCode2,
+  CodeXml,
 } from 'lucide-react'
 import { devices, type Run, type Project } from './model'
 import { Modal, ProjectIcon, labels, ago } from './shared'
@@ -38,9 +38,16 @@ export function Review({
   const historical = latest.id !== run.id
   const actionable = !historical && run.status === 'review'
   const [mode, setMode] = useState('After')
-  const [device, setDevice] = useState<keyof typeof devices>('desktop')
+  const [device, setDevice] = useState<keyof typeof devices>(() =>
+    matchMedia('(max-width: 640px)').matches ? 'mobile' : 'desktop',
+  )
   const [split, setSplit] = useState(40)
   const [panel, setPanel] = useState('')
+  const panelRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (panel === 'checks' || panel === 'diff')
+      panelRef.current?.firstElementChild?.scrollIntoView({ block: 'nearest' })
+  }, [panel])
   const [expanded, setExpanded] = useState(false)
   const [reason, setReason] = useState('')
   const feedback = panel === 'redirect' || panel === 'reject'
@@ -77,16 +84,26 @@ export function Review({
             {d === 'desktop' ? <Monitor /> : <Smartphone />}
           </button>
         ))}
+        {!expanded && (
+          <button className="icon" aria-label="Expand comparison" onClick={() => setExpanded(true)}>
+            <Maximize2 />
+          </button>
+        )}
       </div>
-      {!expanded && (
-        <button className="icon" aria-label="Expand comparison" onClick={() => setExpanded(true)}>
-          <Maximize2 />
-        </button>
-      )}
     </div>
   )
   const comparison = (
     <div className={'stage ' + device}>
+      {device === 'mobile' && (
+        <img
+          className="backdrop"
+          alt=""
+          draggable={false}
+          src={
+            '/api/media/' + run.id + '/mobile-' + (mode === 'Before' ? 'before' : 'after') + '.png'
+          }
+        />
+      )}
       <div
         className="viewport"
         style={{ aspectRatio: devices[device].width + '/' + devices[device].height }}
@@ -128,118 +145,128 @@ export function Review({
     </div>
   )
   return (
-    <article className="card review">
-      <div className="between meta flex-wrap">
-        <div className="row">
-          <ProjectIcon project={project} />
-          <strong>{project.name}</strong>
-          <span className={picker ? 'max-[560px]:hidden' : ''}>
-            · &nbsp;{run.provider === 'Sample' ? 'Sample project' : 'Codex'}
-          </span>
-          <span className={picker ? 'max-[370px]:hidden' : ''}>· &nbsp;{ago(run.time)}</span>
-        </div>
-        <div className="ml-auto flex items-center gap-3">
-          <span className="row branch">
-            <GitBranch />
-            {run.branch}{' '}
-            {!picker && (
+    <article className="review" tabIndex={-1} aria-label={run.goal}>
+      <div className="post">
+        <div className="viewer">
+          {controls}
+          {comparison}
+          <div className="actions">
+            {actionable && (
               <>
-                <span> / </span> v{run.revision}
+                <button className="approve" disabled={locked} onClick={() => toggle('approve')}>
+                  <span>
+                    <Check />
+                  </span>
+                  Approve
+                </button>
+                <button disabled={locked} onClick={() => toggle('redirect')}>
+                  <span>
+                    <MessageCircle />
+                  </span>
+                  Redirect
+                </button>
+                <button className="reject" disabled={locked} onClick={() => toggle('reject')}>
+                  <span>
+                    <X />
+                  </span>
+                  Reject
+                </button>
               </>
             )}
-          </span>
-          {picker}
-        </div>
-      </div>
-      <div className="headline between">
-        <h2>{run.goal}</h2>
-        {controls}
-      </div>
-      {comparison}
-      {run.feedback && (
-        <p className="quote mt-3 mb-0">
-          <strong>v{run.revision} request</strong> &nbsp;<span>{run.feedback}</span>
-        </p>
-      )}
-      {expanded && (
-        <Modal title={project.name} large close={() => setExpanded(false)}>
-          <div className="flex flex-wrap items-center justify-center gap-3">
-            {picker}
-            {controls}
+            <button aria-expanded={panel === 'diff'} onClick={() => toggle('diff')}>
+              <span>
+                <CodeXml />
+              </span>
+              View diff
+            </button>
           </div>
-          {comparison}
-        </Modal>
-      )}
-      <div className="proof between">
-        <button
-          className="plain"
-          aria-expanded={panel === 'checks'}
-          onClick={() => toggle('checks')}
-        >
-          <span className="green row">
-            <CircleCheck />
-            {run.checks?.length} checks passed
-          </span>
-          <span className="divider" />
-          <span className="row">
-            <ShieldCheck />
-            {risk}
-          </span>
-          <ChevronDown />
-        </button>
-        <button className="plain" onClick={() => toggle('diff')}>
-          <FileCode2 />
-          View diff
-        </button>
-      </div>
-      {panel === 'checks' && (
-        <section className="details">
-          {run.checks?.map((c) => (
-            <div key={c} className="row">
-              <Check />
-              {c}
+        </div>
+        <div className="between meta">
+          <div className="row identity">
+            <ProjectIcon project={project} />
+            <div>
+              <strong>{project.name}</strong>
+              <p>
+                {run.provider === 'Sample' ? 'Sample project' : run.provider} · {ago(run.time)}{' '}
+                <span className="branch">
+                  {' '}
+                  · <GitBranch />
+                  {run.branch}
+                </span>
+              </p>
             </div>
-          ))}
-          <p>
-            Static Chromium captures at 1280 × 580 and 390 × 844. JavaScript, interactions,
-            accessibility and performance are untested.
-          </p>
-          <code>
-            {run.base.slice(0, 8)} → {run.candidate?.slice(0, 8)}
-          </code>
-        </section>
-      )}
-      {panel === 'diff' && <pre>{run.diff}</pre>}
-      <footer>
-        <p className="limit">Screenshots only. Interactions untested.</p>
+          </div>
+          {picker || <span className="version">v{run.revision}</span>}
+        </div>
+        <div className="caption">
+          <h2>{run.goal}</h2>
+          {run.feedback && (
+            <p>
+              <b>v{run.revision} request</b> <span>{run.feedback}</span>
+            </p>
+          )}
+          {run.reason && (
+            <p>
+              <b>Reason</b> {run.reason}
+            </p>
+          )}
+        </div>
+        {expanded && (
+          <Modal title={project.name} large close={() => setExpanded(false)}>
+            <div className="flex flex-wrap items-center justify-center gap-3">
+              {picker}
+              {controls}
+            </div>
+            {comparison}
+          </Modal>
+        )}
+        <div className="proof between">
+          <button
+            className="plain"
+            aria-expanded={panel === 'checks'}
+            onClick={() => toggle('checks')}
+          >
+            <span className="green row">
+              <CircleCheck />
+              {run.checks?.length} checks passed
+            </span>
+            <span className="divider" />
+            <span className="row">
+              <ShieldCheck />
+              {risk}
+            </span>
+            <ChevronDown />
+          </button>
+          <p className="limit">Screenshots only. Interactions untested.</p>
+        </div>
+        <div ref={panelRef}>
+          {panel === 'checks' && (
+            <section className="details">
+              {run.checks?.map((c) => (
+                <div key={c} className="row">
+                  <Check />
+                  {c}
+                </div>
+              ))}
+              <p>
+                Static Chromium captures at 1280 × 580 and 390 × 844. JavaScript, interactions,
+                accessibility and performance are untested.
+              </p>
+              <code>
+                {run.base.slice(0, 8)} → {run.candidate?.slice(0, 8)}
+              </code>
+            </section>
+          )}
+          {panel === 'diff' && <pre>{run.diff}</pre>}
+        </div>
         {historical ? (
           <Button outline onClick={() => viewRevision(latest.id)}>
             Back to latest · v{latest.revision}
           </Button>
-        ) : actionable ? (
-          <div className="row actions">
-            <Button
-              plain
-              className="danger text-gray-600 hover:text-red-700"
-              disabled={locked}
-              onClick={() => toggle('reject')}
-            >
-              <X />
-              Reject
-            </Button>
-            <Button outline disabled={locked} onClick={() => toggle('redirect')}>
-              <MessageSquare />
-              Redirect
-            </Button>
-            <Button color="indigo" disabled={locked} onClick={() => toggle('approve')}>
-              <Check />
-              Approve
-            </Button>
-          </div>
         ) : (
-          <strong>{labels[run.status]}</strong>
+          !actionable && <strong className="decision">{labels[run.status]}</strong>
         )}
-      </footer>
+      </div>
       {(panel === 'approve' || feedback) && actionable && (
         <Modal
           title={
@@ -299,11 +326,7 @@ export function Review({
               <Button outline type="button" onClick={() => setPanel('')}>
                 Cancel
               </Button>
-              <Button
-                type="submit"
-                color="indigo"
-                disabled={locked || (feedback && !reason.trim())}
-              >
+              <Button type="submit" color="frame" disabled={locked || (feedback && !reason.trim())}>
                 {panel === 'redirect'
                   ? 'Start revision'
                   : panel === 'reject'

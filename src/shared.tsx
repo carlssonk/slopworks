@@ -62,6 +62,8 @@ export function Modal({
 }
 export function ProjectIcon({ project }: { project: Project }) {
   return (
-    <span className="project-icon">{project.name === 'Fjord' ? <Mountain /> : <FolderGit2 />}</span>
+    <span className={project.name === 'Fjord' ? 'project-icon fjord' : 'project-icon'}>
+      {project.name === 'Fjord' ? <Mountain /> : <FolderGit2 />}
+    </span>
   )
 }

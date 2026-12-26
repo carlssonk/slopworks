@@ -7,28 +7,7 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 @theme {
-  --color-indigo-500: #4b50e9;
-  --color-indigo-600: #4449e2;
   --text-sm: 13px;
   --text-base: 14px;
   --spacing: 4px;
-}
-
-@layer utilities {
-  @media (max-width: 720px) {
-    .actions button {
-      font-size: 13px;
-      padding-inline: 9px;
-      gap: 5px;
-      white-space: nowrap;
-    }
-    .actions .danger {
-      padding-left: 0;
-    }
-  }
-  @media (max-width: 355px) {
-    .actions button svg {
-      display: none;
-    }
-  }
 }

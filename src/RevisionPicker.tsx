@@ -13,7 +13,7 @@ export function RevisionPicker({
 }) {
   const index = history.findIndex((r) => r.id === selected.id)
   const arrow =
-    'rounded-md border-0 p-1.5 shadow-none text-gray-600 hover:bg-gray-100 disabled:opacity-30'
+    'rounded-md border-0 p-1.5 shadow-none text-[var(--muted)] hover:bg-[var(--soft)] disabled:opacity-30'
   return (
     <div
       role="group"
@@ -32,7 +32,7 @@ export function RevisionPicker({
         aria-label="Revision"
         value={selected.id}
         onChange={(e) => onChange(e.target.value)}
-        className="min-w-[106px] tabular-nums [&_select]:text-[13px] [&_select]:font-medium [&_select]:py-1"
+        className="min-w-[100px] tabular-nums [&_select]:text-[13px] [&_select]:font-medium [&_select]:py-1"
       >
         {history.map((r, i) => (
           <option key={r.id} value={r.id}>

@@ -14,6 +14,8 @@ pnpm dev
 
 Open [Frame](http://127.0.0.1:4317). The first launch initializes a separate Git repo for the fictional Fjord site, applies a bundled stylesheet as a candidate and captures four screenshots. The sample uses no model calls. The landscape is an original AI-generated image.
 
+- Frame starts in dark mode. Toggle **Dark mode** in the sidebar or tap the moon or sun on a phone. Your browser remembers the setting.
+- **For review** contains pending decisions. **Reviewed** brings back approved and rejected changes with their evidence. Scroll between posts or use ↑ and ↓ when several posts are available. On a phone, tap the center plus button to start an objective.
 - Select **Split** and drag the divider. Switch between desktop and mobile. Expand the checks to see the limits of the evidence.
 - After a redirect, use the revision menu or arrows in the card or expanded comparison to revisit any verified version. Each version shows its own screenshots, feedback, checks and diff against the original baseline. Only the latest pending revision offers review actions. Failed runs remain in Activity.
 - **Approve** and **Merge locally** advance the selected project's checked-out branch. The sample lives under `.frame-local/fjord`, separate from Frame's source.
