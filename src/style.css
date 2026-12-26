@@ -184,7 +184,7 @@ aside {
   overflow: auto;
 }
 .brand {
-  font-size: 29px;
+  font-size: 24px;
   letter-spacing: -0.06em;
   font-weight: 780;
   display: flex;
@@ -1146,7 +1146,7 @@ hr {
   }
   .brand {
     margin: 0;
-    font-size: 23px;
+    font-size: 21px;
     gap: 6px;
   }
   .brand svg {
@@ -1229,7 +1229,8 @@ hr {
     margin-top: calc(-1 * var(--top));
   }
   .feed-heading .project-filter {
-    left: 104px;
+    left: 158px;
+    max-width: calc(50% - 270px);
   }
   .shell:has(.feed-heading) aside {
     position: sticky;

@@ -16,7 +16,7 @@ const stub: Builder = async (p, _run, start) => ({
   'site/style.css': blob(p.path, start, 'site/style.css').toString() + '\nh1{color:gold}',
 })
 async function fixture(t: TestContext, builder: Builder = stub) {
-  const dir = mkdtempSync(join(realpathSync(tmpdir()), 'frame-test-'))
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), 'slopworks-test-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const store = new Store(dir, builder)
   await store.sample()
@@ -42,6 +42,18 @@ test('captures are real, and the reviewed candidate merges exactly once', async 
   assert.equal(git(project.path, 'status', '--porcelain'), '')
   assert.throws(() => restored.decide(run.id, 'approve', ''))
 })
+test('pending Frame candidates keep their original approval guard after the rename', async (t) => {
+  const { dir, run, project, store } = await fixture(t)
+  assert.equal(git(project.path, 'rev-parse', 'refs/slopworks/' + run.id), run.candidate)
+  git(project.path, 'update-ref', 'refs/frame/' + run.id, run.candidate!)
+  git(project.path, 'update-ref', '-d', 'refs/slopworks/' + run.id)
+  delete run.refNamespace
+  store.save()
+  const restored = new Store(dir, stub)
+  restored.decide(run.id, 'approve', '')
+  assert.equal(git(project.path, 'rev-parse', 'HEAD'), run.candidate)
+})
+
 test('uncommitted, switched and stale checkouts block approval', async (t) => {
   const { run, store, project: p } = await fixture(t)
   const merge = () => store.decide(run.id, 'approve', '')
@@ -75,7 +87,7 @@ test('edits outside the contract cannot be staged, failure leaves review intact'
     /Invalid edit/,
   )
   assert.throws(
-    () => propose(project, run, run.base, { '.frame/project.yaml': 'name: X' }),
+    () => propose(project, run, run.base, { '.slopworks/project.yaml': 'name: X' }),
     /Invalid edit/,
   )
   const next = store.start(
@@ -140,6 +152,7 @@ test('a second static repository uses its own rules and rejects identical screen
     'Portfolio',
   )
   const p = store.add(path)
+  assert.equal(p.configPath, '.frame/project.yaml')
   const r = store.start(p.id, 'Demonstrate a visible change', '')
   await store.execute(r)
   assert.match(r.error!, /identical/)
@@ -395,7 +408,7 @@ test('changing editable files requires explicit project reload', async (t) => {
   const { store, run, project } = await fixture(t)
   assert.throws(() => store.reload(project.id), /pending review/)
   store.decide(run.id, 'reject', 'Change scope')
-  const file = join(project.path, '.frame/project.yaml')
+  const file = join(project.path, '.slopworks/project.yaml')
   writeFileSync(file, readFileSync(file, 'utf8').replace('  - site/index.html\n', ''))
   git(
     project.path,

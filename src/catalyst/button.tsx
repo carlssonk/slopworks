@@ -87,7 +87,7 @@ const styles = {
       'dark:[--btn-hover-overlay:var(--color-white)]/5',
       '[--btn-icon:var(--color-zinc-400)] data-active:[--btn-icon:var(--color-zinc-300)] data-hover:[--btn-icon:var(--color-zinc-300)]',
     ],
-    frame: [
+    slopworks: [
       'text-white [--btn-bg:var(--hot)] [--btn-border:#df1444] [--btn-hover-overlay:var(--color-white)]/10 [--btn-icon:currentColor]',
     ],
     indigo: [

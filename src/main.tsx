@@ -61,7 +61,10 @@ function App() {
   const [page, setPage] = useState<Page>('Review feed')
   const [actionsBelow, setActionsBelow] = useState(() => {
     try {
-      return localStorage.getItem('frame.actions') === 'below'
+      return (
+        (localStorage.getItem('slopworks.actions') ?? localStorage.getItem('frame.actions')) ===
+        'below'
+      )
     } catch {
       return false
     }
@@ -109,7 +112,7 @@ function App() {
       setSending(false)
     }
   }
-  if (!state) return <p className="initial">{error || 'Opening Frame…'}</p>
+  if (!state) return <p className="initial">{error || 'Opening Slopworks…'}</p>
   const { projects, runs } = state
   const active = runs.find(busy)
   const reviews = runs.filter((r) => r.status === 'review' && r.id !== active?.parent)
@@ -179,7 +182,7 @@ function App() {
             <path d="M8 24V9h15M13 27h15V12" stroke="currentColor" />
             <circle cx="18" cy="18" r="3" fill="currentColor" />
           </svg>
-          Frame
+          Slopworks
         </div>
         <nav>
           {(Object.keys(pages) as Page[]).map((name) => {
@@ -277,7 +280,7 @@ function App() {
           <div className="between heading">
             <h1>{page}</h1>
             {page === 'Projects' && (
-              <Button color="frame" onClick={() => setModal('connect')}>
+              <Button color="slopworks" onClick={() => setModal('connect')}>
                 <Plus />
                 Connect project
               </Button>
@@ -401,7 +404,8 @@ function App() {
               </dl>
               <div className="between wrap">
                 <p>
-                  Configured in <code>.frame/project.yaml</code> on this project's branch.
+                  Configured in <code>{p.configPath ?? '.frame/project.yaml'}</code> on this
+                  project's branch.
                 </p>
                 <Button
                   outline
@@ -481,7 +485,7 @@ function App() {
                 onChange={(e) => {
                   setActionsBelow(e.target.value === 'below')
                   try {
-                    localStorage.setItem('frame.actions', e.target.value)
+                    localStorage.setItem('slopworks.actions', e.target.value)
                   } catch {
                     // The layout still works for this session when storage is disabled.
                   }
@@ -511,7 +515,7 @@ function App() {
           >
             <p>
               Choose a trusted, clean local Git repository with a committed{' '}
-              <code>.frame/project.yaml</code>. Use paths relative to its root.
+              <code>.slopworks/project.yaml</code>. Use paths relative to its root.
             </p>
             <pre>
               {
@@ -523,7 +527,7 @@ function App() {
               <Input required autoFocus name="path" placeholder="/Users/you/dev/portfolio" />
             </label>
             <div className="end">
-              <Button type="submit" color="frame" disabled={sending}>
+              <Button type="submit" color="slopworks" disabled={sending}>
                 Connect project
               </Button>
             </div>
@@ -577,7 +581,7 @@ function App() {
                   local Codex account, with a {state.timeout} minute time limit.
                 </p>
                 <div className="end">
-                  <Button type="submit" color="frame" disabled={sending}>
+                  <Button type="submit" color="slopworks" disabled={sending}>
                     <Terminal />
                     Start with Codex
                   </Button>
@@ -595,7 +599,7 @@ function App() {
                   </Button>
                   <Button
                     type="button"
-                    color="frame"
+                    color="slopworks"
                     onClick={() => {
                       setModal('')
                       go('Review feed', target)

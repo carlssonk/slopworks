@@ -71,12 +71,18 @@ export function blob(path: string, sha: string, file: string) {
   return command(path, ['cat-file', 'blob', sha + ':' + file])
 }
 export function getContract(path: string, sha: string): Contract {
-  const config = contract.parse(parse(blob(path, sha, '.frame/project.yaml').toString()))
+  const configPath = git(path, 'ls-tree', sha, '--', '.slopworks/project.yaml')
+    ? '.slopworks/project.yaml'
+    : git(path, 'ls-tree', sha, '--', '.frame/project.yaml')
+      ? '.frame/project.yaml'
+      : undefined
+  if (!configPath) throw new Error('Commit .slopworks/project.yaml before connecting the project.')
+  const config = contract.parse(parse(blob(path, sha, configPath).toString()))
   for (const file of [config.entry, ...config.editable]) {
     if (!git(path, 'ls-tree', sha, '--', file).startsWith('100644 blob '))
       throw new Error('Expected regular file ' + file)
   }
-  return config
+  return { ...config, configPath }
 }
 export function connect(input: string): Project {
   if (!isAbsolute(input)) throw new Error('Enter an absolute path.')
@@ -94,14 +100,14 @@ export function sources(p: Project, sha: string) {
 
 // A private Git index allows candidate commits without checking out or staging user files.
 export function propose(p: Project, run: Run, start: string, updates: Record<string, string>) {
-  const dir = mkdtempSync(join(tmpdir(), 'frame-index-'))
+  const dir = mkdtempSync(join(tmpdir(), 'slopworks-index-'))
   try {
     const env = {
       GIT_INDEX_FILE: join(dir, 'index'),
-      GIT_AUTHOR_NAME: 'Frame',
-      GIT_AUTHOR_EMAIL: 'local@frame.invalid',
-      GIT_COMMITTER_NAME: 'Frame',
-      GIT_COMMITTER_EMAIL: 'local@frame.invalid',
+      GIT_AUTHOR_NAME: 'Slopworks',
+      GIT_AUTHOR_EMAIL: 'local@slopworks.invalid',
+      GIT_COMMITTER_NAME: 'Slopworks',
+      GIT_COMMITTER_EMAIL: 'local@slopworks.invalid',
     }
     const stage = (args: string[], input?: string) =>
       command(p.path, args, input, env).toString().trim()
@@ -116,7 +122,8 @@ export function propose(p: Project, run: Run, start: string, updates: Record<str
     if ([run.base, start].some((ref) => tree === git(p.path, 'rev-parse', ref + '^{tree}')))
       throw new Error('No new changes were produced.')
     const sha = stage(['commit-tree', tree, '-p', run.base, '-m', run.goal])
-    stage(['update-ref', 'refs/frame/' + run.id, sha])
+    run.refNamespace = 'refs/slopworks/'
+    stage(['update-ref', run.refNamespace + run.id, sha])
     return sha
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -131,7 +138,7 @@ export function approve(p: Project, run: Run) {
     throw new Error('The branch has changed. Start a new objective against the current revision.')
   if (
     git(p.path, 'rev-parse', run.candidate + '^') !== base ||
-    git(p.path, 'rev-parse', 'refs/frame/' + run.id) !== run.candidate
+    git(p.path, 'rev-parse', (run.refNamespace ?? 'refs/frame/') + run.id) !== run.candidate
   )
     throw new Error('The reviewed candidate no longer matches.')
   git(p.path, '-c', 'merge.autoStash=false', 'merge', '--ff-only', run.candidate)

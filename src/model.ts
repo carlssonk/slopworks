@@ -5,6 +5,7 @@ export interface Contract {
   visible: string[]
 }
 export interface Project extends Contract {
+  configPath?: string
   id: string
   path: string
 }
@@ -21,6 +22,7 @@ export interface Run {
   branch: string
   base: string
   candidate?: string
+  refNamespace?: 'refs/slopworks/'
   parent?: string
   feedback?: string
   reason?: string

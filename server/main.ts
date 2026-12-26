@@ -5,14 +5,19 @@ import { Store } from './store.ts'
 import { api } from './api.ts'
 
 const port = Number(process.env.PORT ?? 4317)
-const dir = resolve(process.env.FRAME_DATA ?? '.frame-local')
+const previous = existsSync('.frame-local/state.json') && !existsSync('.slopworks-local/state.json')
+const dir = resolve(
+  process.env.SLOPWORKS_DATA ??
+    process.env.FRAME_DATA ??
+    (previous ? '.frame-local' : '.slopworks-local'),
+)
 mkdirSync(dir, { recursive: true, mode: 0o700 })
 const lock = join(dir, 'runner.pid')
 if (existsSync(lock)) {
   const pid = Number(readFileSync(lock, 'utf8'))
   try {
     process.kill(pid, 0)
-    throw new Error('Frame already has a runner using ' + dir)
+    throw new Error('Slopworks already has a runner using ' + dir)
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== 'ESRCH') throw e
   }
@@ -27,5 +32,5 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const)
   })
 await store.sample()
 serve({ fetch: api(store, port).fetch, port, hostname: '127.0.0.1' }, () =>
-  console.log('Frame → http://127.0.0.1:' + port),
+  console.log('Slopworks → http://127.0.0.1:' + port),
 )

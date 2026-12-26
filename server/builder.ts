@@ -24,7 +24,7 @@ export const codex: Builder = async (p, run, start, signal) => {
     run.criteria ? 'Required visible text: ' + run.criteria : '',
     JSON.stringify(sources(p, start)),
   ].join('\n')
-  const dir = mkdtempSync(join(tmpdir(), 'frame-builder-'))
+  const dir = mkdtempSync(join(tmpdir(), 'slopworks-builder-'))
   try {
     const schema = {
       type: 'object',

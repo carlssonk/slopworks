@@ -16,7 +16,7 @@ const types: Record<string, string> = {
   '.woff': 'font/woff',
   '.ico': 'image/x-icon',
 }
-const origin = 'https://frame.invalid'
+const origin = 'https://slopworks.invalid'
 export async function verify(p: Project, run: Run, dir: string, signal: AbortSignal) {
   mkdirSync(dir, { recursive: true })
   const browser = await chromium.launch()

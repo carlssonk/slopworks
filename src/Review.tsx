@@ -387,7 +387,7 @@ export function Review({
               <Button outline type="button" onClick={() => setPanel('')}>
                 Cancel
               </Button>
-              <Button type="submit" color="frame" disabled={locked || (feedback && !reason.trim())}>
+              <Button type="submit" color="slopworks" disabled={locked || (feedback && !reason.trim())}>
                 {panel === 'redirect'
                   ? 'Start revision'
                   : panel === 'reject'

@@ -1,5 +1,5 @@
 {
-  "name": "frame-local",
+  "name": "slopworks-local",
   "type": "module",
   "private": true,
   "packageManager": "pnpm@10.24.0",

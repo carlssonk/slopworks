@@ -33,7 +33,7 @@ export class Store {
       : { runs: [], projects: [], timeout: 5 }
     for (const run of this.state.runs.filter(busy)) {
       run.status = 'failed'
-      run.error = 'Frame stopped before verification completed.'
+      run.error = 'Slopworks stopped before verification completed.'
     }
     this.save()
   }
@@ -64,15 +64,15 @@ export class Store {
       if (!existsSync(path)) {
         mkdirSync(path)
         cpSync(resolve('sample/site'), join(path, 'site'), { recursive: true })
-        cpSync(resolve('sample/.frame'), join(path, '.frame'), { recursive: true })
+        cpSync(resolve('sample/.slopworks'), join(path, '.slopworks'), { recursive: true })
         git(path, 'init', '-b', 'main')
         git(path, 'add', '.')
         git(
           path,
           '-c',
-          'user.name=Frame',
+          'user.name=Slopworks',
           '-c',
-          'user.email=local@frame.invalid',
+          'user.email=local@slopworks.invalid',
           'commit',
           '-m',
           'Initial sample site',

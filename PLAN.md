@@ -1,4 +1,4 @@
-# Frame development plan
+# Slopworks development plan
 
 The owner should be able to steer projects by judging a small number of useful outcomes. Track review time per accepted outcome, regressions after approval, repeated corrections and spend.
 

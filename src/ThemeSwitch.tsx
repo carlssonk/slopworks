@@ -8,7 +8,7 @@ export function ThemeSwitch() {
     document.documentElement.classList.toggle('dark', next)
     setDark(next)
     try {
-      localStorage.setItem('frame.theme', next ? 'dark' : 'light')
+      localStorage.setItem('slopworks.theme', next ? 'dark' : 'light')
     } catch {
       // In private browsing the switch can still work for this page.
     }
