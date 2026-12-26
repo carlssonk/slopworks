@@ -10,11 +10,13 @@ The owner should be able to steer projects by judging a small number of useful o
 - Merge only the reviewed commit into a clean, unchanged local branch.
 - Preserve the previous candidate when a redirect fails.
 
-## 2. Feedback and trust
+## 2. Feedback and trust · in progress
 
-- Anchor comments to regions and timestamps. Compare alternative candidates for the same objective.
-- Propose scoped preferences from accepted and rejected examples. Let the owner confirm persistent rules.
-- Add executable checks for recurring failures. Keep hard permissions and budgets outside builder control.
+- [x] Mark one region on the desktop or mobile After screenshot per redirect, send the matching image and coordinates to the builder, and retain the selection in revision history.
+- [ ] Compare alternative candidates for the same objective.
+- [ ] Add timestamped comments when recording support lands in phase 3.
+- [ ] Propose scoped preferences from accepted and rejected examples. Let the owner confirm persistent rules.
+- [ ] Add executable checks for recurring failures. Keep hard permissions and budgets outside builder control.
 
 ## 3. Portability
 

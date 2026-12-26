@@ -22,6 +22,7 @@ Open [Slopworks](http://127.0.0.1:4317). The first launch initializes a separate
 - **Approve** and **Merge locally** advance the selected project's checked-out branch. The sample lives under `.slopworks-local/fjord`, separate from Slopworks's source.
 - **Reject** archives a change with your reason. The checked-out branch stays untouched.
 - **Redirect** starts Codex from the candidate files, keeping the original baseline. The prior review stays available if the revision fails.
+- To point out a specific change, choose **Desktop** or **Mobile**, click **Redirect**, and tap or drag on the After screenshot. You can move the selection with the arrow keys and resize it with Shift + arrow keys. Marking a region sends the **entire selected screenshot** and pixel coordinates to Codex. Use **Clear selection** for text-only feedback. Open the new revision’s caption to revisit the marked area on the previous revision.
 - **New objective** starts fresh from the project's HEAD. Resolve any pending review on that project first. Try “Make the Explore trips button bright yellow and preserve the rest of the page.”
 - **Activity** retains past outcomes, changes and feedback. **Agents** controls the time limit. There is one builder slot across all projects.
 
@@ -46,7 +47,7 @@ visible:
 
 Open **Projects → Connect project** and enter its absolute path. Commit future config edits and use **Reload settings** after resolving pending reviews. List only existing regular files. Paths are relative to the repository root. Keep editable sources under 90,000 characters in total. The first element matching each selector must be visible on both desktop and mobile before and after the edit.
 
-Slopworks supplies the editable file contents, selectors, objective, required phrase and revision feedback to Codex. Only allow files you can send to the provider. Keep secrets out of the input. The objective becomes the commit message. Review the diff before approving changes.
+Slopworks supplies the editable file contents, selectors, objective, required phrase and revision feedback to Codex. Marked redirects also send the full After screenshot for that device. Only allow files you can send to the provider. Keep secrets out of the input. The objective becomes the commit message. Review the diff before approving changes.
 
 ## How a run works
 

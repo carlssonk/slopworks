@@ -159,8 +159,52 @@ test('a second static repository uses its own rules and rejects identical screen
   assert.equal(r.status, 'failed')
 })
 
+test('region feedback is restricted to the verified candidate and device bounds', async (t) => {
+  const { store, run } = await fixture(t)
+  const app = api(store, 4317)
+  const region = { device: 'mobile', x: 30, y: 25, width: 200, height: 120 }
+  const submit = (value: object, action = 'redirect') =>
+    app.request('/api/runs/' + run.id, {
+      method: 'POST',
+      headers: {
+        host: 'localhost:4317',
+        origin: 'http://localhost:4317',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ action, reason: 'Fix this', region: value }),
+    })
+  for (const bad of [
+    { x: -1 },
+    { width: 0 },
+    { y: 800 },
+    { x: 191 },
+    { height: 1.5 },
+    { device: 'other' },
+    { file: 'another.png' },
+  ]) {
+    assert.equal((await submit({ ...region, ...bad })).status, 400)
+  }
+  assert.equal((await submit(region, 'approve')).status, 400)
+  assert.equal(store.current, undefined)
+  assert.equal(store.state.runs.length, 1)
+  assert.equal(run.status, 'review')
+  let image: string | undefined
+  store.builder = async (...args) => {
+    image = args[4]
+    throw new Error('test failure')
+  }
+  const next = store.start(run.project, run.goal, run.criteria, run.id, 'Text only')
+  await store.execute(next)
+  assert.equal(image, undefined)
+  assert.equal(run.status, 'review')
+})
+
 test('browser can compare, redirect, approve and start another objective', async (t) => {
-  const { store, run, project } = await fixture(t)
+  let attachment: string | undefined
+  const { dir, store, run, project } = await fixture(t, async (...args) => {
+    attachment = args[4]
+    return stub(...args)
+  })
   let port = 0
   const server = serve({ hostname: '127.0.0.1', port, fetch: (req) => api(store, port).fetch(req) })
   await once(server, 'listening')
@@ -188,6 +232,7 @@ test('browser can compare, redirect, approve and start another objective', async
   page.on('pageerror', (err) => errors.push(err.message))
   page.setDefaultTimeout(12000)
   await page.goto(url)
+  assert.match(await page.title(), /Slopworks/)
   const click = async (name: string) => page.getByRole('button', { name, exact: true }).click()
   const theme = page.getByRole('switch', { name: 'Dark mode' })
   const placement = page.getByRole('combobox', { name: 'Review actions on desktop' })
@@ -272,6 +317,18 @@ test('browser can compare, redirect, approve and start another objective', async
   await page.keyboard.press('Escape')
   await click('After')
   await click('Redirect')
+  const mark = page.getByRole('button', { name: 'Mark a region on the screenshot' })
+  await mark.click()
+  await mark.press('Shift+ArrowRight')
+  assert.match(await page.locator('.region-editor p').innerText(), /104 × 72/)
+  await click('Clear selection')
+  assert.equal(await page.locator('.region-box').count(), 0)
+  const image = await mark.boundingBox()
+  assert.ok(image)
+  await page.mouse.move(image.x + image.width * 0.75, image.y + image.height * 0.6)
+  await page.mouse.down()
+  await page.mouse.move(image.x + image.width * 0.25, image.y + image.height * 0.4)
+  await page.mouse.up()
   const request = 'Make the heading golden' + ' and preserve the rest of the design'.repeat(30)
   await page.getByRole('textbox').fill(request)
   await click('Start revision')
@@ -279,6 +336,16 @@ test('browser can compare, redirect, approve and start another objective', async
   assert.equal(run.status, 'revised')
   const revision = store.state.runs[0]
   assert.equal(revision.revision, 2)
+  assert.equal(attachment, join(dir, run.id, 'mobile-after.png'))
+  assert.equal(revision.region?.device, 'mobile')
+  const box = revision.region!
+  assert.ok(
+    Math.abs(box.x - 98) < 3 &&
+      Math.abs(box.y - 338) < 3 &&
+      Math.abs(box.width - 195) < 3 &&
+      Math.abs(box.height - 169) < 3,
+  )
+  assert.deepEqual(new Store(dir, stub).run(revision.id).region, box)
   const picker = page.getByRole('combobox', { name: 'Revision' })
   assert.equal(await picker.inputValue(), revision.id)
   await click('View diff')
@@ -299,6 +366,11 @@ test('browser can compare, redirect, approve and start another objective', async
   assert.equal(await layout(), 'inside')
   await click('View full description')
   assert.ok((await page.getByRole('dialog').innerText()).includes(request))
+  assert.equal(
+    await page.locator('dialog .region-image img').getAttribute('src'),
+    '/api/media/' + run.id + '/mobile-after.png',
+  )
+  assert.equal(await page.locator('dialog .region-box').count(), 1)
   await click('Close')
   await click('Settings')
   assert.equal(await theme.isVisible(), true)

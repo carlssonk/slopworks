@@ -8,7 +8,7 @@ import {
   realpathSync,
 } from 'node:fs'
 import { resolve, join } from 'node:path'
-import { type Run, type State, busy } from '../src/model.ts'
+import { type Run, type State, type Region, busy } from '../src/model.ts'
 import { approve, clean, connect, getContract, git, propose } from './git.ts'
 import { codex, type Builder } from './builder.ts'
 import { verify } from './verify.ts'
@@ -85,7 +85,7 @@ export class Store {
         'Lofoten Islands',
         undefined,
         undefined,
-        true,
+        { sample: true },
       )
       await this.execute(run)
     }
@@ -106,12 +106,14 @@ export class Store {
     criteria: string,
     parent?: string,
     feedback?: string,
-    sample = false,
+    { sample, region }: { sample?: boolean; region?: Region } = {},
   ) {
     if (this.current) throw new Error('The local runner is busy.')
     const p = this.project(project)
     const { base, branch } = clean(p.path)
     const old = parent ? this.run(parent) : undefined
+    if (region && (!old?.checks?.length || !old.candidate || !feedback))
+      throw new Error('A selection needs feedback on a verified revision.')
     if (
       old &&
       (old.project !== project ||
@@ -134,6 +136,7 @@ export class Store {
       goal,
       criteria,
       feedback,
+      region,
       parent,
       revision: old ? old.revision + 1 : 1,
       provider: sample ? 'Sample' : 'Codex',
@@ -160,7 +163,15 @@ export class Store {
       const updates =
         run.provider === 'Sample'
           ? { 'site/style.css': readFileSync(resolve('sample/editorial.css'), 'utf8') }
-          : await this.builder(p, run, start, signal)
+          : await this.builder(
+              p,
+              run,
+              start,
+              signal,
+              parent && run.region
+                ? resolve(this.dir, parent.id, run.region.device + '-after.png')
+                : undefined,
+            )
       signal.throwIfAborted()
       run.candidate = propose(p, run, start, updates)
       run.diff = git(p.path, 'diff', '--no-ext-diff', '--no-textconv', run.base, run.candidate)
@@ -179,7 +190,13 @@ export class Store {
       this.save()
     }
   }
-  decide(id: string, action: 'approve' | 'reject' | 'redirect' | 'cancel', reason: string) {
+  decide(
+    id: string,
+    action: 'approve' | 'reject' | 'redirect' | 'cancel',
+    reason: string,
+    region?: Region,
+  ) {
+    if (region && action !== 'redirect') throw new Error('Only redirects can include a selection.')
     const run = this.run(id)
     if (action === 'cancel' && this.current?.id === id) {
       this.current.controller.abort('Stopped by you.')
@@ -194,7 +211,7 @@ export class Store {
       run.reason = reason
       run.status = 'rejected'
     } else if (action === 'redirect' && reason) {
-      const next = this.start(run.project, run.goal, run.criteria, id, reason)
+      const next = this.start(run.project, run.goal, run.criteria, id, reason, { region })
       void this.execute(next)
     } else throw new Error('A reason is required.')
     this.save()

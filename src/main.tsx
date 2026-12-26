@@ -148,10 +148,10 @@ function App() {
         history={revisionHistory(r, runs)}
         project={choose(r.project)}
         locked={sending || !!active}
-        act={async (candidate, action, reason) => {
+        act={async (candidate, action, reason, region) => {
           const ok = await send(
             'runs/' + candidate.id,
-            { action, reason },
+            { action, reason, region },
             action === 'approve'
               ? 'Merged locally into ' + candidate.branch
               : action === 'reject'

@@ -4,6 +4,21 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { errorText, Store } from './store.ts'
+import { devices } from '../src/model.ts'
+
+const regionSchema = z
+  .strictObject({
+    device: z.enum(['desktop', 'mobile']),
+    x: z.number().int().nonnegative(),
+    y: z.number().int().nonnegative(),
+    width: z.number().int().positive(),
+    height: z.number().int().positive(),
+  })
+  .refine(
+    ({ device, x, y, width, height }) =>
+      x + width <= devices[device].width && y + height <= devices[device].height,
+    'The selection must be inside the screenshot.',
+  )
 
 export function api(store: Store, port: number) {
   const app = new Hono()
@@ -54,13 +69,14 @@ export function api(store: Store, port: number) {
     return c.json({ id: run.id }, 202)
   })
   app.post('/api/runs/:id', async (c) => {
-    const { action, reason } = z
+    const { action, reason, region } = z
       .object({
         action: z.enum(['approve', 'reject', 'redirect', 'cancel']),
         reason: z.string().trim().max(1200).default(''),
+        region: regionSchema.optional(),
       })
       .parse(await c.req.json())
-    store.decide(c.req.param('id'), action, reason)
+    store.decide(c.req.param('id'), action, reason, region)
     return c.json({ ok: true })
   })
   app.get('/api/media/:id/:file', (c) => {

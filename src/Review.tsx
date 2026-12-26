@@ -10,6 +10,7 @@ import {
   Columns2,
   GitBranch,
   Maximize2,
+  Scan,
   MessageCircle,
   Monitor,
   ShieldCheck,
@@ -17,8 +18,9 @@ import {
   X,
   CodeXml,
 } from 'lucide-react'
-import { devices, type Run, type Project } from './model'
+import { devices, type Run, type Project, type Region } from './model'
 import { Modal, ProjectIcon, labels, ago } from './shared'
+import { RegionPreview } from './RegionPreview'
 import { RevisionPicker } from './RevisionPicker'
 export function Review({
   initial,
@@ -31,7 +33,7 @@ export function Review({
   history: Run[]
   project: Project
   locked: boolean
-  act: (candidate: Run, action: string, reason?: string) => Promise<boolean>
+  act: (candidate: Run, action: string, reason?: string, region?: Region) => Promise<boolean>
 }) {
   const [revision, setRevision] = useState(initial.id)
   const run = history.find((item) => item.id === revision) ?? initial
@@ -47,6 +49,13 @@ export function Review({
   const evidence = panel === 'checks' || panel === 'diff'
   const [expanded, setExpanded] = useState(false)
   const [reason, setReason] = useState('')
+  const [region, setRegion] = useState<Region>()
+  const redirect = panel === 'redirect'
+  function closeDecision() {
+    setPanel('')
+    setReason('')
+    setRegion(undefined)
+  }
   const feedback = panel === 'redirect' || panel === 'reject'
   const risk = run.diff?.split('\n').some((line) => /^\+\+\+ b\/.+\.html$/.test(line))
     ? 'Markup changed'
@@ -64,6 +73,7 @@ export function Review({
       <h2>{run.goal}</h2>
       {run.feedback && (
         <p>
+          {run.region && <Scan className="mr-1 inline-block" aria-label="Marked screenshot" />}
           <b>v{run.revision} request</b> <span>{run.feedback}</span>
         </p>
       )}
@@ -285,6 +295,14 @@ export function Review({
               {project.name} · {run.branch} · v{run.revision}
             </p>
             {description}
+            {run.region && run.parent && (
+              <div className="grid gap-2">
+                <strong>
+                  Marked on v{run.revision - 1} · {run.region.device}
+                </strong>
+                <RegionPreview id={run.parent} device={run.region.device} region={run.region} />
+              </div>
+            )}
           </Modal>
         )}
         {expanded && (
@@ -337,21 +355,51 @@ export function Review({
                 : 'Reject this change'
               : 'Approve change?'
           }
-          close={() => setPanel('')}
+          close={closeDecision}
         >
           <form
+            className={redirect ? 'redirect-form' : undefined}
             onSubmit={async (e) => {
               e.preventDefault()
-              await act(run, panel, reason)
-              setPanel('')
+              await act(run, panel, reason, redirect ? region : undefined)
+              closeDecision()
             }}
           >
             {feedback ? (
               <>
+                {redirect && (
+                  <div className="region-editor">
+                    <div className="between">
+                      <strong>
+                        {device === 'desktop' ? 'Desktop' : 'Mobile'} · After · v{run.revision}
+                      </strong>
+                      {region && (
+                        <button
+                          type="button"
+                          className="plain"
+                          onClick={() => setRegion(undefined)}
+                        >
+                          Clear selection
+                        </button>
+                      )}
+                    </div>
+                    <RegionPreview
+                      id={run.id}
+                      device={device}
+                      region={region}
+                      onChange={setRegion}
+                    />
+                    <p aria-live="polite">
+                      {region
+                        ? `Selected ${region.width} × ${region.height} px at (${region.x}, ${region.y})`
+                        : 'Tap or drag to mark an area (optional).'}
+                    </p>
+                  </div>
+                )}
                 <label>
-                  {panel === 'redirect' ? 'What should change?' : 'Why are you passing on this?'}
+                  {redirect ? 'What should change?' : 'Why are you passing on this?'}
                   <Textarea
-                    autoFocus
+                    autoFocus={!redirect}
                     required
                     value={reason}
                     maxLength={1200}
@@ -363,10 +411,12 @@ export function Review({
                     }
                   />
                 </label>
-                {panel === 'redirect' && (
+                {redirect && (
                   <p>
-                    Codex will receive the current editable files and your feedback. This uses your
-                    local Codex account.
+                    {region
+                      ? 'Sends the full screenshot, selection, feedback and editable files to Codex.'
+                      : 'Sends feedback and editable files to Codex.'}{' '}
+                    Uses your local Codex account.
                   </p>
                 )}
               </>
@@ -384,10 +434,14 @@ export function Review({
               </>
             )}
             <div className="end">
-              <Button outline type="button" onClick={() => setPanel('')}>
+              <Button outline type="button" onClick={closeDecision}>
                 Cancel
               </Button>
-              <Button type="submit" color="slopworks" disabled={locked || (feedback && !reason.trim())}>
+              <Button
+                type="submit"
+                color="slopworks"
+                disabled={locked || (feedback && !reason.trim())}
+              >
                 {panel === 'redirect'
                   ? 'Start revision'
                   : panel === 'reject'
