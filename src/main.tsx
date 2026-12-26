@@ -17,6 +17,7 @@ import {
   Monitor,
   Plus,
   House,
+  Settings,
   Smartphone,
   Square,
   Terminal,
@@ -58,6 +59,13 @@ async function request(path: string, body?: object) {
 function App() {
   const [state, setState] = useState<State>()
   const [page, setPage] = useState<Page>('Review feed')
+  const [actionsBelow, setActionsBelow] = useState(() => {
+    try {
+      return localStorage.getItem('frame.actions') === 'below'
+    } catch {
+      return false
+    }
+  })
   const [reviewed, setReviewed] = useState(false)
   const [selected, setSelected] = useState('')
   const [project, setProject] = useState('')
@@ -221,13 +229,24 @@ function App() {
             </button>
           ))}
         </div>
-        <ThemeSwitch />
+        <button
+          className="settings-button"
+          aria-label="Settings"
+          aria-haspopup="dialog"
+          onClick={() => setModal('settings')}
+        >
+          <Settings />
+          <span>Settings</span>
+        </button>
         <div className="local">
           <span className="dot" />
           Local runner <span>{active ? 'Busy' : 'Online'}</span>
         </div>
       </aside>
-      <main className={page === 'Review feed' ? 'feed' : ''}>
+      <main
+        data-actions={actionsBelow ? 'below' : 'beside'}
+        className={page === 'Review feed' ? 'feed' : ''}
+      >
         {page === 'Review feed' && !current ? (
           <div className="feed-heading">
             <h1 className="sr-only">Review feed</h1>
@@ -447,6 +466,31 @@ function App() {
           </section>
         )}
       </main>
+      {modal === 'settings' && (
+        <Modal title="Settings" close={() => setModal('')}>
+          <ThemeSwitch />
+          <div className="grid gap-5 max-[741px]:hidden">
+            <hr />
+            <label className="gap-2 font-medium">
+              Review actions on desktop
+              <Select
+                value={actionsBelow ? 'below' : 'beside'}
+                onChange={(e) => {
+                  setActionsBelow(e.target.value === 'below')
+                  try {
+                    localStorage.setItem('frame.actions', e.target.value)
+                  } catch {
+                    // The layout still works for this session when storage is disabled.
+                  }
+                }}
+              >
+                <option value="beside">Beside the preview</option>
+                <option value="below">Below the preview</option>
+              </Select>
+            </label>
+          </div>
+        </Modal>
+      )}
       {modal === 'connect' && (
         <Modal title="Connect a static site" close={() => setModal('')}>
           <form

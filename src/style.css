@@ -4,6 +4,7 @@
     Inter,
     sans-serif;
   color-scheme: light;
+  --top: 60px;
   --bg: light-dark(#fff, #101011);
   --text: light-dark(#16171b, #f8f8fa);
   --panel: light-dark(#fff, #1a1a1c);
@@ -165,9 +166,7 @@ strong {
 }
 
 .shell {
-  --side: clamp(215px, 18vw, 268px);
-  --top: 72px;
-  --rail: 84px;
+  --side: clamp(216px, 16vw, 240px);
   padding-left: var(--side);
   min-height: 100svh;
 }
@@ -203,6 +202,7 @@ nav {
 }
 nav button,
 button.sideproject,
+button.settings-button,
 button.theme-toggle {
   justify-content: flex-start;
   gap: 15px;
@@ -214,14 +214,14 @@ button.theme-toggle {
   width: 100%;
   border-radius: 11px;
 }
-nav svg,
-.theme-toggle svg {
+nav svg {
   width: 24px;
   height: 24px;
   stroke-width: 2;
 }
 nav button:hover,
 .sideproject:hover,
+.settings-button:hover,
 .theme-toggle:hover {
   background: var(--soft);
 }
@@ -304,12 +304,16 @@ button.sideproject {
   height: 60%;
   stroke-width: 2;
 }
-button.theme-toggle {
+button.settings-button {
   margin-top: auto;
+}
+button.settings-button,
+button.theme-toggle {
   font-size: 14px;
   font-weight: 540;
   gap: 10px;
 }
+.settings-button svg,
 .theme-toggle svg {
   width: 19px;
   height: 19px;
@@ -377,9 +381,19 @@ main {
   box-shadow: 0 2px 6px #00000005;
 }
 main.feed {
-  width: min(calc(100% - 100px), 1120px, max(760px, calc((100svh - 348px) * 2.2 + var(--rail))));
+  --rail: 0px;
+  --gutter: 24px;
+  /* Fit the uncropped desktop capture between the toolbar and the review details. */
+  --preview-height: max(340px, calc(100svh - 292px));
+  width: min(
+    calc(100% - 2 * var(--gutter)),
+    calc(var(--preview-height) * 1280 / 580 + var(--rail))
+  );
   padding: 0;
   gap: 0;
+}
+main.feed:has(.post-navigation) {
+  --gutter: 54px;
 }
 .feed > .heading,
 .feed > .card,
@@ -445,7 +459,7 @@ html:has(.review + .review) {
 }
 .review {
   min-height: calc(100svh - var(--top));
-  padding: clamp(16px, 4svh, 64px) 0 28px;
+  padding: 8px 0 14px;
   scroll-snap-align: start;
   scroll-margin-top: var(--top);
 }
@@ -462,7 +476,7 @@ html:has(.review + .review) {
   display: grid;
   grid-template-columns: minmax(0, 1fr) var(--rail);
   width: calc(100% + var(--rail));
-  row-gap: 14px;
+  row-gap: 12px;
 }
 .controls {
   justify-content: space-between;
@@ -518,8 +532,14 @@ html:has(.review + .review) {
   height: 19px;
 }
 @media (min-width: 741px) {
+  .feed[data-actions='beside'] {
+    --rail: 76px;
+  }
+  .feed[data-actions='below'] {
+    --preview-height: max(340px, calc(100svh - 346px));
+  }
   .review:has(.viewer .mobile) {
-    max-width: calc(490px + var(--rail));
+    max-width: calc(540px + var(--rail));
     margin-inline: auto;
   }
 }
@@ -552,7 +572,7 @@ html:has(.review + .review) {
   overflow: hidden;
 }
 .mobile .viewport {
-  width: min(100%, max(170px, calc((100svh - 365px) * 0.462)));
+  width: min(100%, calc(var(--preview-height) * 390 / 844));
   border-radius: 12px;
 }
 .viewport img,
@@ -599,14 +619,56 @@ html:has(.review + .review) {
 }
 
 .actions {
-  grid-column: 2;
-  grid-row: 2;
+  grid-column: 1;
+  grid-row: 3;
   display: flex;
-  flex-direction: column;
-  gap: clamp(10px, 2.1svh, 24px);
-  justify-content: flex-end;
   align-items: center;
-  padding-left: 18px;
+  justify-content: space-around;
+  gap: 10px;
+}
+@media (min-width: 741px) {
+  [data-actions='beside'] .actions {
+    grid-column: 2;
+    grid-row: 2;
+    flex-direction: column;
+    gap: clamp(10px, 2.1svh, 24px);
+    justify-content: flex-end;
+    padding-left: 12px;
+  }
+  [data-actions='below'] .actions {
+    justify-content: center;
+  }
+  [data-actions='below'] .actions button {
+    flex-direction: row;
+    padding: 0 14px;
+    height: 42px;
+    border-radius: 24px;
+    background: var(--soft);
+    font-size: 13px;
+  }
+  [data-actions='below'] .actions button.approve {
+    background: var(--hot);
+    color: white;
+  }
+  [data-actions='below'] .actions button:hover {
+    background: var(--hover);
+  }
+  [data-actions='below'] .actions button.approve:hover {
+    background: #dc1445;
+  }
+  [data-actions='below'] .actions button span {
+    background: transparent;
+    width: auto;
+    height: auto;
+  }
+  [data-actions='below'] .actions button svg {
+    width: 18px;
+    height: 18px;
+  }
+  [data-actions='below'] .actions button[aria-expanded='true'] {
+    background: var(--text);
+    color: var(--bg);
+  }
 }
 .actions button {
   flex-direction: column;
@@ -679,7 +741,7 @@ html:has(.review + .review) {
   padding: 0;
 }
 .meta {
-  margin-top: 21px;
+  margin-top: 14px;
 }
 .identity {
   gap: 12px;
@@ -709,7 +771,7 @@ html:has(.review + .review) {
   font-size: 13px;
 }
 .caption {
-  margin-top: 13px;
+  margin-top: 9px;
 }
 .caption h2 {
   font-size: 19px;
@@ -727,7 +789,7 @@ html:has(.review + .review) {
   margin-right: 5px;
 }
 .proof {
-  padding: 10px 0 12px;
+  padding: 6px 0;
   flex-wrap: wrap;
 }
 .proof .plain {
@@ -928,18 +990,12 @@ hr {
   .post-navigation {
     right: 22px;
   }
-  main.feed {
-    width: min(calc(100% - 156px), 1200px, max(830px, calc((100svh - 348px) * 2.2 + var(--rail))));
+  main.feed:has(.post-navigation) {
+    --gutter: 68px;
   }
 }
-@media (max-height: 790px) {
-  .shell {
-    --top: 60px;
-  }
-  .review {
-    padding-top: 16px;
-  }
-  .actions {
+@media (max-height: 790px), (max-width: 1200px) {
+  [data-actions='beside'] .actions {
     gap: 9px;
   }
   .actions button span {
@@ -951,14 +1007,10 @@ hr {
     width: 22px;
     height: 22px;
   }
-  .meta {
-    margin-top: 16px;
-  }
 }
 @media (max-width: 1110px) {
   .shell {
     --side: 196px;
-    --rail: 72px;
   }
   aside {
     padding: 22px 10px;
@@ -970,32 +1022,15 @@ hr {
   main {
     width: calc(100% - 48px);
   }
-  main.feed {
-    width: calc(100% - 60px);
-  }
-  main.feed:has(.post-navigation) {
-    width: calc(100% - 98px);
-  }
-  .actions {
-    padding-left: 12px;
-    gap: 10px;
-  }
-  .actions button span {
-    width: 43px;
-    height: 43px;
-  }
-  .actions svg,
-  .actions .approve svg {
-    width: 22px;
-    height: 22px;
-  }
 }
 @media (max-width: 960px) {
+  :root {
+    --top: 59px;
+    --bottom: calc(66px + env(safe-area-inset-bottom));
+  }
   .shell {
     --side: 0px;
-    --rail: 72px;
-    --top: 60px;
-    padding-bottom: calc(66px + env(safe-area-inset-bottom));
+    padding-bottom: var(--bottom);
   }
   aside {
     position: static;
@@ -1019,12 +1054,11 @@ hr {
   }
   .sideprojects,
   .local,
-  .theme-toggle span,
-  .theme-toggle i,
+  .settings-button span,
   .create span {
     display: none;
   }
-  button.theme-toggle {
+  button.settings-button {
     width: auto;
     margin: 0;
     padding: 10px;
@@ -1097,8 +1131,7 @@ hr {
     padding-right: 0;
   }
   .feed-heading:not(:has(.project-filter)) {
-    margin-top: -59px;
-    height: 59px;
+    margin-top: calc(-1 * var(--top));
   }
   .shell:has(.feed-heading):not(:has(.project-filter)) aside {
     position: sticky;
@@ -1106,14 +1139,16 @@ hr {
     background: transparent;
     pointer-events: none;
   }
-  aside :is(nav, .create, .theme-toggle) {
+  aside :is(nav, .create, .settings-button) {
     pointer-events: auto;
   }
-  .review :is(.details, pre) {
-    scroll-margin-bottom: 78px;
+  /* Keep the end of each post reachable between the sticky tabs and bottom nav. */
+  html:has(.review) {
+    scroll-padding-block: var(--top) var(--bottom);
   }
   .review {
-    min-height: calc(100svh - var(--top) - 65px);
+    scroll-margin-top: 0;
+    min-height: calc(100svh - var(--top) - var(--bottom));
     padding-top: 10px;
   }
   .post-navigation {
@@ -1128,9 +1163,6 @@ hr {
   }
 }
 @media (max-width: 740px) {
-  .shell {
-    --top: 59px;
-  }
   .shell:has(.feed-heading):not(:has(.project-filter)) .brand {
     font-size: 0;
     gap: 0;
@@ -1163,44 +1195,20 @@ hr {
     max-width: 38%;
     font-size: 12px;
   }
-  .review {
-    min-height: calc(100svh - var(--top) - 66px);
-  }
-  .post {
-    width: 100%;
-  }
   .viewer {
-    width: 100%;
-    grid-template-columns: minmax(0, 1fr);
     row-gap: 10px;
   }
-  .viewer:has(.mobile) {
-    grid-template-columns: minmax(0, 1fr) 65px;
-  }
-  .viewer .controls {
-    grid-column: 1/-1;
-  }
-  .viewer:has(.desktop) .actions {
-    grid-row: 3;
-    grid-column: 1;
-    flex-direction: row;
-    justify-content: space-around;
-    padding: 0;
-  }
-  .actions {
-    gap: 15px;
-  }
   .actions button {
+    min-width: 44px;
     font-size: 11px;
     gap: 4px;
   }
   .actions button span {
-    width: 42px;
-    height: 42px;
+    width: 44px;
+    height: 44px;
   }
-  .mobile .viewport {
-    width: min(100%, max(130px, calc((100svh - 390px) * 0.462)));
-    border-radius: 12px;
+  main.feed {
+    --preview-height: max(245px, calc(100svh - 346px - env(safe-area-inset-bottom)));
   }
   .controls {
     width: 100%;
@@ -1221,7 +1229,7 @@ hr {
     height: 17px;
   }
   .meta {
-    margin-top: 14px;
+    margin-top: 10px;
     gap: 4px;
   }
   .identity {
@@ -1288,9 +1296,6 @@ hr {
   }
   .devices {
     gap: 0;
-  }
-  .actions {
-    gap: 10px;
   }
 }
 @media (max-width: 360px) {
