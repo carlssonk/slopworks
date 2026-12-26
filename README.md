@@ -1,0 +1,60 @@
+# Frame
+
+Frame is a local review feed for coding agents. Give Codex an objective, compare screenshots of the proposed change against your current Git commit, then approve, redirect or reject it. This first version supports static HTML and CSS sites.
+
+## Run locally
+
+Use Node 24, pnpm 10, Git and macOS or Linux. Run these commands in the repository root.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm exec playwright install chromium
+pnpm dev
+```
+
+Open [Frame](http://127.0.0.1:4317). The first launch initializes a separate Git repo for the fictional Fjord site, applies a bundled stylesheet as a candidate and captures four screenshots. The sample uses no model calls. The landscape is an original AI-generated image.
+
+- Select **Split** and drag the divider. Switch between desktop and mobile. Expand the checks to see the limits of the evidence.
+- **Approve** and **Merge locally** advance the selected project's checked-out branch. The sample lives under `.frame-local/fjord`, separate from Frame's source.
+- **Reject** archives a change with your reason. The checked-out branch stays untouched.
+- **Redirect** starts Codex from the candidate files, keeping the original baseline. The prior review stays available if the revision fails.
+- **New objective** starts fresh from the project's HEAD. Resolve any pending review on that project first. Try “Make the Explore trips button bright yellow and preserve the rest of the page.”
+- **Activity** retains past outcomes, changes and feedback. **Agents** controls the time limit. There is one builder slot across all projects.
+
+New objectives and redirects require the Codex CLI on PATH with an active login. Tested with Codex CLI 0.180.0. Check with `codex login status`. These actions use your Codex allowance and may incur costs depending on your plan. The timeout is not a spending limit.
+
+## Connect a project
+
+Use a trusted local Git checkout on a branch with no uncommitted changes. Commit a file named `.frame/project.yaml` in that repo. For example, for a portfolio with two files in its root, use the following configuration.
+
+```yaml
+name: Portfolio
+entry: index.html
+editable:
+  - index.html
+  - style.css
+visible:
+  - h1
+  - nav
+```
+
+Open **Projects → Connect project** and enter its absolute path. Commit future config edits and use **Reload settings** after resolving pending reviews. List only existing regular files. Paths are relative to the repository root. Keep editable sources under 90,000 characters in total. The first element matching each selector must be visible on both desktop and mobile before and after the edit.
+
+Frame supplies the editable file contents, selectors, objective, required phrase and revision feedback to Codex. Only allow files you can send to the provider. Keep secrets out of the input. The objective becomes the commit message. Review the diff before approving changes.
+
+## How a run works
+
+1. The local Hono service pins the branch, base commit and project settings. React renders the feed from its state.
+2. The builder asks Codex for structured file replacements from a temporary directory in read-only mode. Frame validates paths against the editable list, writes a private Git index and records the candidate under `refs/frame/<run-id>`. The builder receives no merge tool from Frame.
+3. Playwright loads assets directly from Git into fresh Chromium contexts. The verifier checks the configured elements, optional text, horizontal overflow and whether at least one captured viewport changed. Screenshots are 1280 × 580 and 390 × 844.
+4. Approval requires the original branch, a clean checkout, the original base and the exact verified candidate. A fast-forward updates local files. Frame never pushes or deploys. If the branch moved, reject the stale change and start again.
+
+The verifier disables JavaScript and blocks external assets. It cannot verify interactions, app servers, content below the fold, accessibility, performance or security. A changed screenshot does not establish that the objective was achieved. This is a trusted, single-user local tool. Git operations disable hooks. The runner is not a container or a security boundary for untrusted repositories. Keep the loopback server private.
+
+## Development
+
+- `pnpm verify` runs TypeScript checks, a production build and tests with temporary Git repositories and Chromium. Tests substitute a deterministic builder and use no account.
+- `pnpm dev` builds the frontend once, then starts the server. Restart after changes. `pnpm start` reuses an existing build.
+- The default port is 4317. Set `PORT` or `FRAME_DATA` to choose another port or data directory. Use a separate data directory for each instance.
+- The ignored data directory stores local JSON state, screenshots, diffs and the sample repo. Keep it private. Old review refs and artifacts are retained. For a fresh demo use a new data directory.
+- See [PLAN.md](PLAN.md) for what comes next.

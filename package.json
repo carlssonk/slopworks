@@ -1,0 +1,37 @@
+{
+  "name": "frame-local",
+  "type": "module",
+  "private": true,
+  "packageManager": "pnpm@10.24.0",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "vite build && tsx server/main.ts",
+    "start": "tsx server/main.ts",
+    "build": "tsc --noEmit && vite build",
+    "test": "pnpm build && tsx --test tests/*.test.ts",
+    "verify": "pnpm test"
+  },
+  "dependencies": {
+    "@fontsource-variable/inter": "^6.0.0",
+    "@hono/node-server": "^2.2.0",
+    "hono": "^5.0.6",
+    "lucide-react": "^1.96.0",
+    "playwright": "1.66.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "yaml": "^2.9.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^5.2.0",
+    "prettier": "^3.10.3",
+    "tsx": "^4.23.16",
+    "typescript": "~5.9.3",
+    "vite": "^7.3.8"
+  }
+}

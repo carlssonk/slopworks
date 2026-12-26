@@ -1,0 +1,9 @@
+name: Fjord
+entry: site/index.html
+editable:
+  - site/index.html
+  - site/style.css
+visible:
+  - nav
+  - h1
+  - main a

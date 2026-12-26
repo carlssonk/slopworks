@@ -1,0 +1,67 @@
+import { useEffect, useRef, type ReactNode } from 'react'
+import { X, Mountain, FolderGit2 } from 'lucide-react'
+import type { Project } from './model'
+export const labels = {
+  building: 'Building',
+  verifying: 'Verifying',
+  review: 'Needs review',
+  approved: 'Approved',
+  rejected: 'Rejected',
+  cancelled: 'Stopped',
+  revised: 'Revised',
+  failed: 'Failed',
+}
+export function ago(time: number) {
+  const min = Math.floor((Date.now() - time) / 60000)
+  if (min < 1) return 'Just now'
+  if (min < 60) return min + 'm ago'
+  if (min < 1440) return Math.floor(min / 60) + 'h ago'
+  return new Date(time).toLocaleDateString()
+}
+export function Modal({
+  title,
+  children,
+  close,
+  large = false,
+}: {
+  title: string
+  children: ReactNode
+  close: () => void
+  large?: boolean
+}) {
+  const ref = useRef<HTMLDialogElement>(null)
+  useEffect(() => {
+    const el = ref.current!
+    el.showModal()
+    return () => el.close()
+  }, [])
+  return (
+    <dialog
+      aria-label={title}
+      ref={ref}
+      className={large ? 'large' : ''}
+      onCancel={(e) => {
+        e.preventDefault()
+        close()
+      }}
+      onClick={(e) => {
+        if (e.target === ref.current) close()
+      }}
+    >
+      <div className="dialogbody">
+        <div className="between">
+          <h2>{title}</h2>
+          <button className="icon" aria-label="Close" onClick={close}>
+            <X />
+          </button>
+        </div>
+        {children}
+      </div>
+    </dialog>
+  )
+}
+export function ProjectIcon({ project }: { project: Project }) {
+  return (
+    <span className="project-icon">{project.name === 'Fjord' ? <Mountain /> : <FolderGit2 />}</span>
+  )
+}

@@ -1,0 +1,12 @@
+* { box-sizing: border-box }
+body { margin: 0; font: 16px Arial; background:#ecf0ee; color:#152e32 }
+nav,nav div,strong { display:flex; align-items:center; gap:26px }
+nav { justify-content:space-between; padding:24px 6%; background:white }
+strong { font-size:26px; gap:8px }
+a { color:inherit; text-decoration:none }
+main { height:calc(100vh - 78px); display:flex; align-items:center; justify-content:space-between; flex-direction:column; padding:50px 0 25px }
+main:after { content:""; background:url("lofoten.jpg") center/cover; width:88%; flex:1; margin-top:32px }
+h1 { margin:12px 0 0; font-size:clamp(35px,5vw,76px) }
+main a { background:#163739; color:white; padding:14px 22px; border-radius:4px }
+section { padding:50px 6% }
+@media (max-width:740px) { nav div { display:none } }

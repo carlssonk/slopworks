@@ -1,0 +1,27 @@
+* { box-sizing: border-box }
+body { margin:0; color:white; background:#172e32; font:16px Arial, sans-serif }
+nav, nav div, strong { display:flex; align-items:center; gap:38px }
+strong { gap:8px; font-size:31px; letter-spacing:-1.6px }
+nav { position:absolute; width:100%; justify-content:space-between; padding:26px 5.5%; font-weight:500; text-shadow:0 1px 5px #142b3466 }
+a { text-decoration:none; color:inherit }
+nav a { padding:12px 21px; border:1px solid #ffffff99; border-radius:40px }
+main {
+  display:flex; flex-direction:column; justify-content:center; align-items:flex-start;
+  min-height:100vh; padding:112px 5.5% 48px;
+  background:linear-gradient(180deg,#0d27384a,transparent 35%),linear-gradient(90deg,#081b28a8,transparent 76%),url(lofoten.jpg) center/cover;
+}
+small { font:600 13px Arial; text-transform:uppercase; letter-spacing:3.2px; display:flex; align-items:center; gap:15px }
+small:before { content:""; width:38px; height:1px; background:white }
+h1 { margin:20px 0 12px -0.035em; font:normal clamp(64px,8.6vw,158px)/1 Georgia,serif; letter-spacing:-.055em }
+p { font:normal 21px/1.5 Arial; margin:0 0 32px }
+main a { display:flex; align-items:center; gap:22px; padding:14px 24px; color:#162c32; background:#fff; font-weight:600; border-radius:40px }
+main a span { font-size:22px }
+section { padding:7% }
+@media (max-width:740px) {
+  nav div { display:none }
+  nav { padding:25px 6%; gap:10px }
+  nav a { font-size:14px; padding:10px 14px }
+  main { padding:22vh 6% 45px; background-position:65% center }
+  h1 { font-size:20vw }
+  p { font-size:18px }
+}

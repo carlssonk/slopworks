@@ -1,0 +1,202 @@
+import {
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+  renameSync,
+  cpSync,
+  existsSync,
+  realpathSync,
+} from 'node:fs'
+import { resolve, join } from 'node:path'
+import { type Run, type State, busy } from '../src/model.ts'
+import { approve, clean, connect, getContract, git, propose } from './git.ts'
+import { codex, type Builder } from './builder.ts'
+import { verify } from './verify.ts'
+
+export function errorText(e: unknown) {
+  return (e instanceof Error ? e.message : String(e)).slice(0, 600)
+}
+
+export class Store {
+  state: State
+  file: string
+  dir: string
+  builder: Builder
+  current?: { id: string; controller: AbortController }
+  constructor(dir: string, builder: Builder = codex) {
+    this.dir = dir
+    this.builder = builder
+    mkdirSync(dir, { recursive: true, mode: 0o700 })
+    this.file = join(dir, 'state.json')
+    this.state = existsSync(this.file)
+      ? JSON.parse(readFileSync(this.file, 'utf8'))
+      : { runs: [], projects: [], timeout: 5 }
+    for (const run of this.state.runs.filter(busy)) {
+      run.status = 'failed'
+      run.error = 'Frame stopped before verification completed.'
+    }
+    this.save()
+  }
+  save() {
+    writeFileSync(this.file + '.tmp', JSON.stringify(this.state), { mode: 0o600 })
+    renameSync(this.file + '.tmp', this.file)
+  }
+  reload(id: string) {
+    const project = this.project(id)
+    if (this.state.runs.some((r) => r.project === id && (busy(r) || r.status === 'review')))
+      throw new Error('Finish this project’s pending review before reloading its settings.')
+    const contract = getContract(project.path, clean(project.path).base)
+    Object.assign(project, contract)
+    this.save()
+    return project
+  }
+  add(path: string) {
+    const project = connect(path)
+    if (this.state.projects.some((p) => p.path === project.path))
+      throw new Error('Already connected.')
+    this.state.projects.push(project)
+    this.save()
+    return project
+  }
+  async sample() {
+    const path = join(this.dir, 'fjord')
+    if (!this.state.projects.length) {
+      if (!existsSync(path)) {
+        mkdirSync(path)
+        cpSync(resolve('sample/site'), join(path, 'site'), { recursive: true })
+        cpSync(resolve('sample/.frame'), join(path, '.frame'), { recursive: true })
+        git(path, 'init', '-b', 'main')
+        git(path, 'add', '.')
+        git(
+          path,
+          '-c',
+          'user.name=Frame',
+          '-c',
+          'user.email=local@frame.invalid',
+          'commit',
+          '-m',
+          'Initial sample site',
+        )
+      }
+      const p = this.add(realpathSync(path))
+      const run = this.start(
+        p.id,
+        'Redesign the Lofoten landing page',
+        'Lofoten Islands',
+        undefined,
+        undefined,
+        true,
+      )
+      await this.execute(run)
+    }
+  }
+  run(id: string) {
+    const run = this.state.runs.find((r) => r.id === id)
+    if (!run) throw new Error('Unknown run.')
+    return run
+  }
+  project(id: string) {
+    const project = this.state.projects.find((p) => p.id === id)
+    if (!project) throw new Error('Unknown project.')
+    return project
+  }
+  start(
+    project: string,
+    goal: string,
+    criteria: string,
+    parent?: string,
+    feedback?: string,
+    sample = false,
+  ) {
+    if (this.current) throw new Error('The local runner is busy.')
+    const p = this.project(project)
+    const { base, branch } = clean(p.path)
+    const old = parent ? this.run(parent) : undefined
+    if (
+      old &&
+      (old.project !== project ||
+        old.status !== 'review' ||
+        old.base !== base ||
+        old.branch !== branch)
+    )
+      throw new Error('Review no longer current. Start a fresh objective.')
+    if (this.state.runs.some((r) => r.project === project && r.status === 'review' && r !== old))
+      throw new Error('Finish the open review for this project first.')
+    const contract = getContract(p.path, base)
+    if (JSON.stringify(contract.editable) !== JSON.stringify(p.editable))
+      throw new Error('The file list changed. Reload settings in Projects before continuing.')
+    Object.assign(p, contract)
+    const run: Run = {
+      project,
+      id: crypto.randomUUID(),
+      base,
+      branch,
+      goal,
+      criteria,
+      feedback,
+      parent,
+      revision: old ? old.revision + 1 : 1,
+      provider: sample ? 'Sample' : 'Codex',
+      time: Date.now(),
+      status: 'building',
+    }
+    this.current = { id: run.id, controller: new AbortController() }
+    this.state.runs.unshift(run)
+    this.save()
+    return run
+  }
+  async execute(run: Run) {
+    const active = this.current
+    if (!active || active.id !== run.id) throw new Error('Run not scheduled.')
+    const p = this.project(run.project)
+    const signal = active.controller.signal
+    const timer = setTimeout(
+      () => active.controller.abort('Time limit reached.'),
+      this.state.timeout * 60000,
+    )
+    try {
+      const parent = run.parent ? this.run(run.parent) : undefined
+      const start = parent?.candidate ?? run.base
+      const updates =
+        run.provider === 'Sample'
+          ? { 'site/style.css': readFileSync(resolve('sample/editorial.css'), 'utf8') }
+          : await this.builder(p, run, start, signal)
+      signal.throwIfAborted()
+      run.candidate = propose(p, run, start, updates)
+      run.diff = git(p.path, 'diff', '--no-ext-diff', '--no-textconv', run.base, run.candidate)
+      run.status = 'verifying'
+      this.save()
+      run.checks = await verify(p, run, join(this.dir, run.id), signal)
+      signal.throwIfAborted()
+      if (parent) parent.status = 'revised'
+      run.status = 'review'
+    } catch (e) {
+      run.error = signal.aborted ? String(signal.reason) : errorText(e)
+      run.status = signal.reason === 'Stopped by you.' ? 'cancelled' : 'failed'
+    } finally {
+      clearTimeout(timer)
+      this.current = undefined
+      this.save()
+    }
+  }
+  decide(id: string, action: 'approve' | 'reject' | 'redirect' | 'cancel', reason: string) {
+    const run = this.run(id)
+    if (action === 'cancel' && this.current?.id === id) {
+      this.current.controller.abort('Stopped by you.')
+      return
+    }
+    if (run.status !== 'review' || (this.current && this.run(this.current.id).parent === id))
+      throw new Error('This review is not available.')
+    if (action === 'approve') {
+      approve(this.project(run.project), run)
+      run.status = 'approved'
+    } else if (action === 'reject' && reason) {
+      run.reason = reason
+      run.status = 'rejected'
+    } else if (action === 'redirect' && reason) {
+      const next = this.start(run.project, run.goal, run.criteria, id, reason)
+      void this.execute(next)
+    } else throw new Error('A reason is required.')
+    this.save()
+  }
+}

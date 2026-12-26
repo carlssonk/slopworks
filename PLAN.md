@@ -1,0 +1,33 @@
+# Frame development plan
+
+The owner should be able to steer projects by judging a small number of useful outcomes. Track review time per accepted outcome, regressions after approval, repeated corrections and spend.
+
+## 1. Local trust loop · implemented
+
+- Connect a static site through a versioned project contract.
+- Accept one objective, run one local builder and verify a pinned candidate independently.
+- Show matched captures, check limitations, diff and decisions.
+- Merge only the reviewed commit into a clean, unchanged local branch.
+- Preserve the previous candidate when a redirect fails.
+
+## 2. Feedback and trust
+
+- Anchor comments to regions and timestamps. Compare alternative candidates for the same objective.
+- Propose scoped preferences from accepted and rejected examples. Let the owner confirm persistent rules.
+- Add executable checks for recurring failures. Keep hard permissions and budgets outside builder control.
+
+## 3. Portability
+
+- Extract project-specific setup, run, check and evidence providers. Add a CLI project with terminal evidence.
+- Add a browser app runner and recordings. Validate a game scenario with matched seeds and host and guest views before adopting it for Headlights.
+
+## 4. Cloud
+
+- Host the feed and API on Cloudflare Workers. Add access control, D1 for records, R2 for media and durable approval workflows.
+- Use isolated runners, limited credentials, source control integration and a stop mechanism. Keep local operation supported.
+
+## 5. Concurrency and autonomy
+
+- Scale from one reliable builder to independent assignments with dependency tracking. Reverify integrated candidates.
+- Limit pending reviews and total spend. Allow opt-in low-risk automation with a digest.
+- Add persistent objectives and planning. Evaluate autonomous work against the owner's intended outcomes.

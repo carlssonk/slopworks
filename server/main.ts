@@ -1,0 +1,31 @@
+import { serve } from '@hono/node-server'
+import { resolve, join } from 'node:path'
+import { mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
+import { Store } from './store.ts'
+import { api } from './api.ts'
+
+const port = Number(process.env.PORT ?? 4317)
+const dir = resolve(process.env.FRAME_DATA ?? '.frame-local')
+mkdirSync(dir, { recursive: true, mode: 0o700 })
+const lock = join(dir, 'runner.pid')
+if (existsSync(lock)) {
+  const pid = Number(readFileSync(lock, 'utf8'))
+  try {
+    process.kill(pid, 0)
+    throw new Error('Frame already has a runner using ' + dir)
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ESRCH') throw e
+  }
+}
+writeFileSync(lock, String(process.pid), { flag: 'wx' })
+process.on('exit', () => rmSync(lock, { force: true }))
+const store = new Store(dir)
+for (const signal of ['SIGINT', 'SIGTERM'] as const)
+  process.once(signal, () => {
+    store.current?.controller.abort('Runner stopped.')
+    process.exit(0)
+  })
+await store.sample()
+serve({ fetch: api(store, port).fetch, port, hostname: '127.0.0.1' }, () =>
+  console.log('Frame → http://127.0.0.1:' + port),
+)
