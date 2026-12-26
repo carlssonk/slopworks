@@ -167,7 +167,7 @@ strong {
 }
 
 .shell {
-  --side: clamp(216px, 16vw, 240px);
+  --side: clamp(204px, 15vw, 228px);
   padding-left: var(--side);
   min-height: 100svh;
 }
@@ -175,7 +175,7 @@ aside {
   position: fixed;
   inset: 0 auto 0 0;
   width: var(--side);
-  padding: 24px 18px;
+  padding: 20px 14px;
   display: flex;
   flex-direction: column;
   background: var(--bg);
@@ -190,7 +190,7 @@ aside {
   display: flex;
   gap: 8px;
   align-items: center;
-  margin: 0 10px 31px;
+  margin: 0 10px 24px;
 }
 .brand svg {
   height: 35px;
@@ -199,15 +199,15 @@ aside {
 }
 nav {
   display: grid;
-  gap: 5px;
+  gap: 4px;
 }
 nav button,
 button.sideproject,
 button.settings-button,
 button.theme-toggle {
   justify-content: flex-start;
-  gap: 15px;
-  font-size: 17px;
+  gap: 12px;
+  font-size: 16px;
   font-weight: 620;
   padding: 13px 11px;
   color: var(--text);
@@ -215,9 +215,12 @@ button.theme-toggle {
   width: 100%;
   border-radius: 11px;
 }
+nav button {
+  padding-block: 12px;
+}
 nav svg {
-  width: 24px;
-  height: 24px;
+  width: 22px;
+  height: 22px;
   stroke-width: 2;
 }
 nav button:hover,
@@ -245,8 +248,8 @@ button.create {
   flex: none;
   font-size: 15px;
   font-weight: 650;
-  padding: 13px 12px;
-  margin: 20px 4px 26px;
+  padding: 12px;
+  margin: 16px 4px 20px;
   background: var(--hot);
   color: white;
   border-radius: 10px;
@@ -261,10 +264,10 @@ button.create:hover {
 }
 .sideprojects {
   border-top: 1px solid var(--line);
-  padding: 14px 0 28px;
+  padding: 12px 0 20px;
 }
 .sideprojects .between {
-  padding: 0 5px 8px 11px;
+  padding: 0 5px 5px 11px;
   color: var(--muted);
 }
 small {
@@ -277,7 +280,7 @@ button.sideproject {
   white-space: normal;
   overflow-wrap: anywhere;
   gap: 11px;
-  padding: 8px 11px;
+  padding: 6px 11px;
 }
 .sideproject i {
   border-radius: 50%;
@@ -346,7 +349,7 @@ button.theme-toggle {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 18px 11px 0;
+  padding: 14px 11px 0;
   margin-top: 8px;
   border-top: 1px solid var(--line);
   font-size: 12px;
@@ -1109,14 +1112,13 @@ hr {
 }
 @media (max-width: 1110px) {
   .shell {
-    --side: 196px;
+    --side: 188px;
   }
   aside {
-    padding: 22px 10px;
+    padding: 20px 8px;
   }
   nav button {
     gap: 10px;
-    font-size: 16px;
   }
   main {
     width: calc(100% - 48px);
@@ -1190,10 +1192,6 @@ hr {
   }
   nav button:nth-child(3) {
     grid-column: 4;
-  }
-  nav svg {
-    width: 22px;
-    height: 22px;
   }
   .count {
     position: absolute;
