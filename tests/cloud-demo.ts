@@ -28,7 +28,7 @@ const server = serve(
         const value = req.headers.get(name)
         if (value) headers.set(name, value)
       }
-      const response = await fetch(h.url + (url.pathname === '/' ? '/index.html' : url.pathname), {
+      const response = await fetch(h.url + url.pathname, {
         method: req.method,
         headers,
         body: req.body ? await req.arrayBuffer() : undefined,

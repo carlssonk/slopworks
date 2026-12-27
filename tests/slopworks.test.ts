@@ -8,7 +8,7 @@ import { chromium } from 'playwright'
 import { serve } from '@hono/node-server'
 import { api } from '../server/api.ts'
 import { Store } from '../server/store.ts'
-import { git, blob, propose } from '../server/git.ts'
+import { git, blob, propose, inspect } from '../server/git.ts'
 import type { Builder } from '../server/builder.ts'
 import { revisionHistory } from '../src/revisions.ts'
 
@@ -86,10 +86,7 @@ test('edits outside the contract cannot be staged, failure leaves review intact'
     () => propose(project, run, run.base, { '../hello.css': 'body {}' }),
     /Invalid edit/,
   )
-  assert.throws(
-    () => propose(project, run, run.base, { '.slopworks/project.yaml': 'name: X' }),
-    /Invalid edit/,
-  )
+  assert.throws(() => propose(project, run, run.base, { '.git/config': 'name: X' }), /Invalid edit/)
   const next = store.start(
     project.id,
     run.goal,
@@ -125,7 +122,7 @@ test('stopping an active run releases the runner without side effects', async (t
   store.decide(next.id, 'cancel', '')
   await executing
   assert.equal(next.status, 'cancelled')
-  assert.equal(store.current, undefined)
+  assert.equal(store.active.size, 0)
   assert.equal(git(project.path, 'rev-parse', 'HEAD'), run.base)
 })
 test('a second static repository uses its own rules and rejects identical screenshots', async (t) => {
@@ -133,11 +130,7 @@ test('a second static repository uses its own rules and rejects identical screen
     'index.html': '<h1>Another page</h1><!-- invisible -->',
   }))
   const path = join(dir, 'portfolio')
-  mkdirSync(join(path, '.frame'), { recursive: true })
-  writeFileSync(
-    join(path, '.frame/project.yaml'),
-    'name: Portfolio\nentry: index.html\neditable: [index.html]\nvisible: [h1]',
-  )
+  mkdirSync(path)
   writeFileSync(join(path, 'index.html'), '<h1>Another page</h1>')
   git(path, 'init', '-b', 'main')
   git(path, 'add', '.')
@@ -152,7 +145,8 @@ test('a second static repository uses its own rules and rejects identical screen
     'Portfolio',
   )
   const p = store.add(path)
-  assert.equal(p.configPath, '.frame/project.yaml')
+  assert.deepEqual(p.editable, ['index.html'])
+  assert.deepEqual(p.visible, ['h1'])
   const r = store.start(p.id, 'Demonstrate a visible change', '')
   await store.execute(r)
   assert.match(r.error!, /identical/)
@@ -185,7 +179,7 @@ test('region feedback is restricted to the verified candidate and device bounds'
     assert.equal((await submit({ ...region, ...bad })).status, 400)
   }
   assert.equal((await submit(region, 'approve')).status, 400)
-  assert.equal(store.current, undefined)
+  assert.equal(store.active.size, 0)
   assert.equal(store.state.runs.length, 1)
   assert.equal(run.status, 'review')
   let image: string | undefined
@@ -476,12 +470,15 @@ test('browser can compare, redirect, approve and start another objective', async
   assert.deepEqual(errors, [])
 })
 
-test('changing editable files requires explicit project reload', async (t) => {
+test('changing editable files requires owner confirmation and a current scan', async (t) => {
   const { store, run, project } = await fixture(t)
-  assert.throws(() => store.reload(project.id), /pending review/)
+  const { profile, base } = inspect(project.path)
+  profile.editable = ['site/style.css']
+  assert.throws(() => store.configure(project.id, profile, base), /pending review/)
   store.decide(run.id, 'reject', 'Change scope')
-  const file = join(project.path, '.slopworks/project.yaml')
-  writeFileSync(file, readFileSync(file, 'utf8').replace('  - site/index.html\n', ''))
+  assert.deepEqual(store.configure(project.id, profile, base).editable, ['site/style.css'])
+  writeFileSync(join(project.path, 'site/extra.css'), 'body{color:red}')
+  git(project.path, 'add', '.')
   git(
     project.path,
     '-c',
@@ -489,9 +486,15 @@ test('changing editable files requires explicit project reload', async (t) => {
     '-c',
     'user.email=test@example.com',
     'commit',
-    '-am',
-    'Restrict edits',
+    '-m',
+    'Add styles',
   )
-  assert.throws(() => store.start(project.id, 'Restyle', ''), /file list changed/)
-  assert.deepEqual(store.reload(project.id).editable, ['site/style.css'])
+  assert.throws(() => store.configure(project.id, profile, base), /branch changed/)
+  assert.deepEqual(store.project(project.id).editable, ['site/style.css'])
+  const next = store.start(project.id, 'Restyle', '')
+  assert.throws(
+    () =>
+      propose(store.project(project.id), next, next.base, { 'site/extra.css': 'body{color:blue}' }),
+    /Invalid edit/,
+  )
 })

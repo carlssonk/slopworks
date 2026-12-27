@@ -1,0 +1,258 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { mkdtempSync, realpathSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { chromium } from 'playwright'
+import { serve } from '@hono/node-server'
+import { api } from '../server/api.ts'
+import { Store } from '../server/store.ts'
+import { git } from '../server/git.ts'
+import { harness, proofResponse } from './cloud-harness.ts'
+import { listen, post, type Info } from '../runner/client.ts'
+import { examples } from '../server/examples.ts'
+
+const info: Info = { name: 'Mini', agents: ['Codex'], slots: 2 }
+
+test(
+  'two simultaneous requests build and verify in parallel on a single paired runner',
+  { timeout: 45000 },
+  async (t) => {
+    const h = await harness()
+    const ctrl = new AbortController()
+    let loop: Promise<void> | undefined
+    t.after(async () => {
+      ctrl.abort()
+      await loop
+      await h.close()
+    })
+    const { code } = await h.api('runners/pair', {})
+    const { secret } = await (await post({ url: h.url, secret: code }, 'connect', info)).json()
+    const machine = (await h.state()).machines![0].id
+    await h.api('settings', { timeout: 5, parallel: 2, target: { machine, agent: 'Codex' } })
+    const projects = []
+    for (const path of ['test/trails', 'test/second', 'test/third'])
+      projects.push(await h.api('projects', { path }))
+    const submit = (project: string, goal: string) => h.api('runs', { project, goal, criteria: '' })
+    const [a, b] = await Promise.all([
+      submit(projects[0].id, 'Blue'),
+      submit(projects[1].id, 'Gold'),
+    ])
+    const c = await submit(projects[2].id, 'Pink')
+    assert.equal(c.status, 'queued')
+    assert.equal(h.jobs.length, 2)
+    await assert.rejects(submit(projects[2].id, 'Duplicate'), /already has a job/)
+    await assert.rejects(
+      h.api('projects/' + projects[2].id + '/settings', {
+        profile: (await h.api('projects/inspect', { path: 'test/third' })).profile,
+        base: h.head(),
+      }),
+      /pending review/,
+    )
+    let release!: () => void
+    const both = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let count = 0
+    loop = listen(
+      { url: h.url, secret },
+      info,
+      ctrl.signal,
+      async (_, packet, signal) => {
+        if (packet.editable[0] === 'verification.json') return proofResponse(packet.prompt)
+        if (++count === 2) release()
+        await Promise.race([
+          both,
+          once(signal, 'abort').then(() => {
+            throw Error('aborted')
+          }),
+        ])
+        const files = JSON.parse(packet.prompt.split('\n').at(-1)!)
+        return {
+          'index.html':
+            files['index.html'] +
+            examples.browser.addition +
+            (packet.prompt.includes('Blue') ? '<!--blue-->' : '<!--gold-->'),
+        }
+      },
+      50,
+    )
+    await Promise.all(h.jobs.map((j) => h.work(j)))
+    const state = await h.state()
+    assert.equal(count, 2)
+    for (const [id, color] of [
+      [a.id, 'blue'],
+      [b.id, 'gold'],
+    ]) {
+      const r = state.runs.find((x) => x.id === id)!
+      assert.equal(r.status, 'review', r.error)
+      assert.ok(r.diff?.includes('<!--' + color + '-->'))
+      assert.equal((await h.request('media/' + id + '/desktop-after.png')).status, 200)
+    }
+    assert.equal(h.jobs.length, 3)
+    assert.equal(state.runs.find((r) => r.id === c.id)?.status, 'building')
+    await h.api('runs/' + c.id, { action: 'cancel' })
+    await Promise.all([a, b].map(({ id }) => h.api('runs/' + id, { action: 'approve' })))
+    const publishers = h.jobs.filter((j) => j.role === 'publish')
+    assert.equal(publishers.length, 2)
+    await Promise.all(publishers.map((j) => h.work(j)))
+    assert.equal(h.head('test/trails'), state.runs.find((r) => r.id === a.id)?.candidate)
+    assert.equal(h.head('test/second'), state.runs.find((r) => r.id === b.id)?.candidate)
+    assert.notEqual(h.head('test/trails'), h.head('test/second'))
+    assert.equal(h.head('test/third'), state.runs.find((r) => r.id === c.id)?.base)
+  },
+)
+
+test('machine capacity, pause, target changes, queue cancellation and revocation are independent', async (t) => {
+  const h = await harness()
+  t.after(h.close)
+  const { code } = await h.api('runners/pair', {})
+  const { secret } = await (
+    await post({ url: h.url, secret: code }, 'connect', { ...info, slots: 1 })
+  ).json()
+  const machine = (await h.state()).machines![0].id
+  const target = { machine, agent: 'Codex' }
+  await h.api('settings', { timeout: 7, parallel: 2, target })
+  const a = await h.api('projects', { path: 'test/trails' })
+  const b = await h.api('projects', { path: 'test/second' })
+  const submit = (project: string) => h.api('runs', { project, goal: 'Change', criteria: '' })
+  const first = await submit(a.id)
+  const second = await submit(b.id)
+  assert.equal(second.status, 'queued')
+  await h.api('runs/' + second.id, { action: 'cancel' })
+  const retry = await submit(b.id)
+  await h.api('runners/' + machine, { action: 'pause' })
+  await h.api('settings', { timeout: 3, parallel: 2, target: null })
+  await h.api('runs/' + first.id, { action: 'cancel' })
+  assert.equal(h.jobs.length, 1)
+  await h.api('runners/' + machine, { action: 'resume' })
+  assert.equal(h.jobs.length, 2)
+  const next = (await h.state()).runs.find((r) => r.id === retry.id)!
+  assert.deepEqual(next.target, target)
+  assert.equal(next.timeout, 7)
+  await h.api('settings', { timeout: 4, parallel: 2, target })
+  const third = await submit(a.id)
+  assert.equal(third.status, 'queued')
+  await post({ url: h.url, secret }, 'poll', info)
+  assert.equal(h.jobs.length, 3)
+  await h.api('runners/' + machine, { action: 'revoke' })
+  assert.deepEqual(
+    (await h.state()).runs.map((r) => r.status),
+    ['failed', 'failed', 'cancelled', 'cancelled'],
+  )
+})
+
+test('queued publication can be withdrawn and takes priority over new builds', async (t) => {
+  const h = await harness()
+  t.after(h.close)
+  const prior = await h.seed()
+  const start = async (path: string) =>
+    h.api('runs', { project: (await h.api('projects', { path })).id, goal: 'Next', criteria: '' })
+  const first = await start('test/second')
+  const waiting = await start('test/third')
+  const decide = (id: string, action: string) => h.api('runs/' + id, { action })
+  await decide(prior.id, 'approve')
+  assert.equal((await h.state()).runs.at(-1)?.status, 'publishQueued')
+  await decide(prior.id, 'cancel')
+  assert.equal((await h.state()).runs.at(-1)?.status, 'review')
+  await decide(prior.id, 'approve')
+  await decide(first.id, 'cancel')
+  assert.equal(h.jobs.at(-1)?.role, 'publish')
+  await h.work()
+  assert.equal(h.head(), prior.candidate)
+  assert.equal((await h.state()).runs.find((r) => r.id === waiting.id)?.status, 'building')
+})
+
+test('local feed queues another project, raises capacity, filters progress and stops jobs separately', async (t) => {
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), 'slopworks-parallel-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const started: string[] = []
+  const store = new Store(dir, async (p, _, __, signal) => {
+    started.push(p.name)
+    await once(signal, 'abort')
+    throw Error('stopped')
+  })
+  const projects = ['North', 'South', 'West'].map((name) => {
+    const path = join(dir, name)
+    mkdirSync(path)
+    writeFileSync(join(path, 'index.html'), '<title>' + name + '</title><h1>Hi</h1>')
+    git(path, 'init', '-b', 'main')
+    git(path, 'add', '.')
+    git(
+      path,
+      '-c',
+      'user.name=Test',
+      '-c',
+      'user.email=test@example.com',
+      'commit',
+      '-m',
+      'Initial',
+    )
+    return store.add(path)
+  })
+  let port = 0
+  const server = serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch: (req) => api(store, port).fetch(req),
+  })
+  await once(server, 'listening')
+  port = (server.address() as { port: number }).port
+  t.after(() => {
+    for (const ctl of store.active.values()) ctl.abort()
+    server.close()
+  })
+  const browser = await chromium.launch()
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  page.setDefaultTimeout(7500)
+  await page.goto('http://127.0.0.1:' + port)
+  const click = (name: string) => page.getByRole('button', { name, exact: true }).click()
+  for (const name of ['North', 'South', 'West']) {
+    await click('New objective')
+    await page.getByLabel('What should change?').fill('Change ' + name)
+    await click(name === 'North' ? 'Start run' : 'Queue run')
+    await page.getByText('Change ' + name, { exact: true }).waitFor()
+  }
+  assert.deepEqual(started, ['North'])
+  await click('Agents')
+  await page.getByLabel('Parallel jobs').selectOption('2')
+  await click('Save settings')
+  await page.getByText('Settings saved').waitFor()
+  assert.deepEqual(started, ['North', 'South'])
+  await click('West')
+  assert.equal(await page.locator('.running').count(), 1)
+  await click('Cancel')
+  await page.getByText('Removed from queue').waitFor()
+  assert.equal(store.state.runs[0].status, 'cancelled')
+  await click('New objective')
+  await page.getByLabel('What should change?').fill('Try West')
+  await click('Queue run')
+  await page.getByText('Try West', { exact: true }).waitFor()
+  for (const width of [1280, 375]) {
+    await page.setViewportSize({ width, height: 820 })
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width)
+    if (process.env.SLOPWORKS_SCREENSHOTS)
+      await page.screenshot({ path: '/tmp/slop-parallel-' + width + '.png' })
+  }
+  await page
+    .locator('.running')
+    .filter({ hasText: 'North' })
+    .getByRole('button', { name: 'Stop' })
+    .click()
+  await page.getByText('Building · West').waitFor()
+  assert.deepEqual(started, ['North', 'South', 'West'])
+  assert.equal(store.active.size, 2)
+  assert.throws(() => store.start(projects[1].id, 'Duplicate', ''), /busy/)
+  assert.equal(store.state.runs.at(-1)?.status, 'cancelled')
+  const stale = store.start(projects[0].id, 'Stale', '')
+  const done = store.execute(stale)
+  git(projects[0].path, 'switch', '-c', 'elsewhere')
+  store.decide(store.state.runs.find((r) => r.goal === 'Try West')!.id, 'cancel', '')
+  await done
+  assert.equal(stale.status, 'failed')
+  assert.match(stale.error!, /branch changed while queued/)
+  assert.deepEqual(started, ['North', 'South', 'West'])
+  for (const id of store.active.keys()) store.decide(id, 'cancel', '')
+})

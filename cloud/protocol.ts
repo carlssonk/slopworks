@@ -1,7 +1,29 @@
+import type { Acceptance } from '../server/feature.ts'
 import { viewsFor, type Project, type Run } from '../src/model.ts'
 
+export const repositoryName = /^[a-zA-Z0-9_-]+\/(?!\.{1,2}$)[a-zA-Z0-9_.-]+$/
+
 export type Role = 'build' | 'publish'
-export type Job = { id: string; run: string; role: Role; deadline: number; claimed: boolean }
+export type Job = {
+  id: string
+  run: string
+  role: Role
+  deadline: number
+  claimed: boolean
+  runtime?: string
+  machine?: string
+  routineDigest?: string
+  digest?: string
+  handoff?: 'waiting' | 'generating' | 'ready'
+  stage?: 'criteria' | 'build' | 'plan' | 'repair'
+  task?: string
+  plans?: number
+  repaired?: boolean
+  requirements?: Acceptance
+  response?: string
+  verificationRetry?: boolean
+  timeout?: number
+}
 export type Assignment = {
   job: Job
   project: Project

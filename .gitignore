@@ -10,3 +10,4 @@ dist
 .dev.vars*
 .slopworks-cloud
 wrangler.production.jsonc
+wrangler.personal.jsonc

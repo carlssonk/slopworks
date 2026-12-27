@@ -36,7 +36,7 @@ const store = command
 delete process.env.SLOPWORKS_BUILDER_KEY
 for (const signal of ['SIGINT', 'SIGTERM'] as const)
   process.once(signal, () => {
-    store.current?.controller.abort('Runner stopped.')
+    for (const controller of store.active.values()) controller.abort('Runner stopped.')
     process.exit(0)
   })
 if (demo) {

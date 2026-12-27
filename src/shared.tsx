@@ -2,6 +2,8 @@ import { useEffect, useRef, type ReactNode } from 'react'
 import { X, Mountain, FolderGit2, Gamepad2, Terminal, PanelsTopLeft } from 'lucide-react'
 import type { Project } from './model'
 export const labels = {
+  queued: 'Queued',
+  publishQueued: 'Queued to publish',
   publishing: 'Publishing',
   building: 'Building',
   verifying: 'Verifying',

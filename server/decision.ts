@@ -16,9 +16,26 @@ const regionSchema = z
     'The selection must be inside the screenshot.',
   )
 
-export const decision = z.object({
-  action: z.enum(['approve', 'reject', 'redirect', 'cancel']),
-  reason: z.string().trim().max(1200).default(''),
-  region: regionSchema.optional(),
-  moment: momentSchema.optional(),
+const retryEdit = z.strictObject({
+  goal: z.string().trim().min(1).max(1200),
+  criteria: z.string().trim().max(120),
 })
+export type RetryEdit = z.infer<typeof retryEdit>
+export const decision = z
+  .object({
+    action: z.enum([
+      'approve',
+      'reject',
+      'redirect',
+      'cancel',
+      'refresh',
+      'rerecord',
+      'retry',
+      'dismiss',
+    ]),
+    reason: z.string().trim().max(1200).default(''),
+    region: regionSchema.optional(),
+    moment: momentSchema.optional(),
+    edit: retryEdit.optional(),
+  })
+  .refine((data) => !data.edit || data.action === 'retry', 'Only retries can edit an objective.')

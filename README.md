@@ -22,11 +22,11 @@ Open [Slopworks](http://127.0.0.1:4317) and try **Split** on the sample review. 
 <summary>Connect your own project</summary>
 
 1. [Configure a coding agent](docs/guide.md#choose-a-coding-agent).
-2. Commit [`.slopworks/project.yaml`](docs/guide.md#connect-a-project) in a trusted Git repository.
-3. Choose **Projects → Connect project**, then **New objective**.
+2. Open **Projects → Connect project** and [inspect a trusted repository](docs/guide.md#connect-a-project). No setup files required.
+3. Review the suggested settings, add any instructions and choose **New objective**.
 
 Slopworks checks the proposal against the original commit. Approving locally fast-forwards your branch. Redirecting lets you mark a screenshot or attach a video frame.
 
 </details>
 
-[User guide](docs/guide.md) · [Cloud deployment](cloud/README.md) · [Roadmap](PLAN.md) · [MIT license](LICENSE)
+[User guide](docs/guide.md) · [Cloud & personal runners](cloud/personal.md) · [Roadmap](PLAN.md) · [MIT license](LICENSE)

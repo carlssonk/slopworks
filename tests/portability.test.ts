@@ -1,14 +1,6 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import {
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  realpathSync,
-  existsSync,
-  writeFileSync,
-  symlinkSync,
-} from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, realpathSync, existsSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { once } from 'node:events'
@@ -17,7 +9,7 @@ import { chromium } from 'playwright'
 import { api } from '../server/api.ts'
 import { Store } from '../server/store.ts'
 import { example } from '../server/examples.ts'
-import { blob, git, snapshot } from '../server/git.ts'
+import { blob, git, snapshot, inspect } from '../server/git.ts'
 import { runScenario } from '../server/providers/browser.ts'
 import { execute, inSnapshot } from '../server/workspace.ts'
 import { viewsFor, views, type Run } from '../src/model.ts'
@@ -86,8 +78,26 @@ test('CLI checks and output are captured from pinned copies, failures preserve t
   assert.equal(run.status, 'review')
   store.decide(run.id, 'approve', '')
   assert.equal(git(project.path, 'rev-parse', 'HEAD'), run.candidate)
-  const config = join(project.path, '.slopworks/project.yaml')
-  writeFileSync(config, readFileSync(config, 'utf8').replace('Lofoten', 'Oslo'))
+  const config = join(project.path, 'report.mjs')
+  const { base, profile } = inspect(project.path)
+  assert.equal(profile.runner?.kind, 'cli')
+  const current = project.runner
+  const changed = store.configure(
+    project.id,
+    { ...profile, runner: { ...current, command: ['node', 'report.mjs', '--region', 'Oslo'] } },
+    base,
+  )
+  assert.notDeepEqual(changed.runner, current)
+  assert.throws(
+    () =>
+      store.configure(
+        project.id,
+        { ...profile, runner: { kind: 'cli', command: ['../evil'] } },
+        base,
+      ),
+    /executable/,
+  )
+  git(project.path, 'mv', 'report.mjs', 'new-report.mjs')
   git(
     project.path,
     '-c',
@@ -95,10 +105,10 @@ test('CLI checks and output are captured from pinned copies, failures preserve t
     '-c',
     'user.email=test@example.com',
     'commit',
-    '-am',
-    'Change scenario',
+    '-m',
+    'Rename entry',
   )
-  assert.throws(() => store.start(run.project, 'Stale command', ''), /runner changed/)
+  assert.throws(() => store.start(run.project, 'Stale command', ''), /Missing or unsupported/)
   symlinkSync(config, join(project.path, 'link'))
   git(project.path, 'add', 'link')
   git(

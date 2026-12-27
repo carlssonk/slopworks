@@ -1,6 +1,6 @@
 import { cpSync, realpathSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { git } from './git.ts'
+import { inspect, git } from './git.ts'
 import type { Store } from './store.ts'
 
 export const examples = {
@@ -16,7 +16,7 @@ export const examples = {
     file: 'index.html',
     addition:
       '\n<style>li:first-child{background:#d6edca;border-radius:14px;padding:20px;border:0}li:first-child::before{content:"✓";margin-right:12px}</style>\n',
-    criteria: 'Morning hike to Ryten',
+    criteria: 'Sample entry',
   },
   game: {
     goal: 'Light up the beacon once both players confirm the signal',
@@ -43,7 +43,31 @@ export async function example(store: Store, kind: keyof typeof examples) {
     '-m',
     'Initial ' + kind + ' example',
   )
-  const project = store.add(realpathSync(root))
+  const { profile, base } = inspect(realpathSync(root))
+  if (kind === 'cli') {
+    profile.name = 'Trail report'
+    profile.runner = {
+      kind,
+      command: ['node', 'report.mjs', '--region', 'Lofoten'],
+      check: ['node', '--check', 'report.mjs'],
+    }
+  } else if (kind === 'game') {
+    profile.editable = ['style.css']
+    profile.visible = ['h1', '#signal', '#board']
+    profile.runner = {
+      kind,
+      seed: 517,
+      steps: [
+        { role: 'host', text: 'Crew linked' },
+        { role: 'host', click: '#signal' },
+        { role: 'guest', text: 'Signal received' },
+        { role: 'guest', click: '#signal' },
+        { role: 'host', text: 'Beacon online' },
+        { role: 'guest', text: 'Beacon online' },
+      ],
+    }
+  }
+  const project = store.add(realpathSync(root), profile, base)
   const run = store.start(project.id, goal, criteria, undefined, undefined, { sample: true })
   await store.execute(run, { [file]: readFileSync(join(root, file), 'utf8') + addition })
   if (run.status !== 'review') throw new Error(run.error ?? 'Example verification failed')

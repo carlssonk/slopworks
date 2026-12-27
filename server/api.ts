@@ -1,10 +1,16 @@
+import { updatePreferences } from './preferences.ts'
 import { Hono } from 'hono'
 import { serveStatic } from '@hono/node-server/serve-static'
 import { statSync, createReadStream } from 'node:fs'
 import { Readable } from 'node:stream'
 import { join } from 'node:path'
 import { z } from 'zod'
+import { codex, suggestLocally } from './builder.ts'
 import { errorText, Store } from './store.ts'
+import { inspect, clean } from './git.ts'
+import { connection, settings, suggestionRequest } from './contract.ts'
+import { preview, suggestionPacket, parseSuggestion } from './profile.ts'
+import { projectLists, disconnect } from './projects.ts'
 import { decision } from './decision.ts'
 import { viewsFor, type View } from '../src/model.ts'
 
@@ -30,17 +36,64 @@ export function api(store: Store, port: number) {
     await next()
   })
   app.onError((e, c) => c.json({ error: errorText(e) }, 400))
-  app.get('/api/state', (c) => c.json({ ...store.state, agent: store.agent }))
-  app.post('/api/projects', async (c) => {
-    const { path } = z.object({ path: z.string().min(1) }).parse(await c.req.json())
-    return c.json(store.add(path))
+  app.get('/api/state', (c) =>
+    c.json({ ...store.state, ...projectLists(store.state), agent: store.agent }),
+  )
+  app.post('/api/projects/inspect', async (c) => {
+    const { path } = connection.pick({ path: true }).parse(await c.req.json())
+    return c.json(preview(inspect(path)))
   })
-  app.post('/api/projects/:id/reload', (c) => c.json(store.reload(c.req.param('id'))))
+  app.post('/api/projects/suggest', async (c) => {
+    if (store.builder !== codex || store.active.size)
+      throw new Error('Use an idle local Codex or Claude Code runner.')
+    const { path, profile, base } = suggestionRequest.parse(await c.req.json())
+    const scan = inspect(path, profile.entry)
+    const edits = await suggestLocally(
+      suggestionPacket(scan, profile, base),
+      store.state.localAgent,
+      AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(120000)]),
+    )
+    return c.json({ checks: parseSuggestion(edits) })
+  })
+  app.post('/api/projects', async (c) => {
+    const { path, profile, base } = connection.parse(await c.req.json())
+    return c.json(store.add(path, profile, base))
+  })
+  app.post('/api/projects/:id/disconnect', (c) => {
+    disconnect(store.state, c.req.param('id'))
+    store.save()
+    return c.json({ ok: true })
+  })
+  app.post('/api/projects/:id/preferences', async (c) => {
+    updatePreferences(store.state, c.req.param('id'), await c.req.json())
+    store.save()
+    return c.json({ ok: true })
+  })
+  app.post('/api/projects/:id/settings', async (c) => {
+    const { profile, base } = settings.parse(await c.req.json())
+    return c.json(store.configure(c.req.param('id'), profile, base))
+  })
   app.post('/api/settings', async (c) => {
-    const { timeout } = z
-      .object({ timeout: z.number().int().min(1).max(30) })
+    const { timeout, localAgent, parallel, localReviewer, autoVisualRepair } = z
+      .object({
+        timeout: z.number().int().min(1).max(240),
+        parallel: z.number().int().min(1).max(3).optional(),
+        autoVisualRepair: z.boolean().optional(),
+        localReviewer: z.enum(['Codex', 'Claude Code', 'adapter']).nullable().optional(),
+        localAgent: z.enum(['Codex', 'Claude Code']).nullable().optional(),
+      })
       .parse(await c.req.json())
+    if (localAgent !== undefined && store.builder === codex) {
+      if (store.active.size && (localAgent ?? undefined) !== store.state.localAgent)
+        throw new Error('Wait for local runs to finish before changing agents.')
+      store.state.localAgent = localAgent ?? undefined
+    }
+    if (localReviewer !== undefined) store.state.localReviewer = localReviewer ?? undefined
+    if (autoVisualRepair !== undefined) store.state.autoVisualRepair = autoVisualRepair
+    if (!store.state.localReviewer) store.state.autoVisualRepair = false
     store.state.timeout = timeout
+    if (parallel) store.state.parallel = parallel
+    store.drain()
     store.save()
     return c.json({ timeout })
   })
@@ -56,9 +109,16 @@ export function api(store: Store, port: number) {
     void store.execute(run)
     return c.json({ id: run.id }, 202)
   })
+  app.get('/api/runs/:id/head', (c) => {
+    const run = store.run(c.req.param('id'))
+    const { branch, base } = clean(store.project(run.project).path)
+    if (branch !== run.branch)
+      throw new Error('Switch back to ' + run.branch + ' before reviewing this change.')
+    return c.json({ head: base })
+  })
   app.post('/api/runs/:id', async (c) => {
-    const { action, reason, region, moment } = decision.parse(await c.req.json())
-    store.decide(c.req.param('id'), action, reason, region, moment)
+    const { action, reason, region, moment, edit } = decision.parse(await c.req.json())
+    store.decide(c.req.param('id'), action, reason, region, moment, edit)
     return c.json({ ok: true })
   })
   app.get('/api/media/:id/:file', (c) => {

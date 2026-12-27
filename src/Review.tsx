@@ -1,6 +1,9 @@
+import { AppliedPreferences } from './Preferences'
+import { VisualBadge, VisualDetails } from './VisualReview'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
-import { useState, useRef } from 'react'
+import { request } from './request'
+import { useState, useRef, useEffect } from 'react'
 import {
   Check,
   ChevronDown,
@@ -88,8 +91,28 @@ export function Review({
     setMoment(undefined)
   }
   const feedback = panel === 'redirect' || panel === 'reject'
-  const risk =
-    run.recording?.kind === 'game'
+  const [branch, setBranch] = useState<{ head?: string; error?: string }>({})
+  const checkHead = actionable && (panel === 'approve' || redirect)
+  useEffect(() => {
+    setBranch({})
+    if (!checkHead) return
+    const controller = new AbortController()
+    request('runs/' + run.id + '/head', undefined, controller.signal)
+      .then(({ head }) => {
+        if (!controller.signal.aborted) setBranch({ head })
+      })
+      .catch((e) => {
+        if (!controller.signal.aborted) setBranch({ error: e.message })
+      })
+    return () => controller.abort()
+  }, [checkHead, run.id])
+  const checking = checkHead && !branch.head
+  const published = checkHead && branch.head && branch.head === run.candidate
+  const moved = checkHead && branch.head && !published && branch.head !== run.base
+  const needsFeedback = feedback && !moved && !published
+  const risk = run.repository
+    ? 'Repository'
+    : run.recording?.kind === 'game'
       ? 'Seed ' + run.recording.seed
       : run.recording?.kind === 'cli'
         ? 'CLI'
@@ -110,7 +133,18 @@ export function Review({
   const description = (
     <>
       <h2>{run.goal}</h2>
-      {run.feedback && (
+      {run.refresh && (
+        <p>
+          Reverified against {run.branch} · {run.base.slice(0, 8)}
+        </p>
+      )}
+      {run.rerecord && <p>New recording · Same commit</p>}
+      {run.visualRepair && (
+        <p>
+          Visual repair · {run.visualRepair.view} · {run.visualRepair.kind}
+        </p>
+      )}
+      {run.feedback && !run.rerecord && !run.visualRepair && (
         <p>
           {run.moment && (
             <b>
@@ -298,6 +332,70 @@ export function Review({
 
                 {panel === 'checks' && (
                   <section className="details" tabIndex={0}>
+                    {run.visual && (
+                      <>
+                        <VisualDetails run={run} />
+                        <strong>{risk} · Functional checks</strong>
+                      </>
+                    )}
+                    <AppliedPreferences rules={run.preferences} />
+                    {run.builderReport && (
+                      <details>
+                        <summary>Claude’s test notes · self-reported</summary>
+                        <p className="break-words">{run.builderReport.observation}</p>
+                        <ul className="list-disc pl-5 break-words">
+                          {run.builderReport.commands.map((command, i) => (
+                            <li key={i}>{command}</li>
+                          ))}
+                        </ul>
+                      </details>
+                    )}
+                    {run.feature && (
+                      <>
+                        <strong>Feature checks · After</strong>
+                        {run.feature.requirements.map(({ label }, i) => (
+                          <div className="row" key={i}>
+                            <Check />
+                            {label}
+                          </div>
+                        ))}
+                        {run.repaired && <p>Passed after one repair.</p>}
+                        <details>
+                          <summary>Demo steps</summary>
+                          <ol className="list-decimal pl-5">
+                            {run.feature.steps.map((step, i) => (
+                              <li key={i}>
+                                <code>
+                                  {Object.entries(step)
+                                    .map(([k, v]) => k + ' ' + v)
+                                    .join(' · ')}
+                                </code>
+                              </li>
+                            ))}
+                          </ol>
+                        </details>
+                        <strong className="mt-2">Regression checks · Before and After</strong>
+                      </>
+                    )}
+                    {!run.feature &&
+                      actionable &&
+                      !preview &&
+                      run.recording?.kind === 'browser' && (
+                        <>
+                          <Button
+                            variant="outline"
+                            type="button"
+                            disabled={locked}
+                            onClick={() => void act(run, 'rerecord')}
+                          >
+                            <Film />
+                            Record feature demo
+                          </Button>
+                          <p>
+                            Uses {agent} to verify this commit in a new revision. No code changes.
+                          </p>
+                        </>
+                      )}
                     {run.checks?.map((c) => (
                       <div key={c} className="row">
                         <Check />
@@ -305,9 +403,11 @@ export function Review({
                       </div>
                     ))}
                     <p>
-                      {run.recording
-                        ? 'Only the configured scenario was checked. Recordings are silent. Other interactions, accessibility and performance are untested.'
-                        : 'Static Chromium captures at 1280 × 580 and 390 × 844. JavaScript, interactions, accessibility and performance are untested.'}
+                      {run.feature
+                        ? 'The demo runs on desktop and mobile. Other interactions, accessibility and performance are untested.'
+                        : run.recording
+                          ? 'Only the configured scenario was checked. Recordings are silent. Other interactions, accessibility and performance are untested.'
+                          : 'Static Chromium captures at 1280 × 580 and 390 × 844. JavaScript, interactions, accessibility and performance are untested.'}
                     </p>
                     <code>
                       {run.base.slice(0, 8)} → {run.candidate?.slice(0, 8)}
@@ -417,15 +517,24 @@ export function Review({
             aria-expanded={panel === 'checks'}
             onClick={() => toggle('checks')}
           >
-            <span className="green row">
+            <span className="green row functional-label">
               <CircleCheck />
-              {run.checks?.length} checks passed
+              {(run.checks?.length ?? 0) + (run.feature?.requirements.length ?? 0)} checks
+              {run.visual ? <span className="checks-passed">passed</span> : ' passed'}
             </span>
             <span className="divider" />
-            <span className="row">
+            <span className={run.visual ? 'row visual-context' : 'row'}>
               <ShieldCheck />
               {risk}
             </span>
+            {run.visual && (
+              <>
+                <span className="divider" />
+                <span className="visual-result">
+                  <VisualBadge review={run.visual} />
+                </span>
+              </>
+            )}
             <ChevronDown />
           </button>
           {historical ? (
@@ -440,9 +549,11 @@ export function Review({
             <strong className="decision">{labels[run.status]}</strong>
           ) : (
             <p className="limit">
-              {run.recording
-                ? 'Only the configured scenario was tested.'
-                : 'Screenshots only. Interactions untested.'}
+              {run.feature
+                ? 'Feature demo in After.'
+                : run.recording
+                  ? 'Only the configured scenario was tested.'
+                  : 'Screenshots only. Interactions untested.'}
             </p>
           )}
         </div>
@@ -450,29 +561,62 @@ export function Review({
       {(panel === 'approve' || feedback) && actionable && (
         <Modal
           title={
-            feedback
-              ? panel === 'redirect'
-                ? 'Request a revision'
-                : 'Reject this change'
-              : 'Approve change?'
+            checking
+              ? 'Checking branch'
+              : moved
+                ? 'Branch changed'
+                : published
+                  ? 'Change already applied'
+                  : feedback
+                    ? panel === 'redirect'
+                      ? 'Request a revision'
+                      : 'Reject this change'
+                    : 'Approve change?'
           }
           close={closeDecision}
         >
           <form
-            className={redirect ? 'redirect-form' : undefined}
+            className={redirect && !checking && needsFeedback ? 'redirect-form' : undefined}
             onSubmit={async (e) => {
               e.preventDefault()
+              if (checking || locked) return
               await act(
                 run,
-                panel,
-                reason,
-                redirect ? region : undefined,
-                redirect ? moment : undefined,
+                moved ? 'refresh' : published ? 'approve' : panel,
+                needsFeedback ? reason : undefined,
+                redirect && needsFeedback ? region : undefined,
+                redirect && needsFeedback ? moment : undefined,
               )
               closeDecision()
             }}
           >
-            {feedback ? (
+            {checking ? (
+              branch.error ? (
+                <p role="alert">{branch.error}</p>
+              ) : (
+                <p role="status">Checking {run.branch}…</p>
+              )
+            ) : moved ? (
+              <>
+                <p>
+                  <b>{run.branch}</b> moved from <code>{run.base.slice(0, 8)}</code> to{' '}
+                  <code>{branch.head!.slice(0, 8)}</code> since this review was recorded.
+                </p>
+                <p>
+                  Slopworks can reapply these edits to the latest commit and record a new comparison
+                  without calling the agent. If the edits conflict, this review stays open.
+                </p>
+                <p>
+                  You’ll review the result before anything is{' '}
+                  {project.github ? 'published' : 'merged'}.
+                </p>
+              </>
+            ) : published ? (
+              <p>
+                <b>{run.branch}</b> already points to this exact commit. Confirm to mark the review
+                approved.
+              </p>
+            ) : feedback ? (
               <>
                 {redirect && playback && (
                   <div className="region-editor">
@@ -556,7 +700,9 @@ export function Review({
                           : region
                             ? 'the full screenshot, selection, '
                             : ''}
-                        feedback and editable files. Provider charges may apply.
+                        feedback and{' '}
+                        {run.repository ? 'a runnable snapshot of this revision' : 'editable files'}
+                        . Provider charges may apply.
                       </>
                     )}
                   </p>
@@ -573,6 +719,9 @@ export function Review({
                       ? 'An isolated job will push this commit to GitHub. Repository automations may run.'
                       : 'This changes files locally and does not push.'}
                 </p>
+                {run.repository && (
+                  <p>Check the diff for added and deleted files before publishing.</p>
+                )}
                 <code>
                   {project.path}
                   <br />
@@ -584,17 +733,23 @@ export function Review({
               <Button variant="outline" type="button" onClick={closeDecision}>
                 Cancel
               </Button>
-              <Button type="submit" disabled={locked || (feedback && !reason.trim())}>
-                {panel === 'redirect'
-                  ? 'Start revision'
-                  : panel === 'reject'
-                    ? 'Reject change'
-                    : preview
-                      ? 'Publish to demo'
-                      : project.github
-                        ? 'Publish to GitHub'
-                        : 'Merge locally'}
-              </Button>
+              {!checking && (
+                <Button type="submit" disabled={locked || (needsFeedback && !reason.trim())}>
+                  {moved
+                    ? 'Update review'
+                    : published
+                      ? 'Confirm approval'
+                      : panel === 'redirect'
+                        ? 'Start revision'
+                        : panel === 'reject'
+                          ? 'Reject change'
+                          : preview
+                            ? 'Publish to demo'
+                            : project.github
+                              ? 'Publish to GitHub'
+                              : 'Merge locally'}
+                </Button>
+              )}
             </div>
           </form>
         </Modal>

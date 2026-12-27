@@ -1,17 +1,19 @@
 // Local-only stand-ins for Access, GitHub and Codex. The deployed Worker has
 // no test login, test endpoints, or alternative authorization path.
 import { Miniflare, convertV4MiniflareOptions, Response as Reply } from 'miniflare'
-import { generateKeyPair, exportJWK, SignJWT } from 'jose'
+import { generateKeyPair, exportJWK, exportPKCS8, SignJWT } from 'jose'
 import { cpSync, mkdtempSync, rmSync, readFileSync } from 'node:fs'
-import { join, extname } from 'node:path'
+import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { blob, git } from '../server/git.ts'
 import { examples } from '../server/examples.ts'
+import { read } from '../cloud/database.ts'
 import { executeJob } from '../cloud/runner.ts'
 import type { Role } from '../cloud/protocol.ts'
 import type { State } from '../src/model.ts'
 
-export async function harness() {
+export async function harness(routine = false, app = false) {
+  const fires: { id: string; secret: string }[] = []
   const root = mkdtempSync(join(tmpdir(), 'slopworks-remote-'))
   const repo = join(root, 'repo'),
     remote = join(root, 'remote.git')
@@ -20,7 +22,16 @@ export async function harness() {
   git(repo, 'add', '.')
   git(repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-m', 'Initial')
   git(root, 'clone', '--bare', repo, remote)
-  const head = () => git(remote, 'rev-parse', 'main')
+  const remotes = new Map([['test/trails', remote]])
+  function remoteFor(path: string) {
+    if (!remotes.has(path)) {
+      const next = join(root, crypto.randomUUID() + '.git')
+      git(root, 'clone', '--bare', repo, next)
+      remotes.set(path, next)
+    }
+    return remotes.get(path)!
+  }
+  const head = (path = 'test/trails') => git(remoteFor(path), 'rev-parse', 'main')
   const { publicKey, privateKey } = await generateKeyPair('RS256')
   const jwk = await exportJWK(publicKey)
   const issuer = 'https://test.cloudflareaccess.com'
@@ -33,7 +44,13 @@ export async function harness() {
   const secrets = { build: crypto.randomUUID(), publish: crypto.randomUUID() }
   const jobs: { job: string; role: Role }[] = []
   const pending: Promise<void>[] = []
-  const test = { auto: false, images: 0 }
+  const test = {
+    auto: false,
+    fireStatus: 200,
+    fireMetadata: undefined as Record<string, unknown> | undefined,
+    images: 0,
+    repositories: ['test/trails', 'test/second', 'test/third'],
+  }
   const mf = new Miniflare(
     convertV4MiniflareOptions({
       host: '127.0.0.1',
@@ -45,6 +62,7 @@ export async function harness() {
       d1Databases: ['DB'],
       r2Buckets: ['MEDIA'],
       bindings: {
+        SLOPWORKS_CONNECTION_KEY: 'fe'.repeat(32),
         ACCESS_TEAM: 'test',
         ACCESS_AUD: 'test',
         OWNER_EMAIL: 'owner@example.com',
@@ -53,33 +71,65 @@ export async function harness() {
         READ_TOKEN: 'read',
         DISPATCH_TOKEN: 'actions',
         CONTROL_REPO: 'test/slopworks',
-        PROJECTS: 'test/trails',
+        ...(app
+          ? {
+              GITHUB_APP_ID: '42',
+              GITHUB_APP_KEY: await exportPKCS8(
+                (await generateKeyPair('RS256', { extractable: true })).privateKey,
+              ),
+            }
+          : { PROJECTS: test.repositories.join(',') }),
+        ...(routine ? { CLAUDE_ROUTINE_ID: 'trig_Test', CLAUDE_ROUTINE_TOKEN: 'trigger' } : {}),
       },
-      serviceBindings: {
-        ASSETS: async (req) => {
-          const path = new URL(req.url).pathname
-          const file = path === '/' ? '/index.html' : path
-          const type = (
-            {
-              '.html': 'text/html',
-              '.js': 'text/javascript',
-              '.css': 'text/css',
-              '.woff2': 'font/woff2',
-              '.svg': 'image/svg+xml',
-            } as Record<string, string>
-          )[extname(file)]
-          if (!type || !/^\/(assets\/)?[\w.-]+$/.test(file)) return new Reply(null, { status: 404 })
-          try {
-            return new Reply(readFileSync('dist' + file), { headers: { 'Content-Type': type } })
-          } catch {
-            return new Reply(null, { status: 404 })
-          }
-        },
+      assets: {
+        directory: './dist',
+        binding: 'ASSETS',
+        run_worker_first: true,
+        assetConfig: { html_handling: 'none' },
+        routerConfig: { has_user_worker: true, invoke_user_worker_ahead_of_assets: true },
       },
       outboundService: async (req) => {
         const url = new URL(req.url)
         if (req.url === issuer + '/cdn-cgi/access/certs')
           return Reply.json({ keys: [{ ...jwk, kid: '1' }] })
+        if (
+          url.href === 'https://api.anthropic.com/v1/claude_code/routines/trig_Test/fire' &&
+          req.headers.get('authorization') ===
+            (routine ? 'Bearer trigger' : 'Bearer test-only-credential')
+        ) {
+          if (test.fireStatus !== 200)
+            return new Reply('private provider response', { status: test.fireStatus })
+          const { text } = (await req.json()) as { text: string }
+          fires.push(JSON.parse(text))
+          return Reply.json(
+            test.fireMetadata ?? {
+              type: 'routine_fire',
+              claude_code_session_id: 'session_test' + fires.length,
+              claude_code_session_url: 'https://example.invalid/',
+            },
+          )
+        }
+        const repoName = url.pathname.split('/').slice(2, 4).join('/')
+        if (app && url.hostname === 'api.github.com') {
+          if (url.pathname === '/app/installations') return Reply.json([{ id: 78 }])
+          if (url.pathname === '/app/installations/78/access_tokens') {
+            const body = (await req.json()) as { permissions: { metadata?: string } }
+            return Reply.json({ token: body.permissions.metadata ? 'metadata' : 'read' })
+          }
+          if (
+            url.pathname === '/installation/repositories' &&
+            req.headers.get('authorization') === 'Bearer metadata'
+          )
+            return Reply.json({
+              total_count: test.repositories.length,
+              repositories: test.repositories.map((full_name) => ({ full_name })),
+            })
+          if (url.pathname.endsWith('/installation'))
+            return test.repositories.includes(repoName)
+              ? Reply.json({ id: 78 })
+              : new Reply(null, { status: 404 })
+        }
+        url.pathname = url.pathname.replace(/\/test\/(second|third)/, '/test/trails')
         if (url.hostname !== 'api.github.com') return new Reply(null, { status: 403 })
         if (
           url.pathname === '/repos/test/slopworks/actions/workflows/slopworks.yml/dispatches' &&
@@ -95,11 +145,33 @@ export async function harness() {
         }
         if (req.headers.get('authorization') !== 'Bearer read')
           return new Reply(null, { status: 403 })
+        const remote = remoteFor(repoName)
         if (url.pathname === '/repos/test/trails') return Reply.json({ default_branch: 'main' })
-        if (url.pathname === '/repos/test/trails/commits/main') return Reply.json({ sha: head() })
-        if (url.pathname === '/repos/test/trails/contents/.slopworks/project.yaml')
+        if (url.pathname === '/repos/test/trails/commits/main')
+          return Reply.json({ sha: head(repoName) })
+        if (
+          url.pathname === '/repos/test/trails/git/trees/' + head(repoName) &&
+          url.search === '?recursive=1'
+        )
           return Reply.json({
-            content: blob(remote, head(), '.slopworks/project.yaml').toString('base64'),
+            tree: git(remote, 'ls-tree', '-r', '--name-only', head(repoName))
+              .split('\n')
+              .map((path) => ({
+                path,
+                mode: '100644',
+                size: blob(remote, head(repoName), path).length,
+              })),
+          })
+        if (
+          url.pathname.startsWith('/repos/test/trails/contents/') &&
+          url.searchParams.get('ref') === head(repoName)
+        )
+          return Reply.json({
+            content: blob(
+              remote,
+              head(repoName),
+              url.pathname.slice('/repos/test/trails/contents/'.length),
+            ).toString('base64'),
             encoding: 'base64',
           })
         return new Reply(null, { status: 404 })
@@ -121,12 +193,16 @@ export async function harness() {
       .trim(),
   )
   async function work(input = jobs.at(-1)!) {
+    const { state } = await read(db)
+    const runId = state.jobs.find((j) => j.id === input.job)?.run
+    const project = state.runs.find((r) => r.id === runId)?.project
+    const path = state.projects.find((p) => p.id === project)?.path
     return executeJob({
       url,
       secret: secrets[input.role],
       jobId: input.job,
       role: input.role,
-      remote,
+      remote: path ? remoteFor(path) : remote,
       builder: async (p, run, start, signal, image) => {
         signal.throwIfAborted()
         if (image && readFileSync(image).length) test.images++
@@ -179,9 +255,21 @@ export async function harness() {
     remote,
     work,
     jobs,
+    fires,
     secrets,
     url,
     jwt,
+    media: await mf.getR2Bucket('MEDIA'),
     db,
+  }
+}
+
+export function proofResponse(prompt: string) {
+  return {
+    'verification.json': JSON.stringify(
+      prompt.includes('Before implementation')
+        ? [{ label: 'Newly logged entry is shown', interactive: false }]
+        : [{ test: 1, visible: 'li' }],
+    ),
   }
 }

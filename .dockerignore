@@ -1,0 +1,9 @@
+**
+!package.json
+!pnpm-lock.yaml
+!server/
+!server/**/*.ts
+!src/
+!src/model.ts
+!cloud/
+!cloud/*.ts

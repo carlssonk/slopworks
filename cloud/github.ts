@@ -1,25 +1,40 @@
-import { parse } from 'yaml'
-import { contract } from '../server/contract.ts'
+import { routine, type RoutineConfig } from './routine.ts'
+import { jobEnvironment, type SandboxConfig } from './sandbox.ts'
+import { installedRepositories, installationToken, type AppConfig } from './installation.ts'
+import { discover, inspectFiles, type Scan } from '../server/profile.ts'
 import type { Project } from '../src/model.ts'
-import type { Job } from './protocol.ts'
+import { repositoryName as valid, type Job } from './protocol.ts'
 
 export interface Source {
-  project(repo: string, id: string): Promise<Project>
+  routine?: ReturnType<typeof routine>
+  backend?: 'Sandbox' | 'Actions'
+  githubApp?: boolean
+  repositories(): Promise<string[]>
+  inspect(repo: string, chosen?: string): Promise<Scan>
   head(project: Project): Promise<string>
-  dispatch(job: Job): Promise<void>
+  dispatch(job: Job, repo: string, personal: boolean, secret?: string): Promise<void>
 }
-export type GitHubConfig = {
-  PROJECTS: string
-  CONTROL_REPO: string
-  READ_TOKEN: string
-  DISPATCH_TOKEN: string
-}
+export type GitHubConfig = SandboxConfig &
+  AppConfig &
+  RoutineConfig & {
+    PROJECTS?: string
+    CONTROL_REPO: string
+    READ_TOKEN: string
+    DISPATCH_TOKEN: string
+  }
 
 export function github(env: GitHubConfig): Source {
-  const valid = /^[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/
+  const app = !!env.SANDBOX || !!env.GITHUB_APP_ID
+  const allowedProjects = new Set(env.PROJECTS?.split(',').map((p) => p.trim()))
+  const credentials = new Map<string, Promise<string>>()
+  function reader(repo: string) {
+    if (!app) return env.READ_TOKEN
+    if (!credentials.has(repo)) credentials.set(repo, installationToken(env, repo, false))
+    return credentials.get(repo)!
+  }
   async function request(repo: string, path: string, body?: object) {
     if (!valid.test(repo)) throw new Error('Expected owner/repository.')
-    const token = body ? env.DISPATCH_TOKEN : env.READ_TOKEN
+    const token = body ? env.DISPATCH_TOKEN : await reader(repo)
     if (!token) throw new Error('Configure the GitHub credentials first.')
     const response = await fetch('https://api.github.com/repos/' + repo + path, {
       method: body ? 'POST' : 'GET',
@@ -39,9 +54,12 @@ export function github(env: GitHubConfig): Source {
       )
     return response
   }
+  function eligible(repo: string) {
+    return valid.test(repo) && repo.toLowerCase() !== env.CONTROL_REPO?.toLowerCase()
+  }
   function allowed(repo: string) {
-    const projects = env.PROJECTS?.split(',').map((p) => p.trim())
-    if (!projects?.includes(repo) || repo.toLowerCase() === env.CONTROL_REPO?.toLowerCase())
+    if (!eligible(repo)) throw new Error('Choose a valid project repository.')
+    if (!app && !allowedProjects.has(repo))
       throw new Error('Choose a repository on the Slopworks allowlist.')
   }
   async function revision(repo: string, branch: string) {
@@ -53,27 +71,63 @@ export function github(env: GitHubConfig): Source {
     return result.sha
   }
   return {
-    async project(repo, id) {
+    githubApp: app,
+    routine: routine(env),
+    backend: env.SANDBOX ? 'Sandbox' : 'Actions',
+    async repositories() {
+      const paths = app ? await installedRepositories(env) : [...allowedProjects]
+      return paths.filter(eligible).sort((a, b) => a.localeCompare(b))
+    },
+    async inspect(repo, chosen) {
       allowed(repo)
       const { default_branch: branch } = (await (await request(repo, '')).json()) as {
         default_branch: string
       }
       const sha = await revision(repo, branch)
-      const configPath = '.slopworks/project.yaml'
-      const file = (await (
-        await request(repo, '/contents/' + configPath + '?ref=' + sha)
-      ).json()) as { content: string; encoding: string }
-      if (file.encoding !== 'base64' || file.content.length > 64000)
-        throw new Error('Invalid project configuration.')
-      const content = new TextDecoder().decode(
-        Uint8Array.from(atob(file.content), (c) => c.charCodeAt(0)),
+      const { tree, truncated } = (await (
+        await request(repo, '/git/trees/' + sha + '?recursive=1')
+      ).json()) as {
+        tree: { path: string; mode: string; size: number }[]
+        truncated: boolean
+      }
+      if (truncated) throw new Error('Repository tree is too large to inspect safely.')
+      const entries = tree.filter((item) => /^100(644|755)$/.test(item.mode))
+      const excerpts = await Promise.all(
+        inspectFiles(entries, chosen).map(async (path) => {
+          const file = (await (
+            await request(
+              repo,
+              '/contents/' + path.split('/').map(encodeURIComponent).join('/') + '?ref=' + sha,
+            )
+          ).json()) as { content: string; encoding: string }
+          if (file.encoding !== 'base64' || file.content.length > 300000)
+            throw new Error('Cannot inspect ' + path)
+          const text = new TextDecoder().decode(
+            Uint8Array.from(atob(file.content), (c) => c.charCodeAt(0)),
+          )
+          return [path, text.slice(0, 32000)]
+        }),
       )
-      return { id, path: repo, github: { branch }, configPath, ...contract.parse(parse(content)) }
+      return discover(repo, sha, entries, Object.fromEntries(excerpts), { branch })
     },
     head(project) {
       return revision(project.path, project.github!.branch)
     },
-    async dispatch(job) {
+    async dispatch(job, repo, personal, secret) {
+      allowed(repo)
+      if (env.SANDBOX) {
+        if (!secret || !valid.test(repo)) throw new Error('Invalid sandbox assignment.')
+        const token =
+          job.role === 'publish' ? await installationToken(env, repo, true) : await reader(repo)
+        const values = jobEnvironment(env, job, secret, token, personal)
+        const res = await env.SANDBOX.getByName(job.id).fetch('https://internal/start', {
+          method: 'POST',
+          body: JSON.stringify({ env: values, deadline: job.deadline }),
+        })
+        if (!res.ok) throw new Error('Could not start the job sandbox.')
+        return
+      }
+      if (app) await reader(repo)
       await request(env.CONTROL_REPO, '/actions/workflows/slopworks.yml/dispatches', {
         ref: 'main',
         inputs: { job: job.id, role: job.role },

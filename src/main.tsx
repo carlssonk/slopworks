@@ -1,3 +1,7 @@
+import { Preferences, AppliedPreferences } from './Preferences'
+import { ClaudeSessions } from './ClaudeCloud'
+import { request } from './request'
+import { ProjectEditor } from './ProjectEditor'
 import { Input } from '@/components/ui/input'
 import { NativeSelect } from '@/components/ui/native-select'
 import { Button } from '@/components/ui/button'
@@ -23,15 +27,28 @@ import {
   Terminal,
   X,
   LoaderCircle,
+  Clock3,
   TriangleAlert,
+  RotateCcw,
+  Pencil,
   Bot,
 } from 'lucide-react'
-import { busy, type Run, type State } from './model'
+import {
+  preferenceExamples,
+  projectSuggestions,
+  busy,
+  queued,
+  usingBuilder,
+  online,
+  type Run,
+  type State,
+} from './model'
 import '@fontsource-variable/inter/index.css'
 import './app.css'
 import { revisionHistory } from './revisions'
 
 import { Modal, ProjectIcon, labels, ago } from './shared'
+import { Agents } from './Agents'
 import { ThemeSwitch } from './ThemeSwitch'
 import { Feed } from './Feed'
 import { Review } from './Review'
@@ -42,20 +59,6 @@ const pages = {
   Agents: Bot,
 }
 type Page = keyof typeof pages
-async function request(path: string, body?: object) {
-  const response = await fetch(
-    '/api/' + path,
-    body
-      ? {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body),
-        }
-      : {},
-  )
-  if (!response.ok) throw new Error((await response.json()).error ?? 'Request failed.')
-  return response.json()
-}
 function App() {
   const [state, setState] = useState<State>()
   const [page, setPage] = useState<Page>('Review feed')
@@ -74,8 +77,17 @@ function App() {
   const [project, setProject] = useState('')
   const [target, setTarget] = useState('')
   const [modal, setModal] = useState('')
+  const [retryId, setRetryId] = useState('')
   const [sending, setSending] = useState(false)
   const [error, setError] = useState('')
+  const [suggestion, setSuggestion] = useState<string>()
+  const [decision, setDecision] = useState<{ run: Run; action: string }>()
+  function preferences(id: string, source?: string) {
+    setTarget(id)
+    setSuggestion(source)
+    setNotice('')
+    setModal('preferences')
+  }
   const [notice, setNotice] = useState('')
   const version = useRef(0)
   const tag = useRef<string | null>(null)
@@ -109,11 +121,15 @@ function App() {
     }
   }, [])
   useEffect(() => {
-    if (!notice) return
+    if (!notice) {
+      setDecision(undefined)
+      return
+    }
     const t = setTimeout(() => setNotice(''), 4500)
     return () => clearTimeout(t)
   }, [notice])
   async function send(path: string, body: object, success: string) {
+    setDecision(undefined)
     setSending(true)
     setError('')
     try {
@@ -130,14 +146,66 @@ function App() {
       setSending(false)
     }
   }
+  useEffect(() => {
+    if (project && state && !state.projects.some((p) => p.id === project)) setProject('')
+  }, [project, state?.projects])
   if (!state) return <p className="initial">{error || 'Opening Slopworks…'}</p>
   const { projects, runs, cloud, preview } = state
   const agent = preview ? 'Sample agent' : (state.agent ?? 'Coding agent')
-  const active = runs.find(busy)
-  const reviews = runs.filter((r) => r.status === 'review' && r.id !== active?.parent)
-  const available = projects.filter((p) => !reviews.some((r) => r.project === p.id))
-  const choose = (id: string) => projects.find((p) => p.id === id)!
+  const pending = runs.filter(busy)
+  const running = pending.filter((r) => !queued(r))
+  const waiting = pending.filter(queued).reverse()
+  const inFeed = [...running, ...waiting].filter((r) => !project || r.project === project)
+  const machine = state.machines?.find((m) => m.id === state.target?.machine)
+  const full =
+    running.length >= (state.parallel ?? 1) ||
+    !!(machine && running.filter((r) => usingBuilder(r, machine.id)).length >= machine.slots)
+  const locked = (id: string) => pending.some((r) => r.project === id)
+  function status(run: Run) {
+    if (run.status === 'building' && run.resume === 'verification') return 'Restoring candidate'
+    if (run.visualRepair && run.status === 'building') return 'Repairing visuals'
+    if (run.visualRepair && run.status === 'verifying') return 'Checking visual repair'
+    if (run.phase === 'criteria') return 'Planning checks'
+    if (run.phase === 'plan') return 'Planning demo'
+    if (run.phase === 'repair') return 'Repairing feature'
+    if (run.refresh && run.status === 'building') return 'Updating review'
+    if (run.awaitingVerification) return 'Waiting for verification'
+    if (run.status === 'queued' && run.target && run.target.agent !== 'Claude Code Cloud') {
+      const m = state!.machines?.find((m) => m.id === run.target!.machine)
+      if (m?.paused) return 'Queued · Runner paused'
+      if (!m || !online(m) || !m.agents.includes(run.target.agent))
+        return 'Queued · Runner unavailable'
+    }
+    return labels[run.status]
+  }
+  const reviews = runs.filter(
+    (r) => r.status === 'review' && !pending.some((a) => r.id === a.parent),
+  )
+  const available = projects.filter(
+    (p) => !locked(p.id) && !reviews.some((r) => r.project === p.id),
+  )
+  const allProjects = [...projects, ...(state.disconnected ?? [])]
+  const choose = (id: string) => allProjects.find((p) => p.id === id)!
+  const blocked = (id: string) =>
+    runs.some((r) => r.project === id && (busy(r) || r.status === 'review'))
   const current = selected ? runs.find((r) => r.id === selected) : undefined
+  const recentDecision =
+    decision?.action === 'redirect'
+      ? runs.find(
+          (r) => r.parent === decision.run.id && r.feedback && !r.visualRepair && !r.rerecord,
+        )
+      : runs.find((r) => r.id === decision?.run.id)
+  const recentExample =
+    recentDecision &&
+    preferenceExamples(recentDecision, state.preferences?.[recentDecision.project]).find(
+      (e) =>
+        e.kind ===
+        (decision?.action === 'redirect'
+          ? 'Redirected'
+          : decision?.action === 'approve'
+            ? 'Approved'
+            : 'Rejected'),
+    )
   const decisions = runs.filter((r) => r.status === 'approved' || r.status === 'rejected')
   const shown = current
     ? [current]
@@ -158,7 +226,78 @@ function App() {
     setModal(projects.length ? 'new' : 'connect')
   }
   const selectedProject = projects.find((p) => p.id === project)
-  const actionable = available.find((p) => p.id === target)
+  const editing = modal === 'editRetry' ? runs.find((r) => r.id === retryId) : undefined
+  const publishing = modal === 'retryPublish' ? runs.find((r) => r.id === retryId) : undefined
+  const actionable = editing
+    ? projects.find((p) => p.id === editing.project)
+    : available.find((p) => p.id === target)
+  async function retry(run: Run, edit?: { goal: string; criteria: string }) {
+    if (await send('runs/' + run.id, { action: 'retry', edit }, 'Retry submitted'))
+      go('Review feed', run.project)
+  }
+  function recovery(run: Run) {
+    if (choose(run.project).disconnected) return null
+    if (run.status === 'review' && run.error)
+      return (
+        <div className="recovery">
+          <Button
+            size="sm"
+            disabled={sending || locked(run.project)}
+            onClick={() => {
+              setRetryId(run.id)
+              setModal('retryPublish')
+            }}
+          >
+            <RotateCcw size={15} /> Retry publication
+          </Button>
+        </div>
+      )
+    if (run.status !== 'failed') return null
+    if (run.parent && !runs.some((r) => r.id === run.parent && r.status === 'review'))
+      return <p>The original review is closed.</p>
+    const blockedBy = locked(run.project)
+      ? 'Wait for the current run to finish.'
+      : reviews.some((r) => r.project === run.project && run.parent !== r.id)
+        ? 'Resolve the open review before retrying.'
+        : null
+    const disabled = sending || !!blockedBy
+    return (
+      <div className="recovery">
+        {run.visualRepair && <p>The original review is still available.</p>}
+        <Button size="sm" disabled={disabled} onClick={() => void retry(run)}>
+          <RotateCcw size={15} />{' '}
+          {run.saved
+            ? 'Retry verification'
+            : run.refresh
+              ? 'Retry update'
+              : run.rerecord
+                ? 'Retry recording'
+                : 'Retry'}
+        </Button>
+        {!run.refresh && !run.rerecord && (
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={disabled}
+            onClick={() => {
+              setRetryId(run.id)
+              setTarget(run.project)
+              setModal('editRetry')
+            }}
+          >
+            <Pencil size={14} /> Edit &amp; retry
+          </Button>
+        )}
+        {blockedBy ? (
+          <span>{blockedBy}</span>
+        ) : run.saved ? (
+          <span>Reuses the saved commit</span>
+        ) : run.requirements && !run.rerecord ? (
+          <span>Reuses acceptance criteria</span>
+        ) : null}
+      </div>
+    )
+  }
   function review(r: Run) {
     return (
       <Review
@@ -168,7 +307,7 @@ function App() {
         project={choose(r.project)}
         preview={preview}
         agent={agent}
-        locked={sending || !!active}
+        locked={sending || locked(r.project)}
         act={async (candidate, action, reason, region, moment) => {
           const ok = await send(
             'runs/' + candidate.id,
@@ -179,15 +318,29 @@ function App() {
                 : 'Merged locally into ' + candidate.branch
               : action === 'reject'
                 ? 'Change rejected'
-                : 'Revision started',
+                : action === 'rerecord'
+                  ? 'Feature demo requested'
+                  : action === 'refresh'
+                    ? 'Review update requested'
+                    : 'Revision requested',
           )
-          if (ok) go('Review feed')
+          if (ok) {
+            if (!preview && ['approve', 'redirect', 'reject'].includes(action))
+              setDecision({ run: candidate, action })
+            go('Review feed')
+          }
           return ok
         }}
       />
     )
   }
-  const latest = runs[0]
+  const failures = projects
+    .filter((p) => !project || project === p.id)
+    .map((p) => runs.find((r) => r.project === p.id))
+    .filter(
+      (r): r is Run =>
+        !r?.dismissed && (r?.status === 'failed' || (r?.status === 'review' && !!r.error)),
+    )
   return (
     <div className="shell">
       <aside>
@@ -227,7 +380,7 @@ function App() {
             )
           })}
         </nav>
-        <button className="create" aria-label="New objective" disabled={!!active} onClick={newGoal}>
+        <button className="create" aria-label="New objective" onClick={newGoal}>
           <Plus />
           <span>New objective</span>
         </button>
@@ -266,8 +419,13 @@ function App() {
         </button>
         <div className="local">
           <span className="dot" />
-          {preview ? 'Cloud preview' : cloud ? 'Cloud runner' : 'Local runner'}{' '}
-          <span>{active ? 'Busy' : cloud ? 'Idle' : 'Online'}</span>
+          <div>
+            {preview ? 'Cloud preview' : cloud ? 'Cloud runner' : 'Local runner'}
+            <div className="mt-1 font-normal">
+              {running.length}/{state.parallel ?? 1} busy
+              {waiting.length ? ' · ' + waiting.length + ' queued' : ''}
+            </div>
+          </div>
         </div>
       </aside>
       <main
@@ -323,43 +481,82 @@ function App() {
           <div className="toast row" role="status">
             <CircleCheck />
             {notice}
+            {page === 'Review feed' && !shown.length && recentDecision && recentExample && (
+              <button
+                className="remember"
+                onClick={() => preferences(recentDecision.project, recentExample.source)}
+              >
+                Remember…
+              </button>
+            )}
           </div>
         )}
         {page === 'Review feed' && (
           <>
-            {active && !reviewed && (
-              <section className="card between running">
-                <LoaderCircle className="spin" />
-                <div>
-                  <strong>
-                    {labels[active.status]} · {choose(active.project).name}
-                  </strong>
-                  <p>{active.goal}</p>
-                </div>
-                {active.status !== 'publishing' && (
-                  <Button
-                    variant="outline"
-                    onClick={() => send('runs/' + active.id, { action: 'cancel' }, 'Stopping run')}
-                  >
-                    <Square />
-                    Stop
-                  </Button>
-                )}
-              </section>
-            )}
-            {(latest?.status === 'failed' || (latest?.status === 'review' && latest.error)) &&
+            {!reviewed &&
               !current &&
-              !reviewed && (
-                <section className="card warn">
-                  <div className="row">
-                    <TriangleAlert />
-                    {latest.status === 'review' ? 'Publication unconfirmed' : 'Last run failed'}
+              inFeed.map((active) => (
+                <section key={active.id} className="card between running">
+                  {queued(active) ? <Clock3 /> : <LoaderCircle className="spin" />}
+                  <div>
+                    <strong>
+                      {status(active)} · {choose(active.project).name}
+                    </strong>
+                    <p>{active.goal}</p>
+                    <ClaudeSessions run={active} latest />
                   </div>
-                  <p>{latest.error}</p>
+                  {active.status !== 'publishing' && (
+                    <Button
+                      variant="outline"
+                      disabled={sending}
+                      onClick={() =>
+                        send(
+                          'runs/' + active.id,
+                          { action: 'cancel' },
+                          queued(active) ? 'Removed from queue' : 'Stopping run',
+                        )
+                      }
+                    >
+                      <Square />
+                      {queued(active) ? 'Cancel' : 'Stop'}
+                    </Button>
+                  )}
                 </section>
-              )}
+              ))}
+            {!current &&
+              !reviewed &&
+              failures.map((latest) => (
+                <section key={latest.id} className="card warn failure">
+                  <div className="between">
+                    <div className="row">
+                      <TriangleAlert />
+                      {latest.status === 'review'
+                        ? 'Publication unconfirmed'
+                        : 'Last run failed'} · {choose(latest.project).name}
+                    </div>
+                    <button
+                      className="icon"
+                      title="Dismiss"
+                      aria-label="Dismiss warning"
+                      disabled={sending}
+                      onClick={() =>
+                        void send(
+                          'runs/' + latest.id,
+                          { action: 'dismiss' },
+                          'Warning dismissed. History is in Activity.',
+                        )
+                      }
+                    >
+                      <X />
+                    </button>
+                  </div>
+                  <strong>{latest.goal}</strong>
+                  <p>{latest.error}</p>
+                  {recovery(latest)}
+                </section>
+              ))}
             {shown.length > 0 && <Feed>{shown.map(review)}</Feed>}
-            {(!active || reviewed) && !shown.length && (
+            {((!inFeed.length && !failures.length) || reviewed) && !shown.length && (
               <section className="card empty">
                 <Inbox />
                 <h2>
@@ -371,7 +568,7 @@ function App() {
                 </h2>
                 <p>
                   {!projects.length
-                    ? 'Add a repository with a Slopworks project file to start building.'
+                    ? 'Connect a repository to start building.'
                     : reviewed
                       ? 'Changes you approve or reject will appear here.'
                       : 'Your next verified change will appear here.'}
@@ -396,11 +593,13 @@ function App() {
               <div key={r.id}>
                 <div className="between">
                   <strong>{r.goal}</strong>
-                  <span className="row">{labels[r.status]}</span>
+                  <span className="row">{status(r)}</span>
                 </div>
                 <div className="between">
                   <p>
-                    {choose(r.project).name} · {r.provider} · v{r.revision} · {ago(r.time)}
+                    {choose(r.project).name} · {r.refresh ? 'Review update' : r.provider} · v
+                    {r.revision}
+                    {r.attempt ? ' · Attempt ' + r.attempt : ''} · {ago(r.time)}
                   </p>
                   {r.checks && (
                     <button
@@ -415,9 +614,43 @@ function App() {
                     </button>
                   )}
                 </div>
+                <ClaudeSessions run={r} />
+                {r.visualRepair && (
+                  <p>
+                    Visual repair · {r.visualRepair.view} · {r.visualRepair.kind}
+                  </p>
+                )}
                 {(r.error || r.reason || r.feedback) && (
                   <p className="quote">{r.error || r.reason || r.feedback}</p>
                 )}
+                {!!r.publicationFailures?.length && (
+                  <details className="text-sm mt-2">
+                    <summary>Publication failures ({r.publicationFailures.length})</summary>
+                    {r.publicationFailures.map((failure, i) => (
+                      <p key={i}>
+                        {ago(failure.time)} · {failure.error}
+                      </p>
+                    ))}
+                  </details>
+                )}
+                {!preview &&
+                  !choose(r.project).disconnected &&
+                  choose(r.project).runner?.kind !== 'cli' &&
+                  preferenceExamples(r, state.preferences?.[r.project]).length > 0 && (
+                    <button
+                      className="plain"
+                      onClick={() =>
+                        preferences(
+                          r.project,
+                          preferenceExamples(r, state.preferences?.[r.project])[0].source,
+                        )
+                      }
+                    >
+                      Remember a preference
+                      <ChevronRight />
+                    </button>
+                  )}
+                {recovery(r)}
               </div>
             ))}
           </section>
@@ -449,6 +682,17 @@ function App() {
                 </dd>
                 <dt>Entry</dt>
                 <dd>{p.entry}</dd>
+                {p.runner && p.runner.kind !== 'cli' && p.runner.web && (
+                  <>
+                    <dt>Cloudflare build</dt>
+                    <dd>{p.runner.web.build?.join(' ') ?? 'Automatic'}</dd>
+                    <dt>App server</dt>
+                    <dd>
+                      {p.runner.web.start?.join(' ') ?? 'Automatic'} · {p.runner.web.port}
+                      {p.runner.web.path}
+                    </dd>
+                  </>
+                )}
                 {p.runner?.setup && (
                   <>
                     <dt>Setup</dt>
@@ -489,7 +733,11 @@ function App() {
                   </>
                 )}
                 <dt>Editable files</dt>
-                <dd>{p.editable.join(', ')}</dd>
+                <dd>
+                  {p.repository
+                    ? 'Full repository access · Claude Code Cloud'
+                    : p.editable.join(', ')}
+                </dd>
                 {!!p.visible.length && (
                   <>
                     <dt>Required elements</dt>
@@ -497,81 +745,113 @@ function App() {
                   </>
                 )}
               </dl>
+              {!preview && p.runner?.kind !== 'cli' && (
+                <div className="between wrap">
+                  <p>
+                    {state.preferences?.[p.id]?.rules.length || 0} saved ·{' '}
+                    {projectSuggestions(state, p.id).length} suggested
+                  </p>
+                  <Button variant="outline" onClick={() => preferences(p.id)}>
+                    Visual preferences
+                  </Button>
+                </div>
+              )}
+              {p.instructions && <p className="quote whitespace-pre-wrap">{p.instructions}</p>}
               <div className="between wrap">
                 <p>
-                  Configured in <code>{p.configPath ?? '.frame/project.yaml'}</code> on this
-                  project's branch.
+                  {p.guidance?.length
+                    ? 'Reads ' + p.guidance.join(', ')
+                    : 'Settings saved in Slopworks'}
                 </p>
-                <Button
-                  variant="outline"
-                  disabled={sending || !!active}
-                  onClick={() =>
-                    send('projects/' + p.id + '/reload', {}, 'Project settings reloaded')
-                  }
-                >
-                  Reload settings
-                </Button>
+                <div className="row wrap">
+                  <Button
+                    variant="ghost"
+                    disabled={sending || blocked(p.id)}
+                    title={
+                      blocked(p.id) ? 'Finish this project’s runs and reviews first.' : undefined
+                    }
+                    onClick={() => {
+                      setTarget(p.id)
+                      setModal('disconnect')
+                    }}
+                  >
+                    Disconnect
+                  </Button>
+                  <Button
+                    variant="outline"
+                    disabled={sending || blocked(p.id)}
+                    onClick={() => {
+                      setTarget(p.id)
+                      setModal('editProject')
+                    }}
+                  >
+                    Edit settings
+                  </Button>
+                </div>
               </div>
             </section>
           ))}
         {page === 'Agents' && (
-          <section className="card project">
-            <h2 className="row">
-              <Bot />
-              {agent}
-            </h2>
-            <p>
-              {preview
-                ? 'Local cloud preview. Uses scripted edits and a disposable Git repository.'
-                : cloud
-                  ? 'One isolated GitHub Actions job at a time. The builder reads the repository. A separate job can publish your approved commit.'
-                  : 'One local builder at a time. Configure the agent when starting the server.'}{' '}
-              Only editable files are supplied as source.
-            </p>
-            <form
-              onSubmit={async (e) => {
-                e.preventDefault()
-                await send(
-                  'settings',
-                  { timeout: Number(new FormData(e.currentTarget).get('timeout')) },
-                  'Settings saved',
-                )
-              }}
-            >
-              <label>
-                Time limit per run (minutes)
-                <Input
-                  type="number"
-                  name="timeout"
-                  defaultValue={state.timeout}
-                  min="1"
-                  max="30"
-                  required
-                />
-              </label>
+          <>
+            <Agents
+              refresh={refresh}
+              state={state}
+              send={send}
+              sending={sending}
+              request={request}
+            />
+            <section className="card project">
+              <h2 className="row">
+                <ImageIcon />
+                Evidence and checks
+              </h2>
+              <p>
+                Compares committed versions. Static sites get screenshots. CLI, browser and game
+                runners also capture recordings of the configured scenario.
+              </p>
               <div className="row">
-                <Button type="submit" variant="outline" disabled={sending}>
-                  Save settings
-                </Button>
+                <Monitor />
+                1280 × 580 <Smartphone />
+                390 × 844
               </div>
-            </form>
-            <hr />
-            <h2 className="row">
-              <ImageIcon />
-              Evidence and checks
-            </h2>
-            <p>
-              Compares committed versions. Static sites get screenshots. CLI, browser and game
-              runners also capture recordings of the configured scenario.
-            </p>
-            <div className="row">
-              <Monitor />
-              1280 × 580 <Smartphone />
-              390 × 844
-            </div>
-          </section>
+            </section>
+          </>
         )}
       </main>
+      {modal === 'preferences' && (
+        <Preferences
+          state={state}
+          project={choose(target)}
+          source={suggestion}
+          refresh={refresh}
+          close={() => setModal('')}
+        />
+      )}
+      {modal === 'disconnect' && (
+        <Modal title="Disconnect project?" close={() => setModal('')}>
+          <p>
+            Remove <strong className="break-all">{choose(target).path}</strong> from your active
+            projects? You can reconnect later with the saved settings. Past reviews and recordings
+            will stay in Activity.
+          </p>
+          <p>
+            {cloud
+              ? 'GitHub App access and repository files stay unchanged.'
+              : 'Your local checkout stays unchanged.'}
+          </p>
+          <div className="end wrap">
+            <Button variant="outline" onClick={() => setModal('')}>
+              Cancel
+            </Button>
+            <Button
+              disabled={sending || blocked(target)}
+              onClick={() => send('projects/' + target + '/disconnect', {}, 'Project disconnected')}
+            >
+              Disconnect project
+            </Button>
+          </div>
+        </Modal>
+      )}
       {modal === 'settings' && (
         <Modal title="Settings" close={() => setModal('')}>
           <ThemeSwitch />
@@ -597,61 +877,68 @@ function App() {
           </div>
         </Modal>
       )}
-      {modal === 'connect' && (
-        <Modal title="Connect a project" close={() => setModal('')}>
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault()
-              if (
-                await send(
-                  'projects',
-                  { path: new FormData(e.currentTarget).get('path') },
-                  'Project connected',
-                )
-              )
-                go('Projects')
-            }}
-          >
-            <p>
-              {cloud
-                ? 'Choose an allowed GitHub repository. Its default branch must include a committed'
-                : 'Choose a trusted, clean local Git repository with a committed'}{' '}
-              <code>.slopworks/project.yaml</code>. Static sites, CLI tools, browser apps and games
-              use the same file. Review any commands in the file before connecting.
-            </p>
-            <pre>
-              {
-                'name: Portfolio\nentry: index.html\neditable: [index.html, style.css]\nvisible: [h1]'
+      {(modal === 'connect' || modal === 'editProject') && (
+        <ProjectEditor
+          state={state}
+          project={modal === 'editProject' ? choose(target) : undefined}
+          close={() => setModal('')}
+          saved={async () => {
+            await refresh()
+            setNotice(modal === 'connect' ? 'Project connected' : 'Project settings saved')
+            setModal('')
+            go('Projects')
+          }}
+        />
+      )}
+      {publishing && (
+        <Modal title="Retry publication?" close={() => setModal('')}>
+          <p>
+            Slopworks will check <b>{choose(publishing.project).name}</b> on{' '}
+            <b>{publishing.branch}</b> before pushing the reviewed commit{' '}
+            <code>{publishing.candidate?.slice(0, 8)}</code>. If it’s already published, Slopworks
+            will mark it approved. If the branch moved elsewhere, publication will stop.
+          </p>
+          <div className="end">
+            <Button variant="outline" onClick={() => setModal('')}>
+              Cancel
+            </Button>
+            <Button
+              disabled={
+                sending ||
+                locked(publishing.project) ||
+                publishing.status !== 'review' ||
+                !publishing.error
               }
-            </pre>
-            <label>
-              {cloud ? 'GitHub repository' : 'Repository path'}
-              <Input
-                required
-                autoFocus
-                name="path"
-                placeholder={cloud ? 'owner/repository' : '/Users/you/dev/portfolio'}
-              />
-            </label>
-            <div className="end">
-              <Button type="submit" disabled={sending}>
-                Connect project
-              </Button>
-            </div>
-          </form>
+              onClick={async () => {
+                if (
+                  await send('runs/' + publishing.id, { action: 'approve' }, 'Publication checked.')
+                )
+                  go('Review feed', publishing.project)
+              }}
+            >
+              Check and publish
+            </Button>
+          </div>
         </Modal>
       )}
-      {modal === 'new' && (
-        <Modal title="New objective" close={() => setModal('')}>
+      {(modal === 'new' || editing) && (
+        <Modal title={editing ? 'Edit & retry' : 'New objective'} close={() => setModal('')}>
           <form
             onSubmit={async (e) => {
               e.preventDefault()
               const data = new FormData(e.currentTarget)
+              if (editing) {
+                await retry(editing, {
+                  goal: String(data.get('goal')),
+                  criteria: String(data.get('criteria')),
+                })
+                return
+              }
               if (
                 await send(
                   'runs',
                   { project: target, goal: data.get('goal'), criteria: data.get('criteria') },
-                  'Objective started',
+                  'Objective submitted',
                 )
               )
                 go('Review feed')
@@ -659,7 +946,11 @@ function App() {
           >
             <label>
               Project
-              <NativeSelect value={target} onChange={(e) => setTarget(e.target.value)}>
+              <NativeSelect
+                disabled={!!editing}
+                value={target}
+                onChange={(e) => setTarget(e.target.value)}
+              >
                 {projects.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.name}
@@ -673,6 +964,7 @@ function App() {
                   What should change?
                   <Textarea
                     name="goal"
+                    defaultValue={editing?.goal}
                     autoFocus
                     required
                     maxLength={1200}
@@ -683,38 +975,101 @@ function App() {
                   {actionable.runner?.kind === 'cli'
                     ? 'Required terminal output (optional)'
                     : 'Required visible text (optional)'}
-                  <Input name="criteria" maxLength={120} placeholder="Exact phrase to check" />
+                  <Input
+                    name="criteria"
+                    defaultValue={editing?.criteria}
+                    maxLength={120}
+                    placeholder="Exact phrase to check"
+                  />
                 </label>
+                {!preview && actionable.runner?.kind !== 'cli' && (
+                  <AppliedPreferences
+                    upcoming
+                    rules={state.preferences?.[actionable.id]?.rules.map((r) => r.text)}
+                  />
+                )}
+                {editing?.feedback && <p className="quote">{editing.feedback}</p>}
                 <p>
+                  {editing && (
+                    <>
+                      {editing.parent
+                        ? 'This rebuilds the revision with the original feedback and attachments. '
+                        : 'This starts a fresh build on the latest commit. '}
+                      The failed attempt stays in Activity.{' '}
+                    </>
+                  )}
                   {preview ? (
                     'This preview applies a scripted edit to the sample repository.'
+                  ) : actionable.repository && state.target?.agent !== 'Claude Code Cloud' ? (
+                    'Select Claude Code Cloud in Agents or disable repository access in project settings.'
                   ) : (
                     <>
-                      {agent} receives {actionable.editable.join(', ')}, the project configuration
-                      and this objective. Time limit of {state.timeout} minutes. Provider charges
-                      may apply.
+                      {agent} receives{' '}
+                      {actionable.repository
+                        ? 'a repository snapshot for local execution'
+                        : [...actionable.editable, ...(actionable.guidance ?? [])].join(', ')}
+                      , your project settings and this objective. Time limit of {state.timeout}{' '}
+                      minutes.{' '}
+                      {state.target || state.localAgent
+                        ? 'Uses your subscription login. No API fallback.'
+                        : 'Provider charges may apply.'}
                     </>
                   )}
                 </p>
+                {!preview && actionable.runner?.kind === 'browser' && (
+                  <p>
+                    Browser demos use two extra agent calls to plan checks and actions. Slopworks
+                    can retry the plan once and request one code repair within the time limit.
+                  </p>
+                )}
+                {(state.reviewer || state.localReviewer) && actionable.runner?.kind !== 'cli' && (
+                  <p>
+                    {state.reviewer?.agent ??
+                      (state.localReviewer === 'adapter'
+                        ? 'The local adapter'
+                        : state.localReviewer)}{' '}
+                    will review the visual evidence in a separate call.
+                    {state.autoVisualRepair &&
+                      ' A clear defect can trigger one additional build and review.'}
+                  </p>
+                )}
                 {actionable.runner && (
                   <p>
                     Slopworks runs the configured {actionable.runner.kind} scenario on two temporary
-                    copies, including the proposed code. Review commands in Projects.
+                    copies, including the proposed code.{' '}
+                    {actionable.runner.kind !== 'cli' &&
+                      actionable.runner.web &&
+                      'Cloudflare installs locked dependencies, builds and serves each version.'}{' '}
+                    Review commands in Projects.
+                  </p>
+                )}
+                {full && !preview && (
+                  <p>
+                    All slots are busy. This objective will start automatically when a slot opens.
                   </p>
                 )}
                 <div className="end">
-                  <Button type="submit" disabled={sending}>
+                  <Button
+                    type="submit"
+                    disabled={
+                      sending ||
+                      (actionable.repository && state.target?.agent !== 'Claude Code Cloud')
+                    }
+                  >
                     <Terminal />
-                    {preview ? 'Run sample' : 'Start run'}
+                    {editing
+                      ? 'Start retry'
+                      : preview
+                        ? 'Run sample'
+                        : full
+                          ? 'Queue run'
+                          : 'Start run'}
                   </Button>
                 </div>
               </>
             ) : (
               <>
-                <p>
-                  This project already has a change waiting for your decision. Approve, redirect or
-                  reject it first.
-                </p>
+                <p>This project has an active job or a pending review. Finish it first.</p>
                 <div className="end">
                   <Button variant="outline" type="button" onClick={() => setModal('connect')}>
                     Connect another project

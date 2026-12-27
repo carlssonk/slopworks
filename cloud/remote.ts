@@ -23,7 +23,9 @@ const options = {
       ? undefined
       : command
         ? commandBuilder(command, process.env.SLOPWORKS_BUILDER_KEY)
-        : codexBuilder(required('CODEX_API_KEY')),
+        : process.env.CODEX_API_KEY
+          ? codexBuilder(process.env.CODEX_API_KEY)
+          : undefined,
 }
 for (const key of [
   'ACCESS_CLIENT_ID',
@@ -35,7 +37,7 @@ for (const key of [
 ])
   delete process.env[key]
 // The runner sends detailed errors to the private feed. Project output can
-// contain private data, so keep it out of the public Actions log.
+// contain private data, so keep it out of the public Actions or container log.
 try {
   await executeJob(options)
 } catch {

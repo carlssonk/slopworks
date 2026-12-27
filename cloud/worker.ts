@@ -1,7 +1,16 @@
+import { WorkerEntrypoint } from 'cloudflare:workers'
+import { packageDownload } from './registry.ts'
+
+import type {
+  Request as WorkerRequest,
+  Response as WorkerResponse,
+} from '@cloudflare/workers-types'
+import { taskHeader, taskCallback } from './personal.ts'
 import { createRemoteJWKSet, jwtVerify } from 'jose'
 import { application, type Bindings } from './app.ts'
 import { github, type GitHubConfig } from './github.ts'
 
+export { JobSandbox } from './sandbox.ts'
 type Env = Bindings &
   GitHubConfig & {
     ACCESS_TEAM: string
@@ -23,7 +32,22 @@ function matches(header: string | null, secret: string) {
 }
 export async function identity(req: Request, env: Env) {
   if (new URL(req.url).pathname.startsWith('/jobs/')) {
+    if (
+      req.method === 'POST' &&
+      taskCallback.test(new URL(req.url).pathname) &&
+      req.headers.has(taskHeader)
+    ) {
+      return /^[a-f0-9]{64}$/.test(req.headers.get(taskHeader)!) ? ('claude' as const) : undefined
+    }
     const token = req.headers.get('authorization')
+    // Personal credentials are matched against the current D1 snapshot in
+    // the dedicated route. They cannot authenticate a build or publish job.
+    if (
+      new URL(req.url).pathname.startsWith('/jobs/personal/') &&
+      /^Bearer [a-f0-9]{64}$/.test(token ?? '')
+    )
+      return 'personal' as const
+    if (env.SANDBOX && /^Bearer [a-f0-9]{64}$/.test(token ?? '')) return 'sandbox' as const
     if (env.BUILD_SECRET === env.PUBLISH_SECRET) return
     if (matches(token, env.BUILD_SECRET)) return 'build' as const
     if (matches(token, env.PUBLISH_SECRET)) return 'publish' as const
@@ -64,4 +88,13 @@ export default {
       env,
     )
   },
+}
+
+export class PublicPackages extends WorkerEntrypoint {
+  async fetch(req: WorkerRequest): Promise<WorkerResponse> {
+    const response = packageDownload(req)
+      ? await fetch(req.url, { redirect: 'manual' })
+      : new Response(null, { status: 403 })
+    return response as unknown as WorkerResponse
+  }
 }

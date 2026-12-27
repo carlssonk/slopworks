@@ -1,10 +1,10 @@
+import { checkedChanges, shareable, writable, type Changes } from './repository.ts'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, writeFileSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, isAbsolute } from 'node:path'
-import { parse } from 'yaml'
-import { contract } from './contract.ts'
-import type { Contract, Project, Run } from '../src/model.ts'
+import { configure, discover, inspectFiles, inventory, validatedProfile } from './profile.ts'
+import type { Project, Run } from '../src/model.ts'
 
 function command(
   cwd: string,
@@ -60,25 +60,43 @@ function inProgress(path: string, op: string) {
 export function blob(path: string, sha: string, file: string) {
   return command(path, ['cat-file', 'blob', sha + ':' + file])
 }
-export function getContract(path: string, sha: string): Contract {
-  const configPath = git(path, 'ls-tree', sha, '--', '.slopworks/project.yaml')
-    ? '.slopworks/project.yaml'
-    : git(path, 'ls-tree', sha, '--', '.frame/project.yaml')
-      ? '.frame/project.yaml'
-      : undefined
-  if (!configPath) throw new Error('Commit .slopworks/project.yaml before connecting the project.')
-  const config = contract.parse(parse(blob(path, sha, configPath).toString()))
-  for (const file of [config.entry, ...config.editable]) {
-    if (!/^100(644|755) blob /.test(git(path, 'ls-tree', sha, '--', file)))
-      throw new Error('Expected regular file ' + file)
-  }
-  return { ...config, configPath }
+function tree(path: string, sha: string) {
+  return command(path, ['ls-tree', '-rlz', sha])
+    .toString()
+    .split('\0')
+    .flatMap((row) => {
+      const [meta, file] = row.split('\t')
+      if (!/^100(644|755) blob /.test(meta) || row.split('\t').length !== 2) return []
+      return [{ path: file, size: Number(meta.trim().split(/\s+/).at(-1)) }]
+    })
 }
-export function connect(input: string): Project {
+export function inspect(input: string, chosen?: string) {
   if (!isAbsolute(input)) throw new Error('Enter an absolute path.')
   const path = realpathSync(input)
   const { base } = clean(path)
-  return { id: crypto.randomUUID(), path, ...getContract(path, base) }
+  const entries = tree(path, base)
+  const excerpts = Object.fromEntries(
+    inspectFiles(entries, chosen).map((f) => [f, blob(path, base, f).toString().slice(0, 32000)]),
+  )
+  return discover(path, base, entries, excerpts)
+}
+export function connect(input: string, settings?: unknown, base?: string): Project {
+  return configure(inspect(input), crypto.randomUUID(), settings, base)
+}
+export function validateProject(project: Project, base: string) {
+  const { path, name, entry, editable, visible, runner, guidance, instructions, repository } =
+    project
+  const { files, guides } = inventory(tree(path, base))
+  validatedProfile(
+    { name, entry, editable, visible, runner, guidance, instructions, repository },
+    files,
+    guides,
+  )
+}
+export function guidance(p: Project, sha: string) {
+  return Object.fromEntries(
+    (p.guidance ?? []).map((f) => [f, blob(p.path, sha, f).toString().slice(0, 8000)]),
+  )
 }
 
 export function sources(p: Project, sha: string) {
@@ -88,8 +106,54 @@ export function sources(p: Project, sha: string) {
   return files
 }
 
+function modes(path: string, sha: string) {
+  return new Map(
+    command(path, ['ls-tree', '-rz', sha])
+      .toString()
+      .split('\0')
+      .filter(Boolean)
+      .map((row) => {
+        const i = row.indexOf('\t')
+        return [row.slice(i + 1), row.slice(0, 6)]
+      }),
+  )
+}
+function textBlob(path: string, sha: string, file: string) {
+  const data = blob(path, sha, file)
+  if (data.includes(0)) throw new Error('Binary change cannot be reviewed: ' + file)
+  return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data)
+}
+
+// Check the complete delta against the pinned base, including edits inherited
+// from redirects. Repeat after restoring the bundle in the publisher.
+export function validateChanges(p: Project, run: Run, sha: string) {
+  const entries = command(p.path, ['diff', '--raw', '--no-renames', '-z', run.base, sha])
+    .toString()
+    .split('\0')
+  if (entries.length < 3 || entries.length % 2 !== 1 || entries.length > 201)
+    throw new Error('Empty or invalid candidate.')
+  if (!!run.repository !== !!p.repository) throw new Error('The review permissions have changed.')
+  for (let i = 0; i < entries.length - 1; i += 2) {
+    const [old, after, , , status] = entries[i].split(' ')
+    const before = old.slice(1),
+      path = entries[i + 1]
+    const modified = status === 'M' && before === after && ['100644', '100755'].includes(before)
+    const allowed = run.repository
+      ? writable(p, path) &&
+        (modified ||
+          (status === 'A' && after === '100644') ||
+          (status === 'D' && path !== p.entry && ['100644', '100755'].includes(before)))
+      : p.editable.includes(path) && modified
+    if (!allowed) throw new Error('Candidate changes unauthorized paths or file modes.')
+    if (run.repository) {
+      if (status !== 'A') textBlob(p.path, run.base, path)
+      if (status !== 'D') textBlob(p.path, sha, path)
+    }
+  }
+}
+
 // A private Git index allows candidate commits without checking out or staging user files.
-export function propose(p: Project, run: Run, start: string, updates: Record<string, string>) {
+export function propose(p: Project, run: Run, start: string, updates: Changes) {
   const dir = mkdtempSync(join(tmpdir(), 'slopworks-index-'))
   try {
     const env = {
@@ -102,17 +166,35 @@ export function propose(p: Project, run: Run, start: string, updates: Record<str
     const stage = (args: string[], input?: string) =>
       command(p.path, args, input, env).toString().trim()
     stage(['read-tree', start])
+    const files = modes(p.path, start)
+    if (run.repository) checkedChanges(p, updates)
     for (const [file, content] of Object.entries(updates)) {
-      if (!p.editable.includes(file) || !content.trim() || content.length > 200000)
+      if (
+        !run.repository &&
+        (!p.editable.includes(file) || !content?.trim() || content.length > 200000)
+      )
         throw new Error('Invalid edit for ' + file)
+      const mode = files.get(file)
+      if (
+        run.visualRepair &&
+        (!mode ||
+          content === null ||
+          /(^|\/)(package(-lock)?\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?)$/.test(file))
+      )
+        throw new Error('Visual repair cannot add or delete files or change dependencies.')
+      if (content === null) {
+        if (!mode) throw new Error('Cannot remove a missing file: ' + file)
+        stage(['update-index', '-z', '--index-info'], '0 ' + '0'.repeat(40) + '\t' + file + '\0')
+        continue
+      }
       const oid = stage(['hash-object', '-w', '--stdin'], content)
-      const mode = git(p.path, 'ls-tree', run.base, '--', file).slice(0, 6)
-      stage(['update-index', '--cacheinfo', mode, oid, file])
+      stage(['update-index', '--add', '--cacheinfo', mode ?? '100644', oid, file])
     }
     const tree = stage(['write-tree'])
     if ([run.base, start].some((ref) => tree === git(p.path, 'rev-parse', ref + '^{tree}')))
       throw new Error('No new changes were produced.')
     const sha = stage(['commit-tree', tree, '-p', run.base, '-m', run.goal])
+    validateChanges(p, run, sha)
     run.refNamespace = 'refs/slopworks/'
     stage(['update-ref', run.refNamespace + run.id, sha])
     return sha
@@ -125,34 +207,37 @@ export function approve(p: Project, run: Run) {
   if (run.status !== 'review' || !run.candidate || !run.checks?.length)
     throw new Error('This change is not awaiting approval.')
   const { base, branch } = clean(p.path)
-  if (branch !== run.branch || base !== run.base)
-    throw new Error('The branch has changed. Start a new objective against the current revision.')
+  if (branch !== run.branch || (base !== run.base && base !== run.candidate))
+    throw new Error('The branch has changed. Open Approve again to check for updates.')
   if (
-    git(p.path, 'rev-parse', run.candidate + '^') !== base ||
+    git(p.path, 'rev-parse', run.candidate + '^') !== run.base ||
     git(p.path, 'rev-parse', (run.refNamespace ?? 'refs/frame/') + run.id) !== run.candidate
   )
     throw new Error('The reviewed candidate no longer matches.')
+  if (base === run.candidate) return
   git(p.path, '-c', 'merge.autoStash=false', 'merge', '--ff-only', run.candidate)
   if (git(p.path, 'rev-parse', 'HEAD') !== run.candidate)
     throw new Error('Verify the resulting branch before continuing.')
 }
 
 // Export blobs directly. Avoid hooks, checkout filters, symlinks and untracked files.
-export function snapshot(p: Project, sha: string, root: string) {
+export function snapshot(p: Project, sha: string, root: string, forBuilder = false) {
   const entries = command(p.path, ['ls-tree', '-rz', sha]).toString().split('\0').filter(Boolean)
   if (entries.length > 5000) throw new Error('Runner snapshot exceeds 5,000 files.')
-  const files = entries.map((entry) => {
-    const [meta, ...parts] = entry.split('\t')
-    const [mode, type, oid] = meta.split(' ')
-    const file = parts.join('\t')
-    if (
-      type !== 'blob' ||
-      !['100644', '100755'].includes(mode) ||
-      file.split('/').some((s) => !s || s === '.' || s === '..' || s.toLowerCase() === '.git')
-    )
-      throw new Error('Runner snapshots require regular files: ' + file)
-    return { file, mode, oid }
-  })
+  const files = entries
+    .filter((row) => !forBuilder || shareable(row.slice(row.indexOf('\t') + 1)))
+    .map((entry) => {
+      const [meta, ...parts] = entry.split('\t')
+      const [mode, type, oid] = meta.split(' ')
+      const file = parts.join('\t')
+      if (
+        type !== 'blob' ||
+        !['100644', '100755'].includes(mode) ||
+        file.split('/').some((s) => !s || s === '.' || s === '..' || s.toLowerCase() === '.git')
+      )
+        throw new Error('Runner snapshots require regular files: ' + file)
+      return { file, mode, oid }
+    })
   const data = command(
     p.path,
     ['cat-file', '--batch'],
@@ -174,4 +259,95 @@ export function snapshot(p: Project, sha: string, root: string) {
     })
     offset += Number(size) + 1
   }
+}
+
+// Replay only the reviewed edits. The new tree starts at the latest branch tip,
+// so unrelated files (including deletions) always come from the new base.
+export function reapply(p: Project, prior: Run, base: string) {
+  const sha = prior.candidate
+  if (
+    !sha ||
+    !prior.checks?.length ||
+    git(p.path, 'rev-parse', (prior.refNamespace ?? 'refs/frame/') + prior.id) !== sha ||
+    git(p.path, 'show', '-s', '--format=%P', sha) !== prior.base ||
+    git(
+      p.path,
+      'diff',
+      '--no-ext-diff',
+      '--no-textconv',
+      '--text',
+      '--no-renames',
+      prior.base,
+      sha,
+    ) !== prior.diff
+  )
+    throw new Error('The previous review no longer matches its saved commit.')
+  const paths = command(p.path, ['diff', '--name-only', '--no-renames', '-z', prior.base, sha])
+    .toString()
+    .split('\0')
+    .filter(Boolean)
+  validateChanges(p, prior, sha)
+  const edits: Changes = Object.create(null)
+  const beforeTree = modes(p.path, prior.base),
+    afterTree = modes(p.path, sha),
+    currentTree = modes(p.path, base)
+  for (const path of paths) {
+    const conflict = () =>
+      new Error(
+        'Could not combine changes in ' +
+          path +
+          '. Your branch and the original review are unchanged.',
+      )
+    if (!beforeTree.has(path)) {
+      const content = textBlob(p.path, sha, path)
+      if (!currentTree.has(path)) edits[path] = content
+      else if (
+        currentTree.get(path) !== afterTree.get(path) ||
+        textBlob(p.path, base, path) !== content
+      )
+        throw conflict()
+      continue
+    }
+    if (!afterTree.has(path)) {
+      if (!currentTree.has(path)) continue
+      if (
+        currentTree.get(path) !== beforeTree.get(path) ||
+        !blob(p.path, prior.base, path).equals(blob(p.path, base, path))
+      )
+        throw conflict()
+      edits[path] = null
+      continue
+    }
+    if (beforeTree.get(path) !== currentTree.get(path)) throw conflict()
+    const before = blob(p.path, prior.base, path)
+    const after = blob(p.path, sha, path)
+    const current = blob(p.path, base, path)
+    if (current.equals(after)) continue
+    let content = after
+    if (!current.equals(before)) {
+      const dir = mkdtempSync(join(tmpdir(), 'slopworks-merge-'))
+      try {
+        const files = [current, before, after].map((data, index) => {
+          const file = join(dir, String(index))
+          writeFileSync(file, data)
+          return file
+        })
+        // merge-file does not run repository merge drivers or use a checkout.
+        content = command(p.path, ['merge-file', '-p', ...files])
+      } catch {
+        throw new Error(
+          'Could not combine changes in ' +
+            path +
+            '. Your branch and the original review are unchanged.',
+        )
+      } finally {
+        rmSync(dir, { recursive: true, force: true })
+      }
+    }
+    if (!content.equals(current))
+      edits[path] = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(content)
+  }
+  if (!Object.keys(edits).length)
+    throw new Error('The branch already contains these edits. No new changes to review.')
+  return { ...edits }
 }

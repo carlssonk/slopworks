@@ -1,7 +1,0 @@
-name: Trail report
-entry: report.mjs
-editable: [report.mjs]
-runner:
-  kind: cli
-  check: [node, --check, report.mjs]
-  command: [node, report.mjs, --region, Lofoten]

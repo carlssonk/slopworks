@@ -6,7 +6,16 @@ import { git } from '../server/git.ts'
 test('private Worker reviews and redirects a real candidate, then publishes only the approved SHA', async (t) => {
   const h = await harness()
   t.after(h.close)
+  assert.equal((await fetch(h.url + '/')).status, 403)
+  assert.equal((await fetch(h.url + '/index.html')).status, 403)
   assert.equal((await fetch(h.url + '/api/state')).status, 403)
+  const headers = { 'cf-access-jwt-assertion': h.jwt }
+  const home = await fetch(h.url + '/?from=login', { headers, redirect: 'manual' })
+  assert.equal(home.status, 200)
+  assert.match(home.headers.get('content-type') ?? '', /^text\/html/)
+  assert.match(await home.text(), /<title>Slopworks/)
+  assert.equal((await fetch(h.url + '/assets/missing.js', { headers })).status, 404)
+  assert.equal((await h.request('missing')).status, 404)
   assert.equal((await fetch(h.url + '/assets/a.js')).status, 403)
   assert.equal(
     (await fetch(h.url + '/api/state', { headers: { authorization: 'Bearer ' + h.secrets.build } }))
