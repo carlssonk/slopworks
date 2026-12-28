@@ -1,6 +1,6 @@
 # Slopworks handoff · 28 December 2026
 
-Managed Studio M1–M3 are implemented. The directional M4 pilot and the offline verifier follow-ups are complete. Local Explore supports editable Atlas suggestions and two parallel builders. Local Split returns one verified change from two builders. Local Autonomy can discover and implement a change with Solo. [Section C](#c-next-product-work) covers Explore, Split and Autonomy. Native Codex Cloud validation is a separate thread and can stay parked.
+Managed Studio M1–M3 are implemented. The directional M4 pilot and the offline verifier follow-ups are complete. Local Explore supports editable Atlas suggestions and two parallel builders. Local Split returns one verified change from two builders. Local Autonomy can discover and implement a change with Solo. [Section C](#c-next-product-work) covers Explore, Split and Autonomy. Start the next product milestone with [M8 project intelligence](#d-recommended-next-step). Native Codex Cloud validation is a separate thread and can stay parked.
 
 Start in the Slopworks checkout. Check Git status first and preserve unrelated changes. Local deployment settings and the Codex Cloud trial notes stay outside Git.
 
@@ -83,3 +83,9 @@ On the original Mac, [the scripted Autonomy demo](http://127.0.0.1:4332/) and [t
 1. **[M5 · Explore](studio-roadmap.md#m5--explore)** continues with hosted comparisons and live validation. The local scheduler tests cover slot reuse, stop, recovery, duplicate edits, shared correction and shuffled provider routing with scripted CLIs.
 2. **[M6 · Split](studio-roadmap.md#m6--split)** continues with live trials and hosted runner support. Check that the planned interface and responsibilities are clear enough for independent builders.
 3. **[M7 · Autonomy](studio-roadmap.md#m7--autonomy)** continues with live idea validation and hosted scheduling. [The cloud scheduler](../cloud/schedule.ts) handles capacity for queued work. Add durable wake-ups and provider-specific accounting before enabling unattended hosted work. Preserve manual publication and the one-review limit per project.
+
+## D. Recommended next step
+
+Start with [M8 project intelligence](studio-roadmap.md#m8--project-intelligence). In a disposable Headlights copy, map one visible control to its handler, renderer and tests. Separate readable context from editable files and test what happens when the base or permissions change. This first step can run locally without a provider call.
+
+Use the [Headlights validation plan](studio-roadmap.md#headlights-validation-alongside-m8) to evaluate Explore, Split and Autonomy with authorized live agents. Track how many results the owner would keep and how much review time they take. Follow with M9 stronger verification. The [M8–M15 checklist](../PLAN.md#recommended-milestones-after-m7) records the proposed order.

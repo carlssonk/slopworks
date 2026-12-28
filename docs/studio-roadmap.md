@@ -1,6 +1,6 @@
 # Managed Studio roadmap
 
-**Status · 28 December 2026** — Solo is the default. M1–M3 run locally and in the local cloud harness. The M4 comparison is complete. M5 Explore, M6 Split and M7 Autonomy work locally. Live provider validation and hosted execution for these milestones remain open.
+**Status · 28 December 2026** — Solo is the default. M1–M3 run locally and in the local cloud harness. The M4 comparison is complete. M5 Explore, M6 Split and M7 Autonomy work locally. Live provider validation and hosted execution for these milestones remain open. [Recommended milestones](#recommended-milestones) start with M8 project intelligence.
 
 **One objective → one review card → one owner decision.** The owner sets direction, watches the result and approves, redirects or rejects. A better team should deliver more changes the owner would keep, with less supervision. Count the wait for evidence, rework and time spent judging the result.
 
@@ -213,6 +213,72 @@ Explore and Split share local scheduling and isolated Git commits. Autonomy uses
 **Remaining.** Evaluate live idea quality, false positives and coverage. Extend dispatch to hosted runners and team strategies. Add durable server-side wake-ups for hosted schedules. Keep spending limits unavailable until a provider supports bounded, measurable spend. Multiple independent changes per project need a queue that rechecks each candidate after the preceding approval.
 
 **Exit.** Seed a reproducible defect without giving the agent a task. Confirm it discovers the issue, implements a fix and leaves evidence in the review feed. Test an empty session, an already pending review, a dismissed idea, an offline runner, a duplicate wake-up, a restart, a revoked connection, exhausted limits and a stop during execution. No run may grant itself new permissions, publish or silently switch billing.
+
+## Recommended milestones
+
+M8–M15 are proposals in recommended order. Start with **M8 project intelligence** so Solo, Studio, Explore, Split and Autonomy can find the right files and tests for a real project. Follow with **M9 stronger verification** so the owner can judge whether a change worked. Collect review time and acceptance data from the first trial.
+
+### Headlights validation alongside M8
+
+Use disposable copies of `project-headlights` pinned to the same starting commit. Keep the original checkout untouched. Begin with a relevant scene, a small allowed file set and an agreed time and call budget. Run live trials only with owner authorization. The earlier blind pilot covered M4.
+
+| Trial       | Question                                                  | Evidence to keep                                                                                          |
+| ----------- | --------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| M5 Explore  | Do the builders produce meaningfully different solutions? | Matched blind captures, the owner's choice or decision to keep the original, and the revealed approaches. |
+| M6 Split    | Do independently built parts work together?               | File ownership, the shared interface, conflicts, repairs and a demonstration that exercises both parts.   |
+| M7 Autonomy | Does the agent discover useful work from a broad goal?    | Source evidence, a reproduction attempt, false positives, deferred ideas and the owner's decision.        |
+
+Record verification misses, regressions, calls, elapsed time and owner review minutes alongside each result. Keep private captures, prompts and judgments outside Git. Use the results to decide which limits to change.
+
+### M8 · Project intelligence
+
+Give each project separate read and edit permissions. Build a reusable map of entry points, dependencies, tests and guidance from permitted files at a pinned commit. Use that map and observations from the running app to choose relevant context for each objective. Show why each file was selected and refresh stale entries after code or permission changes.
+
+**First slice.** On a disposable Headlights copy, trace a visible control to its handler, renderer and relevant checks. Show the proposed read and edit sets before dispatch.
+
+**Exit.** Starting with an objective and no handpicked files, find the relevant implementation and tests. Demonstrate that read-only files cannot be edited, excluded content stays out of prompts and revoking access invalidates cached context.
+
+### M9 · Stronger verification
+
+For a bug fix, reproduce the reported failure on the baseline and run the same check on the candidate. Keep a passing check for neighboring behavior. Offer to save checks for recurring failures as project regressions.
+
+**Exit.** Show the defect on the base, the fix on the candidate and a later regression blocked by the saved check. Label defects that could not be reproduced.
+
+### M10 · Idea backlog
+
+Collect suggestions across sessions in a project inbox. Include evidence, expected benefit, risk and a proposed check. Let the owner prioritize, refine, defer, dismiss or turn an idea into an objective.
+
+**Exit.** Preserve decisions across restarts, group duplicates and link a promoted idea to its review. Recheck old evidence before building.
+
+### M11 · Project memory
+
+Connect approvals, redirects, rejections and recurring mistakes to project-specific guidance and checks. Show where a proposed rule came from. Let the owner confirm, edit or remove it.
+
+**Exit.** Demonstrate that an accepted rule influences a later build, a removed rule stops applying and guidance stays within its project.
+
+### M12 · Autonomous teams
+
+Let the owner allow Studio, Explore or Split alongside Solo for a standing goal. Explain each choice and count all builders, reviewers and corrections against the session budget. Preserve manual publication.
+
+**Exit.** Exercise each allowed strategy and refuse a disallowed or over-budget dispatch. Record the choice, evidence and usage in the session summary.
+
+### M13 · Multiple pending changes
+
+Queue independent candidates for one project. Track each base and dependency. After an approval, reapply affected changes to the new base, refresh their evidence and surface conflicts.
+
+**Exit.** Approve one of two changes in either order. Block stale approvals and show fresh checks or a conflict for the remaining change.
+
+### M14 · Hosted execution
+
+Extend Explore, Split and Autonomy to hosted runners. Persist scheduled starts, reservations, checkpoints and cancellation. Preserve the selected permissions, connection and billing method while the owner's computer is offline.
+
+**Exit.** With the local runner offline, complete a scheduled hosted session on a disposable project. Verify duplicate triggers, interrupted work, expired windows and revoked access. Leave publication to the owner.
+
+### M15 · Performance and cost insights
+
+Compare builders and strategies by accepted outcomes, wait time, review effort, retries, regressions and measurable usage. Show sample sizes and distinguish missing cost data from zero cost. Offer spending caps only where the provider can enforce them.
+
+**Exit.** Trace a comparison back to its runs, including failures and rejected candidates. Show whether additional work improved accepted outcomes per minute of owner review.
 
 ## Later experiments
 

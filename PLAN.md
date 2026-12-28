@@ -88,6 +88,19 @@ Keep Solo as the default. One objective still produces one review card. The owne
 
 Explore and Split are owner-selected strategies. Autonomy controls who chooses the objective and when work starts. It can start with Solo independently of M6. Keep publication under explicit owner approval.
 
+### Recommended milestones after M7
+
+These proposals are in priority order. Start with M8 and run [live M5–M7 trials on disposable Headlights copies](docs/studio-roadmap.md#headlights-validation-alongside-m8) alongside it. The [roadmap](docs/studio-roadmap.md#recommended-milestones) defines the completion checks.
+
+- [ ] **M8 · Project intelligence.** Map dependencies, inspect the running app and select relevant files and tests within separate read and edit permissions.
+- [ ] **M9 · Stronger verification.** Reproduce defects on the base, prove the fix and save regression checks.
+- [ ] **M10 · Idea backlog.** Prioritize, refine, dismiss and promote ideas across sessions.
+- [ ] **M11 · Project memory.** Turn recurring feedback and mistakes into owner-confirmed guidance and checks.
+- [ ] **M12 · Autonomous teams.** Allow Studio, Explore and Split within owner-selected strategies and shared limits.
+- [ ] **M13 · Multiple pending changes.** Queue independent reviews per project and revalidate them after each approval.
+- [ ] **M14 · Hosted execution.** Run collaborative builds and scheduled sessions while the owner's computer is offline.
+- [ ] **M15 · Performance and cost insights.** Compare acceptance, review time, regressions and measurable usage by builder and strategy.
+
 ## 9. Native cloud agents
 
 - [x] Connect Claude Code Cloud from Agents, test the callback without project files and show per-stage sessions. Keep verification and publication in Slopworks.
