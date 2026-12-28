@@ -7,7 +7,7 @@ import type { Job } from './protocol.ts'
 
 export function enqueue(state: Records, run: Run, routine: boolean) {
   const project = state.projects.find((p) => p.id === run.project)
-  if (!run.refresh && project?.runner?.kind !== 'cli') run.reviewer = state.reviewer
+  if ((!run.refresh || run.studio) && project?.runner?.kind !== 'cli') run.reviewer = state.reviewer
   run.profileVersion = project?.version ?? run.project
   if (project?.repository) {
     if (!run.refresh && state.target?.agent !== 'Claude Code Cloud')
@@ -16,7 +16,7 @@ export function enqueue(state: Records, run: Run, routine: boolean) {
       )
     run.repository = true
   }
-  if (!run.refresh) {
+  if (!run.refresh || run.studio) {
     run.target = state.target
     run.provider = run.target?.agent ?? 'Cloud agent'
     if (run.target?.agent === 'Claude Code Cloud') {
@@ -25,7 +25,7 @@ export function enqueue(state: Records, run: Run, routine: boolean) {
   }
   pinPreferences(state, run)
   pinVisualRepair(state, run)
-  run.timeout = state.timeout
+  run.timeout ??= state.timeout
   run.status = 'queued'
   state.runs.unshift(run)
 }
@@ -46,8 +46,11 @@ export async function reserve(state: Records, sandbox: boolean) {
     if (!publish && run.target && run.target.agent !== 'Claude Code Cloud') {
       const m = state.machines.find((item) => item.id === run.target!.machine)
       if (!m || m.paused || !online(m) || !m.agents.includes(run.target.agent)) continue
-      // After the handoff the verifier still uses a cloud slot, but no CLI.
-      const used = state.jobs.filter((j) => j.machine === m.id && j.handoff !== 'ready').length
+      // Studio returns to the same machine for review and a possible correction.
+      // Hold its slot until the job finishes. Solo keeps its existing handoff rule.
+      const used = state.jobs.filter(
+        (j) => j.machine === m.id && (j.studio || j.handoff !== 'ready'),
+      ).length
       if (used >= m.slots) continue
       machine = m.id
     }
@@ -60,6 +63,10 @@ export async function reserve(state: Records, sandbox: boolean) {
       machine,
       timeout,
       deadline: Date.now() + 60000 * (publish ? 10 : timeout + 5),
+    }
+    if (run.studio && !publish) {
+      job.studio = {}
+      run.studio.started = Date.now()
     }
     const secret = sandbox ? randomToken() : undefined
     if (secret) job.digest = await digest(secret)

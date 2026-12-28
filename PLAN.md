@@ -2,7 +2,7 @@
 
 The owner should be able to steer projects by judging a small number of useful outcomes. Track review time per accepted outcome, regressions after approval, repeated corrections and spend.
 
-See the [Managed Studio roadmap](docs/studio-roadmap.md) for the next building experiment and the [session handoff](docs/handoff.md) for pickup instructions and independent Codex Cloud validation.
+See the [Managed Studio roadmap](docs/studio-roadmap.md#next-milestones) for Explore, Split and autonomous work. The [session handoff](docs/handoff.md) covers pickup instructions and independent Codex Cloud validation.
 
 ## 1. Local trust loop · implemented
 
@@ -23,7 +23,7 @@ See the [Managed Studio roadmap](docs/studio-roadmap.md) for the next building e
 - [x] Record objective-specific browser demos after the saved regression scenario. Verify interactions on desktop and mobile, allow one repair, and re-record older reviews without edits.
 - [x] Reapply a review to a changed branch with fresh evidence and a separate approval. Preserve the previous review on conflict or verification failure.
 - [x] Mark one region on the desktop or mobile After screenshot per redirect, send the matching image and coordinates to the builder, and retain the selection in revision history.
-- [ ] Compare alternative candidates for the same objective.
+- [x] Compare two independently verified local alternatives in one card. Pick one to approve or develop further, or keep the original. See [Explore](docs/studio-roadmap.md#m5--explore).
 - [x] Attach a timestamp and the matching After frame to a redirect and revisit it from revision history.
 - [x] Suggest visual preferences from approved objectives, redirects and rejection reasons. Group repeated feedback and apply only owner-confirmed preferences to future builds and visual reviews for that project.
 - [ ] Add executable checks for recurring failures. Keep hard permissions and budgets outside builder control.
@@ -64,16 +64,29 @@ Try all three with `pnpm demo`. Relay uses two local tabs. Connecting Headlights
 - [x] Keep approvals, cancellations, evidence and failures independent. Respect personal runner capacity and prioritize approved publications.
 - [ ] Exercise simultaneous subscription builds against two separate live repositories.
 
-## 8. Autonomy
+## 8. Studio, collaboration and autonomy
 
-Keep Solo as the control. Follow the [Managed Studio roadmap](docs/studio-roadmap.md) in order. One objective still produces one review card.
+Keep Solo as the default. One objective still produces one review card. The owner can choose how builders collaborate and, separately, whether to let Slopworks originate work.
 
-- [ ] M1 · Prove local delegation from lead to builder to independent reviewer. Bound automatic corrections to one and measure delivery time.
-- [ ] M2 · Carry the same loop through the hosted runner with scoped assignments and safe recovery.
-- [ ] M3 · Add editable profiles, simple avatars and visible responsibilities.
-- [ ] M4 · Compare Solo and Studio on matched real objectives. Judge quality, speed, owner effort and usage before expanding.
+- [x] M1 · Local browser Studio delegates from lead to builder to independent reviewer, shares one automatic correction and records delivery time. Tested with scripted providers, real Git and Playwright.
+- [x] M2 · Hosted Studio scopes each assignment to its candidate and recovers from private checkpoints. Verified in the local cloud harness. Live deployment and provider validation remain open.
+- [x] M3 · Agents has one editable Studio team with SVG avatars, role-specific guidance, compatible connections and per-revision snapshots.
+- [x] M4 · Complete the directional Solo and Studio pilot. Keep Solo as the default. The [handoff](docs/handoff.md#solo-versus-studio-m4) records the scope, measurement limits and next experiment.
 
-After the pilot, consider parallel assignments with dependency tracking and integrated verification, customizable organizations and templates, persistent objectives and opt-in low-risk automation with a digest. Limit pending reviews and total spend.
+- [x] Verify interactive changes with matching starting screenshots by replaying the same demo against the pinned base. Cover reloads, invalid input and negative controls in [browser tests](tests/feature.test.ts).
+- [x] Keep shared checks on both screen sizes, scope desktop and mobile requirements before implementation and verify [exact clipboard text and permission-denied fallbacks](tests/clipboard.test.ts) in isolation.
+
+### Next milestones
+
+- [x] **M5 · [Local Explore](docs/guide.md#compare-alternatives-with-explore).** Assign a builder to each of two approaches. Run both in parallel when slots are available, or sequentially with one slot. Compare verified results blind, approve one, develop it further or keep the original.
+- [x] **M5 · [Atlas suggestions](docs/guide.md#compare-alternatives-with-explore).** Turn one objective into two editable approaches with trade-offs and visible differences. Keep manual directions and wait for the owner to launch the builds.
+- [ ] **M5 · [Remaining Explore work](docs/studio-roadmap.md#m5--explore).** Add hosted comparisons. Validate approach quality and independent implementations with live agents.
+- [x] **M6 · [Local Split](docs/guide.md#divide-one-objective-with-split).** Two builders share a plan, a time limit and one correction. Run independent parts in parallel, preserve successful work across retries and verify one combined commit before review.
+- [ ] **M6 · [Remaining Split work](docs/studio-roadmap.md#m6--split).** Validate real provider handoffs and extend the workflow to hosted runners.
+- [x] **M7 · [Local Autonomy](docs/guide.md#start-an-autonomy-session).** Give Solo a standing goal for selected browser projects. Start now, wait for capacity, schedule once or repeat daily. Bound time, calls, retries, objectives and open reviews. Discover and rank ideas, build eligible changes and leave the evidence for owner approval.
+- [ ] **M7 · [Remaining work](docs/studio-roadmap.md#m7--autonomy).** Validate discovery with live providers, support durable hosted schedules and add team strategies. Require reliable usage accounting before offering monetary caps. Keep one review per project until the queue can revalidate changes against a new base.
+
+Explore and Split are owner-selected strategies. Autonomy controls who chooses the objective and when work starts. It can start with Solo independently of M6. Keep publication under explicit owner approval.
 
 ## 9. Native cloud agents
 

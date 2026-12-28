@@ -1,5 +1,6 @@
 import type { Locator, Page } from 'playwright'
-import type { DemoStep, Feature } from '../feature.ts'
+import { stepsForView, type DemoStep, type Feature } from '../feature.ts'
+import { armClipboard, copiedText } from './clipboard.ts'
 
 export class DemoError extends Error {
   constructor(
@@ -99,6 +100,7 @@ export async function gesture(
 
 type Assertion = Extract<DemoStep, { test: number }>
 async function holds(page: Page, s: Assertion) {
+  if ('clipboard' in s) return (await copiedText(page)) === s.clipboard
   if ('tone' in s) {
     const brightness = await page.evaluate(() => {
       const body = getComputedStyle(document.body).backgroundColor
@@ -137,9 +139,21 @@ async function holds(page: Page, s: Assertion) {
   )
 }
 
-export async function demonstrate(page: Page, feature: Feature, signal: AbortSignal) {
-  const { steps, requirements } = feature
+// Index by step, not requirement. A requirement can have several assertions
+// and the same assertion can be repeated before and after a reload.
+export type Transitions = Map<number, string>
+export async function demonstrate(
+  page: Page,
+  feature: Feature,
+  signal: AbortSignal,
+  comparison?: { record: Transitions } | { replay: ReadonlyMap<number, string> },
+  view = 'desktop',
+) {
+  const { requirements } = feature
+  const selected = stepsForView(requirements, feature.steps, view)
+  const steps = selected.map(({ step }) => step)
   const actions: { before: number; after: number }[] = []
+  const outcome = () => page.locator('body').ariaSnapshot({ timeout: 2000 })
   const demonstrated = new Set<number>()
   const changedByAction = new Map<number, Set<number>>()
   const preserved: { action: number; test: number; anchor: number }[] = []
@@ -147,26 +161,49 @@ export async function demonstrate(page: Page, feature: Feature, signal: AbortSig
   let lastAction = -1
   await page.waitForTimeout(650)
   for (const [i, s] of steps.entries()) {
+    const index = selected[i].index
     signal.throwIfAborted()
     try {
       if ('test' in s) {
         const deadline = Date.now() + 2200
         while (!(await holds(page, s))) {
-          if (Date.now() > deadline)
+          if (Date.now() > deadline) {
+            // Only a completed action and a false result can distinguish the
+            // base. Never interpret a locator, navigation or script error as proof.
+            const candidate =
+              comparison && 'replay' in comparison ? comparison.replay.get(index) : undefined
+            // A renamed selector can fail on the base even when both pages
+            // show the same result. Require different accessible output too.
+            if (
+              candidate !== undefined &&
+              before.get(i) === false &&
+              ('clipboard' in s || candidate !== (await outcome()))
+            ) {
+              signal.throwIfAborted()
+              return {
+                actions,
+                difference: { step: index + 1, label: requirements[s.test - 1].label },
+              }
+            }
             throw new DemoError(
               'Expected ' + JSON.stringify(s) + ' for ' + requirements[s.test - 1].label,
             )
+          }
           await page.waitForTimeout(100)
         }
         if ('unchangedDuring' in s && s.unchangedDuring !== undefined) {
           preserved.push({ action: lastAction, test: s.test, anchor: s.unchangedDuring })
         } else if (lastAction >= 0 && before.get(i) === false) {
+          if (comparison && 'record' in comparison && requirements[s.test - 1].interactive)
+            comparison.record.set(index, 'clipboard' in s ? s.clipboard : await outcome())
           const changed = changedByAction.get(lastAction) ?? new Set<number>()
           changed.add(s.test)
           changedByAction.set(lastAction, changed)
           demonstrated.add(s.test)
         }
         await page.waitForTimeout(400)
+        if ('clipboard' in s && (await copiedText(page, true)) !== s.clipboard)
+          throw new DemoError('Expected a single stable clipboard result.')
       } else {
         // A visible button or an already true assertion cannot prove an interaction.
         if (!('reload' in s)) {
@@ -176,6 +213,20 @@ export async function demonstrate(page: Page, feature: Feature, signal: AbortSig
             if (!('test' in result)) {
               if ('reload' in result) continue
               break
+            }
+            if ('clipboard' in result) {
+              if (
+                !('click' in s || 'press' in s) ||
+                steps.slice(i + 1, j).some((step) => 'reload' in step)
+              )
+                continue
+              await armClipboard(
+                page,
+                requirements[result.test - 1].clipboard!,
+                'click' in s ? 'click' : 'keydown',
+              )
+              before.set(j, false)
+              continue
             }
             const matched = await holds(page, result)
             if ('unchangedDuring' in result && result.unchangedDuring && !matched)
@@ -200,7 +251,7 @@ export async function demonstrate(page: Page, feature: Feature, signal: AbortSig
       signal.throwIfAborted()
       const message = (e as Error).message.slice(0, 320)
       throw new DemoError(
-        'Feature step ' + (i + 1) + ' failed. ' + message,
+        'Feature step ' + (index + 1) + ' failed. ' + message,
         !(e instanceof DemoError) || e.planFailure,
       )
     }
@@ -219,7 +270,7 @@ export async function demonstrate(page: Page, feature: Feature, signal: AbortSig
     demonstrated.add(test)
   }
   requirements.forEach((r, i) => {
-    if (r.interactive && !demonstrated.has(i + 1))
+    if ((!r.view || r.view === view) && r.interactive && !demonstrated.has(i + 1))
       throw new DemoError(
         'No observable change demonstrated for ' +
           r.label +
@@ -228,5 +279,5 @@ export async function demonstrate(page: Page, feature: Feature, signal: AbortSig
       )
   })
   await page.waitForTimeout(1100)
-  return actions
+  return { actions, difference: undefined }
 }

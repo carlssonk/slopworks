@@ -50,50 +50,8 @@ export async function produce(
   let start = run.refresh ? run.base : (parent?.candidate ?? run.base)
   for (let attempt = 0; ; attempt++) {
     signal.throwIfAborted()
-    if (resume) {
-      const saved = run.saved
-      if (
-        !saved ||
-        !/^([a-f0-9]{40})$/.test(saved.sha) ||
-        git(p.path, 'rev-parse', 'refs/slopworks/' + saved.source) !== saved.sha ||
-        git(p.path, 'show', '-s', '--format=%P', saved.sha) !== run.base
-      )
-        throw new Error('Saved candidate changed. Use Edit & retry to rebuild.')
-      validateChanges(p, run, saved.sha)
-      run.candidate = saved.sha
-      run.refNamespace = 'refs/slopworks/'
-      git(p.path, 'update-ref', run.refNamespace + run.id, saved.sha)
-    } else if (run.rerecord) {
-      if (
-        !parent?.candidate ||
-        parent.base !== run.base ||
-        parent.project !== run.project ||
-        !planning
-      )
-        throw new Error('Cannot record this revision.')
-      run.candidate = parent.candidate
-      run.refNamespace = 'refs/slopworks/'
-      git(p.path, 'update-ref', run.refNamespace + run.id, run.candidate)
-    } else {
-      const updates = run.refresh
-        ? reapply(p, parent!, run.base)
-        : await builder(p, run, start, signal, image)
-      signal.throwIfAborted()
-      run.candidate = propose(p, run, start, updates)
-      if (attempt) await phase?.(undefined)
-    }
-    run.diff = git(
-      p.path,
-      'diff',
-      '--no-ext-diff',
-      '--no-textconv',
-      '--text',
-      '--no-renames',
-      run.base,
-      run.candidate,
-    )
-    if (run.diff.length > 400000) throw new Error('Diff too large. Request a smaller change.')
-    if (run.rerecord && run.diff !== parent!.diff) throw new Error('Review diff changed.')
+    await candidate(p, run, parent, start, signal, builder, image)
+    if (attempt) await phase?.(undefined)
     if (attempt === 0) await phase?.('verifying')
     if (!rehearse) await phase?.('checkpoint')
     try {
@@ -118,9 +76,63 @@ export async function produce(
       // Only code gets a repair. Keep the approved regression steps and the
       // original acceptance criteria fixed, including failed assertions.
       await phase?.('repair')
-      start = run.candidate
+      start = run.candidate!
       run.repaired = true
       run.repairReason = message.slice(0, 600)
     }
   }
+}
+
+export async function candidate(
+  p: Project,
+  run: Run,
+  parent: Run | undefined,
+  start: string,
+  signal: AbortSignal,
+  builder: Builder,
+  image?: string,
+) {
+  if (run.resume === 'verification' && !run.repairReason) {
+    const saved = run.saved
+    if (
+      !saved ||
+      !/^([a-f0-9]{40})$/.test(saved.sha) ||
+      git(p.path, 'rev-parse', 'refs/slopworks/' + saved.source) !== saved.sha ||
+      git(p.path, 'show', '-s', '--format=%P', saved.sha) !== run.base
+    )
+      throw new Error('Saved candidate changed. Use Edit & retry to rebuild.')
+    validateChanges(p, run, saved.sha)
+    run.candidate = saved.sha
+    run.refNamespace = 'refs/slopworks/'
+    git(p.path, 'update-ref', run.refNamespace + run.id, saved.sha)
+  } else if (run.rerecord) {
+    if (
+      !parent?.candidate ||
+      parent.base !== run.base ||
+      parent.project !== run.project ||
+      !builder.ask
+    )
+      throw new Error('Cannot record this revision.')
+    run.candidate = parent.candidate
+    run.refNamespace = 'refs/slopworks/'
+    git(p.path, 'update-ref', run.refNamespace + run.id, run.candidate)
+  } else {
+    const updates = run.refresh
+      ? reapply(p, parent!, run.base)
+      : await builder(p, run, start, signal, image)
+    signal.throwIfAborted()
+    run.candidate = propose(p, run, start, updates)
+  }
+  run.diff = git(
+    p.path,
+    'diff',
+    '--no-ext-diff',
+    '--no-textconv',
+    '--text',
+    '--no-renames',
+    run.base,
+    run.candidate,
+  )
+  if (run.diff.length > 400000) throw new Error('Diff too large. Request a smaller change.')
+  if (run.rerecord && run.diff !== parent!.diff) throw new Error('Review diff changed.')
 }

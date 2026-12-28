@@ -2,7 +2,11 @@ import type { Run } from './model'
 
 // A retry can reuse a revision number. Only follow verified parent links.
 export function revisionHistory(anchor: Run, runs: Run[]): Run[] {
-  const verified = runs.filter((r) => r.project === anchor.project && r.checks?.length)
+  const verified = runs.filter(
+    (r) =>
+      r.project === anchor.project &&
+      (r.checks?.length || r.explore?.options.some((o) => o.status === 'review')),
+  )
   const byId = new Map(verified.map((r) => [r.id, r]))
   const children = new Map(verified.map((r) => [r.parent, r]))
   let latest = anchor

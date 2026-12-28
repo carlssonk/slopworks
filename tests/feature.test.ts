@@ -1,9 +1,12 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { cpSync, mkdtempSync, realpathSync, rmSync, statSync } from 'node:fs'
+import { cpSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { chromium } from 'playwright'
+import type { View } from '../src/model.ts'
+import { verify } from '../server/verify.ts'
+import type { WebHost } from '../server/providers/browser.ts'
 import { git, blob } from '../server/git.ts'
 import { Store } from '../server/store.ts'
 import { featureSchema, parseAcceptance } from '../server/feature.ts'
@@ -253,4 +256,161 @@ test('an incomplete star demo gets one corrected plan and no code repair on desk
   assert.deepEqual(run.feature?.steps, [selectStar, preserve, marked])
   for (const view of ['desktop', 'mobile'])
     assert.ok(statSync(join(store.dir, run.id, view + '-after.webm')).size)
+})
+
+test('Solo accepts a new validation result with identical captures and no extra plan or repair', async (t) => {
+  const calls: string[] = []
+  const builder: Builder = async (p, _run, sha) => {
+    calls.push('build')
+    return {
+      'index.html': blob(p.path, sha, 'index.html')
+        .toString()
+        .replace(
+          'event.preventDefault()',
+          `event.preventDefault()
+         if (!document.querySelector('input').value.trim()) {
+           document.querySelector('form').after('Enter a hike name')
+           return
+         }`,
+        ),
+    }
+  }
+  builder.ask = async (prompt) => {
+    if (prompt.includes('Before implementation')) {
+      calls.push('criteria')
+      return JSON.stringify([{ label: 'Explain a blank submission', interactive: true }])
+    }
+    calls.push('demo')
+    return JSON.stringify([
+      { fill: 'form input', value: '   ' },
+      { click: 'form button' },
+      { test: 1, text: 'Enter a hike name' },
+      { test: 1, visible: 'li:only-child', unchangedDuring: 1 },
+    ])
+  }
+  const { store, p } = fixture(t, builder)
+  const run = store.start(p.id, 'Explain a blank submission', '')
+  await store.execute(run)
+  assert.equal(run.status, 'review', run.error)
+  assert.deepEqual(calls, ['criteria', 'build', 'demo'])
+  assert.ok(!run.checks?.includes('Visible change detected'))
+  for (const view of ['desktop', 'mobile']) {
+    assert.ok(
+      run.checks?.some((check) => check.includes('Behavior change on ' + view + ' · Demo step 3')),
+    )
+    const image = (side: string) =>
+      readFileSync(join(store.dir, run.id, view + '-' + side + '.png'))
+    assert.deepEqual(image('before'), image('after'))
+  }
+})
+
+test('split verification compares the pinned base after reload and preserves baseline media', async (t) => {
+  const { store, p } = fixture(t, async () => {
+    throw Error('unexpected build')
+  })
+  const run = store.start(p.id, 'Remember the saved selection', '')
+  const dir = join(store.dir, run.id)
+  const frames = new Map<View, Buffer>()
+  const timings = new Map<View, number[]>()
+  const visits: string[] = []
+  let fault: 'script' | 'drift' | undefined
+  const signal = new AbortController().signal
+  p.visible = ['button']
+  p.runner = { kind: 'browser', steps: [{ visible: 'button' }], web: { port: 8080, path: '/' } }
+  const host: WebHost = async (sha, visit) => {
+    visits.push(sha)
+    const baseFault = sha === run.base ? fault : undefined
+    const source = `<button onclick="save()">${baseFault === 'drift' ? 'Other' : 'Select'}</button><output></output>
+      <script>
+      const out = document.querySelector('output')
+      out.textContent = localStorage.choice || ''
+      function save(){
+        ${baseFault === 'script' ? "throw Error('Broken selection')" : ''}
+        out.textContent = 'Selected'
+        ${sha === 'persist' ? "localStorage.choice = 'Selected'" : ''}
+      }
+      </script><!-- ${sha} -->`
+    await visit({
+      entry: 'index.html',
+      request: async () => ({
+        status: 200,
+        headers: { 'content-type': 'text/html' },
+        body: Buffer.from(source).toString('base64'),
+      }),
+    })
+    return ['App ready']
+  }
+  await verify(p, run, dir, signal, undefined, host, undefined, { side: 'before', frames })
+  const recording = () => readFileSync(join(dir, 'desktop-before.webm'))
+  const saved = recording()
+  const after = (sha: string, reload: boolean, interactive = true) => {
+    run.candidate = sha
+    run.feature = featureSchema.parse({
+      requirements: [{ label: 'Keep selection', interactive }],
+      steps: [
+        { click: 'button' },
+        ...(reload ? [{ reload: true }] : []),
+        { test: 1, text: 'Selected' },
+      ],
+    })
+    return verify(p, run, dir, signal, undefined, host, timings, { side: 'after', frames })
+  }
+  const checks = await after('persist', true)
+  assert.deepEqual(visits, [run.base, 'persist', run.base])
+  assert.equal(checks.filter((c) => c.includes('Demo step 3')).length, 2)
+  assert.equal(timings.size, 2)
+  assert.deepEqual(recording(), saved)
+  await assert.rejects(after('comment', false), /No new behavior/)
+  await assert.rejects(after(run.base, false), /identical/)
+  await assert.rejects(after('comment', true), /Feature step 3 failed.*Expected/)
+  await assert.rejects(after('persist', true, false), /No visible change/)
+  assert.deepEqual(visits.slice(3), ['comment', run.base, run.base, 'comment', 'persist'])
+  fault = 'script'
+  await assert.rejects(
+    after('persist', true),
+    /Baseline replay failed.*Browser error.*Broken selection/,
+  )
+  fault = 'drift'
+  await assert.rejects(after('persist', true), /starting view changed during baseline replay/)
+  assert.deepEqual(recording(), saved)
+})
+
+test('baseline proof excludes target failures, selector renames and preservation assertions', async (t) => {
+  const browser = await chromium.launch()
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  const signal = new AbortController().signal
+  const feature = featureSchema.parse({
+    requirements: starChecks,
+    steps: [selectStar, marked, preserve],
+  })
+  const setup = async (id: string, changeOther = false) => {
+    await page.setContent(`<button id="${id}" aria-pressed="false" onclick="
+      this.setAttribute('aria-pressed','true')
+      ${changeOther ? "document.querySelector('#second').setAttribute('aria-pressed','true')" : ''}
+    ">Star A</button><button id="second" aria-pressed="false">Star B</button>`)
+  }
+  const transitions = new Map<number, string>()
+  await setup('first')
+  await demonstrate(page, feature, signal, { record: transitions })
+  assert.deepEqual([...transitions.keys()], [1])
+  const replay = () => demonstrate(page, feature, signal, { replay: transitions })
+  await setup('different')
+  await assert.rejects(replay(), /Feature step 1 failed/)
+  await setup('first', true)
+  await assert.rejects(replay(), /Feature step 3 failed.*Expected/)
+
+  // Both buttons still toggle. Only the result selector was renamed.
+  const renamed = featureSchema.parse({
+    requirements: [starChecks[0]],
+    steps: [{ click: 'button:first-child' }, marked],
+  })
+  transitions.clear()
+  await setup('first')
+  await demonstrate(page, renamed, signal, { record: transitions })
+  await setup('different')
+  await assert.rejects(
+    demonstrate(page, renamed, signal, { replay: transitions }),
+    /Feature step 2 failed.*Expected/,
+  )
 })

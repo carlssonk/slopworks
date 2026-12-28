@@ -45,6 +45,7 @@ export async function read(db: D1Database, polling = false) {
     rows.results.filter((r) => r.key.startsWith(prefix)).map((r) => JSON.parse(r.value) as T)
   const state: Records = {
     cloud: true,
+    team: JSON.parse(previous.get('team') ?? 'null') ?? undefined,
     autoVisualRepair: previous.get('autoVisualRepair') === 'true',
     visualTasks: JSON.parse(previous.get('visualTasks') ?? '[]'),
     reviewer: JSON.parse(previous.get('reviewer') ?? 'null') ?? undefined,
@@ -87,6 +88,7 @@ export async function read(db: D1Database, polling = false) {
     for (const p of state.projects) put('project:' + p.id, p)
     for (const r of state.runs) put('run:' + r.id, r)
     if (!polling) {
+      put('team', state.team ?? null)
       put('autoVisualRepair', !!state.autoVisualRepair)
       put('queued', state.runs.some(queued))
       put('claudeTrigger', state.claudeTrigger ?? null)

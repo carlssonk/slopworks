@@ -1,3 +1,4 @@
+import { defaults, roleInstructions } from '../src/team.ts'
 import { preferenceInstructions } from './preferences.ts'
 import { visualRepairInstructions } from './visual.ts'
 import { execFileSync } from 'node:child_process'
@@ -29,12 +30,14 @@ export function repositoryInstructions(p: Project, run: Run) {
     p.runner && p.runner.kind !== 'cli' && p.runner.web
       ? 'Slopworks independently builds and serves each revision. Use a root package.json and commit one package-lock.json or pnpm-lock.yaml with public npm dependencies. Install lifecycle scripts are disabled. Preserve the tracked entry file. By default run the build script and emit dist/index.html (Vite), build/index.html or out/index.html, or provide a start script listening on PORT. Respect owner overrides in verification.web. Bundle assets locally and preserve regression steps.'
       : 'Keep the independent verifier working offline. It cannot access your installed packages or running servers.',
+    run.studio ? roleInstructions('Mika', (run.studio.team ?? defaults).Mika) : '',
     preferenceInstructions(run),
     visualRepairInstructions(run),
     JSON.stringify({
       objective: run.goal,
       ownerInstructions: p.instructions,
       acceptance: run.requirements,
+      brief: run.studio?.brief,
       entry: p.entry,
       visible: p.visible,
       verification: p.runner,

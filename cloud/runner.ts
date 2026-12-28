@@ -7,6 +7,7 @@ import { git, validateChanges, validateProject } from '../server/git.ts'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { instructions, type Builder } from '../server/builder.ts'
 import { extractMoment } from '../server/providers/moment.ts'
+import { produceStudio } from '../server/studio.ts'
 import { produce } from '../server/pipeline.ts'
 import { proofFile } from '../server/feature.ts'
 import { bundle, evidence, repositoryName, type Assignment, type Role } from './protocol.ts'
@@ -184,9 +185,9 @@ export async function executeJob(options: Options) {
     let image: string | undefined
     if (run.resume !== 'verification' && run.visualRepair)
       image = await download(run.visualRepair.view + '-after.png')
-    if (run.resume !== 'verification' && run.region)
+    if ((run.studio || run.resume !== 'verification') && run.region)
       image = await download(run.region.device + '-after.png')
-    if (run.resume !== 'verification' && run.moment)
+    if ((run.studio || run.resume !== 'verification') && run.moment)
       image = await extractMoment(
         await download(run.moment.device + '-after.webm'),
         join(root, 'feedback.png'),
@@ -200,11 +201,13 @@ export async function executeJob(options: Options) {
       })
     if (run.target) {
       async function handoff(
-        stage: 'criteria' | 'plan' | 'build' | 'repair',
+        stage: NonNullable<typeof job.stage>,
         prompt: string,
         attachment?: string,
         start?: string,
+        sheet?: { image: string; code: string },
       ) {
+        let response = 'edits'
         if (stage === 'criteria' && job.verificationRetry && job.requirements)
           return { [proofFile]: JSON.stringify(job.requirements) }
         if (stage !== 'build' || !job.verificationRetry) {
@@ -213,27 +216,50 @@ export async function executeJob(options: Options) {
               throw new Error('Repository access requires Claude Code Cloud.')
             await call('workspace-' + stage, 'PUT', archive(p, start))
           }
-          await call('prepare', 'POST', {
+          const prepared = await call('prepare', 'POST', {
+            sheet,
+            input: run.studio?.assignments.findLast((a) => a.state === 'running')?.input,
             stage,
             prompt,
             requirements: stage === 'build' ? run.requirements : undefined,
             image: attachment ? readFileSync(attachment).toString('base64') : undefined,
           })
+          if (run.studio) {
+            const { task } = await prepared.json()
+            if (!task) throw Error('Missing Studio assignment ID.')
+            response = 'edits-' + task
+          }
         }
         for (;;) {
           await sleep(800, undefined, { signal })
-          const reply = await call('edits', 'GET')
+          const reply = await call(response, 'GET')
           if (reply.status !== 204) return reply.json()
         }
       }
       builder = async (...args) => {
-        const stage = run.phase === 'repair' ? 'repair' : 'build'
+        const stage =
+          run.phase === 'repair' || (run.studio && run.repairReason) ? 'repair' : 'build'
         if (!run.repository) return handoff(stage, instructions(...args), args[4])
         const output = await handoff(stage, repositoryInstructions(p, run), args[4], args[2])
         run.builderReport = reportSchema.parse(output.report)
         return checkedChanges(p, output.edits)
       }
-      if (!job.verificationRetry || job.requirements)
+      if (run.studio) {
+        builder.ask = async (prompt) => {
+          const stage = run.studio!.assignments.findLast((a) => a.state === 'running')?.stage
+          if (stage !== 'brief' && stage !== 'review' && stage !== 'plan')
+            throw Error('Missing Studio task.')
+          return (await handoff(stage, prompt))[proofFile]
+        }
+        if (run.reviewer)
+          builder.review = async (packet, _signal, code) => {
+            if (!packet.image || !code) throw Error('Missing Studio evidence.')
+            return handoff('visual', packet.prompt, undefined, undefined, {
+              image: packet.image,
+              code,
+            })
+          }
+      } else if (!job.verificationRetry || job.requirements)
         builder.ask = async (prompt) =>
           (await handoff(run.phase === 'criteria' ? 'criteria' : 'plan', prompt))[proofFile]
     }
@@ -242,32 +268,72 @@ export async function executeJob(options: Options) {
       git(root, 'bundle', 'create', file, 'refs/slopworks/' + run.id, '^' + run.base)
       await call(name, 'PUT', readFileSync(file))
     }
-    const timings = await produce(
-      p,
-      run,
-      parent,
-      root,
-      signal,
-      builder,
-      image,
-      async (phase) => {
-        if (phase === 'checkpoint') {
-          await uploadCandidate('checkpoint-' + run.candidate)
-          return
-        }
-        if (!run.target && run.phase === 'criteria' && run.requirements)
-          await call('requirements', 'POST', run.requirements)
-        run.phase = phase === 'verifying' ? undefined : phase
-        if (phase === 'verifying') await call('verifying')
-      },
-      webHost(p, call, signal),
-    )
-    if (run.refresh || run.rerecord) await uploadCandidate(bundle)
+    let verifying = false
+    const timings = run.studio
+      ? await produceStudio(
+          p,
+          run,
+          parent,
+          root,
+          signal,
+          builder,
+          image,
+          () => {},
+          () => !!run.autoVisualRepair,
+          {
+            host: webHost(p, call, signal),
+            checkpoint: async () => {
+              if (!verifying) {
+                await call('verifying')
+                verifying = true
+              }
+              await uploadCandidate('checkpoint-' + run.candidate)
+            },
+            measure: async (task) => {
+              const end = task.state !== 'running'
+              const report = end && task.stage === 'verify'
+              await call('measure', 'POST', {
+                stage: task.stage,
+                input: task.input,
+                end,
+                failure: task.failure,
+                diff: report ? run.diff : undefined,
+                feature: report ? run.feature : undefined,
+                changed: report
+                  ? git(root, 'diff', '--name-only', '--no-renames', '-z', run.base, task.input)
+                      .split('\0')
+                      .filter(Boolean)
+                  : undefined,
+              })
+            },
+          },
+        )
+      : await produce(
+          p,
+          run,
+          parent,
+          root,
+          signal,
+          builder,
+          image,
+          async (phase) => {
+            if (phase === 'checkpoint') {
+              await uploadCandidate('checkpoint-' + run.candidate)
+              return
+            }
+            if (!run.target && run.phase === 'criteria' && run.requirements)
+              await call('requirements', 'POST', run.requirements)
+            run.phase = phase === 'verifying' ? undefined : phase
+            if (phase === 'verifying') await call('verifying')
+          },
+          webHost(p, call, signal),
+        )
+    if (!run.studio && (run.refresh || run.rerecord)) await uploadCandidate(bundle)
     for (const name of evidence(run)) await call(name, 'PUT', readFileSync(join(root, name)))
     // Never consume the time needed to submit the verified commit for optional evidence.
     const remaining = job.deadline - Date.now() - 25000
     const sheet =
-      run.reviewer && remaining > 5000
+      !run.studio && run.reviewer && remaining > 5000
         ? await visualSheet(
             root,
             run,

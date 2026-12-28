@@ -15,7 +15,8 @@ export type Job = {
   routineDigest?: string
   digest?: string
   handoff?: 'waiting' | 'generating' | 'ready'
-  stage?: 'criteria' | 'build' | 'plan' | 'repair'
+  stage?: 'criteria' | 'build' | 'plan' | 'repair' | 'brief' | 'review' | 'visual'
+  studio?: { sha?: string; changed?: string[]; failure?: string; code?: string }
   task?: string
   plans?: number
   repaired?: boolean
@@ -39,3 +40,7 @@ export function evidence(run: Run) {
   )
 }
 export const bundle = 'candidate.bundle'
+
+export function evidenceKey(run: Run, file: string) {
+  return run.id + '/' + (run.studio ? run.candidate + '/' : '') + file
+}

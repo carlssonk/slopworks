@@ -88,7 +88,7 @@ export type ClaudeTest = {
 export type ClaudeSession = {
   task: string
   id?: string
-  stage: 'criteria' | 'build' | 'plan' | 'repair' | 'visual'
+  stage: 'criteria' | 'build' | 'plan' | 'repair' | 'visual' | 'brief' | 'review'
   status: 'waiting' | 'generating' | 'complete' | 'failed' | 'stopped'
 }
 export type LocalReviewer = 'Codex' | 'Claude Code' | 'adapter'
@@ -101,7 +101,69 @@ export interface PreferenceBook {
   version: number
   rules: Preference[]
 }
+export interface StudioAssignment {
+  id: string
+  role: 'Atlas' | 'Mika' | 'Scout' | 'Slopworks'
+  stage:
+    'brief' | 'build' | 'baseline' | 'verify' | 'plan' | 'review' | 'visual' | 'correct' | 'restore'
+  input: string
+  dependencies: string[]
+  attempt: number
+  state: 'running' | 'complete' | 'failed' | 'cancelled'
+  started: number
+  ended?: number
+  result?: string
+  failure?: string
+}
+export interface SplitPart {
+  id: string
+  task: string
+  files: string[]
+  state: 'waiting' | 'building' | 'ready' | 'failed'
+  attempt: number
+  sha?: string
+  error?: string
+}
+export type SplitBuilder = 'default' | 'Codex' | 'Claude Code'
+export interface Split {
+  builders: [SplitBuilder, SplitBuilder]
+  plan?: {
+    interface: string
+    order: 'parallel' | 'sequence'
+    integrator: 1 | 2
+    parts: [SplitPart, SplitPart]
+  }
+  soloReason?: string
+  conflicts?: string[]
+  correctedBy?: number
+  integrated?: string
+}
+export interface Studio {
+  split?: Split
+  team?: import('./team.ts').Team
+  connections?: Record<import('./team.ts').Teammate, string>
+  localAgent?: State['localAgent']
+  started?: number
+  ended?: number
+  brief?: import('../server/studio-contract.ts').Brief
+  review?: import('../server/studio-contract.ts').Verdict
+  reviewedSha?: string
+  correction?: { sha: string; reason: string }
+  assignments: StudioAssignment[]
+}
 export interface Run {
+  autonomy?: string
+  explore?: {
+    localAgent?: State['localAgent']
+    options: Run[]
+    chosen?: string
+    correction?: string
+    started?: number
+  }
+  exploreAgent?: State['localAgent']
+  direction?: string
+  fromOption?: string
+  studio?: Studio
   preferences?: string[]
   handledSuggestions?: string[]
   autoVisualRepair?: boolean
@@ -155,6 +217,15 @@ export interface Run {
   error?: string
 }
 export interface State {
+  autonomy?: import('../server/autonomy.ts').AutonomyState
+  autonomyAvailable?: boolean
+  autonomyConnection?: import('../server/autonomy.ts').Settings['connection']
+  team?: import('./team.ts').Team
+  studioAvailable?: boolean
+  splitAvailable?: boolean
+  exploreAvailable?: boolean
+  approachConnection?: string
+  occupiedSlots?: number
   preferences?: Record<string, PreferenceBook>
   autoVisualRepair?: boolean
   reviewer?: Target
@@ -175,6 +246,13 @@ export interface State {
   runs: Run[]
   timeout: number
 }
+export const directionKey = (text: string) =>
+  text
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[\s\p{P}]+/gu, ' ')
+    .trim()
+
 export const queued = (r: Run) => r.status === 'queued' || r.status === 'publishQueued'
 export const busy = (r: Run) =>
   queued(r) || r.status === 'publishing' || r.status === 'building' || r.status === 'verifying'
@@ -201,7 +279,7 @@ export function viewsFor(kind?: Runner['kind']): View[] {
 }
 
 export const usingBuilder = (run: Run, machine: string) =>
-  (run.status === 'building' || !!run.phase) &&
+  (run.status === 'building' || !!run.phase || (!!run.studio && run.status === 'verifying')) &&
   !run.awaitingVerification &&
   run.target?.machine === machine
 

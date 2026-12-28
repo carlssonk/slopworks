@@ -1,3 +1,4 @@
+import { editTeam } from './team.ts'
 import { updatePreferences } from './preferences.ts'
 import { Hono } from 'hono'
 import { serveStatic } from '@hono/node-server/serve-static'
@@ -37,8 +38,24 @@ export function api(store: Store, port: number) {
   })
   app.onError((e, c) => c.json({ error: errorText(e) }, 400))
   app.get('/api/state', (c) =>
-    c.json({ ...store.state, ...projectLists(store.state), agent: store.agent }),
+    c.json({
+      ...store.state,
+      ...projectLists(store.state),
+      agent: store.agent,
+      autonomyAvailable: true,
+      autonomyConnection: store.autonomy.connection,
+      studioAvailable: store.studioAvailable,
+      splitAvailable: store.studioAvailable,
+      exploreAvailable: !!store.builder.ask,
+      approachConnection: store.lead?.connection,
+      occupiedSlots: store.occupiedSlots,
+    }),
   )
+  app.post('/api/autonomy', async (c) => {
+    store.autonomy.control(await c.req.json())
+    void store.autonomy.tick()
+    return c.json({ ok: true })
+  })
   app.post('/api/projects/inspect', async (c) => {
     const { path } = connection.pick({ path: true }).parse(await c.req.json())
     return c.json(preview(inspect(path)))
@@ -59,7 +76,17 @@ export function api(store: Store, port: number) {
     const { path, profile, base } = connection.parse(await c.req.json())
     return c.json(store.add(path, profile, base))
   })
+  app.post('/api/projects/:id/approaches', async (c) => {
+    const ideas = await store.suggestApproaches(
+      c.req.param('id'),
+      await c.req.json(),
+      c.req.raw.signal,
+    )
+    return c.json({ ideas })
+  })
   app.post('/api/projects/:id/disconnect', (c) => {
+    if (store.autonomy.reserved(c.req.param('id')))
+      throw Error('Stop Autonomy before disconnecting.')
     disconnect(store.state, c.req.param('id'))
     store.save()
     return c.json({ ok: true })
@@ -72,6 +99,12 @@ export function api(store: Store, port: number) {
   app.post('/api/projects/:id/settings', async (c) => {
     const { profile, base } = settings.parse(await c.req.json())
     return c.json(store.configure(c.req.param('id'), profile, base))
+  })
+  app.post('/api/team', async (c) => {
+    const body = await c.req.json()
+    store.state.team = editTeam({ ...store.state, agent: store.agent }, body)
+    store.save()
+    return c.json({ ok: true })
   })
   app.post('/api/settings', async (c) => {
     const { timeout, localAgent, parallel, localReviewer, autoVisualRepair } = z
@@ -98,31 +131,38 @@ export function api(store: Store, port: number) {
     return c.json({ timeout })
   })
   app.post('/api/runs', async (c) => {
-    const { project, goal, criteria } = z
+    const { project, goal, criteria, mode, directions, builders } = z
       .object({
         project: z.string(),
+        mode: z.enum(['solo', 'studio', 'explore', 'split']).optional(),
+        directions: z.array(z.string()).length(2).optional(),
+        builders: z.array(z.string()).length(2).optional(),
         goal: z.string().trim().min(1).max(1200),
         criteria: z.string().trim().max(120),
       })
       .parse(await c.req.json())
-    const run = store.start(project, goal, criteria)
+    const run = store.start(project, goal, criteria, undefined, undefined, {
+      mode,
+      directions,
+      builders,
+    })
     void store.execute(run)
     return c.json({ id: run.id }, 202)
   })
   app.get('/api/runs/:id/head', (c) => {
-    const run = store.run(c.req.param('id'))
+    const run = store.evidence(c.req.param('id'))
     const { branch, base } = clean(store.project(run.project).path)
     if (branch !== run.branch)
       throw new Error('Switch back to ' + run.branch + ' before reviewing this change.')
     return c.json({ head: base })
   })
   app.post('/api/runs/:id', async (c) => {
-    const { action, reason, region, moment, edit } = decision.parse(await c.req.json())
-    store.decide(c.req.param('id'), action, reason, region, moment, edit)
+    const { action, reason, region, moment, edit, option } = decision.parse(await c.req.json())
+    store.decide(c.req.param('id'), action, reason, region, moment, edit, option)
     return c.json({ ok: true })
   })
   app.get('/api/media/:id/:file', (c) => {
-    const run = store.run(c.req.param('id'))
+    const run = store.evidence(c.req.param('id'))
     const file = c.req.param('file')
     const match = /^(desktop|mobile|terminal|host|guest)-(before|after)\.(png|webm)$/.exec(file)
     if (

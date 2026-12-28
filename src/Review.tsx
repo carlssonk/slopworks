@@ -1,3 +1,6 @@
+import { Explore } from './Explore'
+import { Faces, Lineup } from './Teammates'
+import { StudioDetails, studioSummary } from './Studio'
 import { AppliedPreferences } from './Preferences'
 import { VisualBadge, VisualDetails } from './VisualReview'
 import { Button } from '@/components/ui/button'
@@ -5,6 +8,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { request } from './request'
 import { useState, useRef, useEffect } from 'react'
 import {
+  ArrowLeft,
   Check,
   ChevronDown,
   ChevronRight,
@@ -27,6 +31,7 @@ import {
   views,
   viewsFor,
   type View,
+  type State,
   type Moment,
   type Run,
   type Project,
@@ -38,6 +43,7 @@ import { RegionPreview } from './RegionPreview'
 import { RevisionPicker } from './RevisionPicker'
 export function Review({
   initial,
+  state,
   preview,
   agent,
   history,
@@ -47,6 +53,7 @@ export function Review({
 }: {
   preview?: boolean
   agent: string
+  state: State
   initial: Run
   history: Run[]
   project: Project
@@ -60,10 +67,25 @@ export function Review({
   ) => Promise<boolean>
 }) {
   const [revision, setRevision] = useState(initial.id)
-  const run = history.find((item) => item.id === revision) ?? initial
+  const root = history.find((item) => item.id === revision) ?? initial
+  const [selected, setSelected] = useState('')
+  const [reveal, setReveal] = useState(false)
+  const alternative = root.explore?.options.find((o) => o.id === selected && o.status === 'review')
+  const letter = alternative && (root.explore!.options[0] === alternative ? 'A' : 'B')
+  const run = alternative ?? root
+  const session = run.autonomy
+    ? state.autonomy?.sessions.find((s) => s.id === run.autonomy)
+    : undefined
+  const idea = session?.findings
+    .find((f) => f.project === run.project)
+    ?.ideas.find((i) => i.run === run.id)
+  const article = useRef<HTMLElement>(null)
+  useEffect(() => {
+    if (alternative) article.current?.scrollIntoView({ block: 'start' })
+  }, [alternative?.id])
   const latest = history[0]
-  const historical = latest.id !== run.id
-  const actionable = !historical && run.status === 'review'
+  const historical = latest.id !== root.id
+  const actionable = !historical && root.status === 'review'
   const [mode, setMode] = useState('After')
   const available = viewsFor(run.recording?.kind)
   const [device, setDevice] = useState<View>(() =>
@@ -124,12 +146,37 @@ export function Review({
   const toggle = (s: string) => setPanel(panel === s ? '' : s)
   function viewRevision(id: string) {
     setRevision(id)
+    setSelected('')
+    if (history.some((item) => item.id === id && item.explore)) {
+      closeDecision()
+      setExpanded(false)
+    }
     elapsed.current = 0
     if (mode === 'Before') setMode('After')
   }
   const picker = history.length > 1 && (
-    <RevisionPicker history={history} selected={run} onChange={viewRevision} />
+    <RevisionPicker history={history} selected={root} onChange={viewRevision} />
   )
+  if (root.explore && !alternative)
+    return (
+      <Explore
+        run={root}
+        project={project}
+        device={device}
+        setDevice={setDevice}
+        picker={picker}
+        open={(id) => {
+          setSelected(id)
+          setMode('After')
+          elapsed.current = 0
+        }}
+        act={act}
+        locked={locked}
+        actionable={actionable}
+        reveal={reveal}
+        toggle={() => setReveal(!reveal)}
+      />
+    )
   const description = (
     <>
       <h2>{run.goal}</h2>
@@ -305,6 +352,7 @@ export function Review({
   )
   return (
     <article
+      ref={article}
       className="review"
       tabIndex={-1}
       aria-label={run.goal}
@@ -313,6 +361,20 @@ export function Review({
       }}
     >
       <div className="post">
+        {alternative && (
+          <div className="between explore-back">
+            <button
+              className="plain"
+              onClick={() => {
+                closeDecision()
+                setSelected('')
+              }}
+            >
+              <ArrowLeft /> Compare alternatives
+            </button>
+            <strong>Version {letter}</strong>
+          </div>
+        )}
         <div className={'viewer ' + orientation + '-view'}>
           {controls}
           <div className="media">
@@ -332,6 +394,18 @@ export function Review({
 
                 {panel === 'checks' && (
                   <section className="details" tabIndex={0}>
+                    <StudioDetails run={run} />
+                    {idea && (
+                      <div className="grid gap-2 text-sm wrap-anywhere">
+                        <strong>
+                          Autonomy ·{' '}
+                          {state.autonomy?.plans.find((p) => p.id === session?.plan)?.goal}
+                        </strong>
+                        <p>{idea.evidence}</p>
+                        <p>{idea.benefit}</p>
+                        <p>Expected · {idea.test}</p>
+                      </div>
+                    )}
                     {run.visual && (
                       <>
                         <VisualDetails run={run} />
@@ -353,9 +427,10 @@ export function Review({
                     {run.feature && (
                       <>
                         <strong>Feature checks · After</strong>
-                        {run.feature.requirements.map(({ label }, i) => (
+                        {run.feature.requirements.map(({ label, view }, i) => (
                           <div className="row" key={i}>
                             <Check />
+                            {view ? view + ' only · ' : ''}
                             {label}
                           </div>
                         ))}
@@ -404,7 +479,7 @@ export function Review({
                     ))}
                     <p>
                       {run.feature
-                        ? 'The demo runs on desktop and mobile. Other interactions, accessibility and performance are untested.'
+                        ? 'Regression checks run on desktop and mobile. Demo checks run on both unless marked. Other interactions, accessibility and performance are untested.'
                         : run.recording
                           ? 'Only the configured scenario was checked. Recordings are silent. Other interactions, accessibility and performance are untested.'
                           : 'Static Chromium captures at 1280 × 580 and 390 × 844. JavaScript, interactions, accessibility and performance are untested.'}
@@ -439,12 +514,14 @@ export function Review({
                   </span>
                   <span className="action-label">Redirect</span>
                 </button>
-                <button className="reject" disabled={locked} onClick={() => toggle('reject')}>
-                  <span className="action-icon">
-                    <X />
-                  </span>
-                  <span className="action-label">Reject</span>
-                </button>
+                {!alternative && (
+                  <button className="reject" disabled={locked} onClick={() => toggle('reject')}>
+                    <span className="action-icon">
+                      <X />
+                    </span>
+                    <span className="action-label">Reject</span>
+                  </button>
+                )}
               </>
             )}
             <button aria-expanded={panel === 'diff'} onClick={() => toggle('diff')}>
@@ -461,7 +538,33 @@ export function Review({
             <div>
               <strong>{project.name}</strong>
               <p>
-                {run.provider === 'Sample' ? 'Sample project' : run.provider} · {ago(run.time)}{' '}
+                {alternative && !reveal ? (
+                  'Explore · ' + letter
+                ) : run.studio ? (
+                  <button
+                    type="button"
+                    className="plain studio-summary"
+                    aria-expanded={panel === 'checks'}
+                    onClick={() => toggle('checks')}
+                  >
+                    <Faces run={run} />
+                    <span>{studioSummary(run)}</span>
+                  </button>
+                ) : run.autonomy ? (
+                  <button
+                    type="button"
+                    className="plain studio-summary"
+                    aria-expanded={panel === 'checks'}
+                    onClick={() => toggle('checks')}
+                  >
+                    Autonomy · {run.provider}
+                  </button>
+                ) : run.provider === 'Sample' ? (
+                  'Sample project'
+                ) : (
+                  run.provider
+                )}{' '}
+                · {ago(run.time)}{' '}
                 <span className="branch">
                   {' '}
                   · <GitBranch />
@@ -490,14 +593,22 @@ export function Review({
             </p>
             {description}
             {run.moment && run.parent && (
-              <Recording id={run.parent} device={run.moment.device} start={run.moment.seconds} />
+              <Recording
+                id={run.fromOption ?? run.parent}
+                device={run.moment.device}
+                start={run.moment.seconds}
+              />
             )}
             {run.region && run.parent && (
               <div className="grid gap-2">
                 <strong>
                   Marked on v{run.revision - 1} · {run.region.device}
                 </strong>
-                <RegionPreview id={run.parent} device={run.region.device} region={run.region} />
+                <RegionPreview
+                  id={run.fromOption ?? run.parent}
+                  device={run.region.device}
+                  region={run.region}
+                />
               </div>
             )}
           </Modal>
@@ -546,7 +657,11 @@ export function Review({
               Latest · v{latest.revision} <ChevronRight />
             </button>
           ) : !actionable ? (
-            <strong className="decision">{labels[run.status]}</strong>
+            <strong className="decision">
+              {alternative && root.explore?.chosen !== run.id
+                ? 'Alternative ' + letter
+                : labels[root.status]}
+            </strong>
           ) : (
             <p className="limit">
               {run.feature
@@ -590,6 +705,7 @@ export function Review({
               closeDecision()
             }}
           >
+            {letter && <strong>Version {letter}</strong>}
             {checking ? (
               branch.error ? (
                 <p role="alert">{branch.error}</p>
@@ -603,8 +719,11 @@ export function Review({
                   <code>{branch.head!.slice(0, 8)}</code> since this review was recorded.
                 </p>
                 <p>
-                  Slopworks can reapply these edits to the latest commit and record a new comparison
-                  without calling the agent. If the edits conflict, this review stays open.
+                  Slopworks can reapply these edits to the latest commit and record a new comparison{' '}
+                  {run.studio
+                    ? 'with another independent review and no automatic edits.'
+                    : 'without calling the agent.'}{' '}
+                  If the edits conflict, this review stays open.
                 </p>
                 <p>
                   You’ll review the result before anything is{' '}
@@ -688,13 +807,14 @@ export function Review({
                     }
                   />
                 </label>
+                {redirect && run.studio && <Lineup state={state} />}
                 {redirect && (
                   <p>
                     {preview ? (
                       'Runs a scripted edit on the sample repository.'
                     ) : (
                       <>
-                        {agent} receives{' '}
+                        {run.studio ? 'The Studio builder' : agent} receives{' '}
                         {moment
                           ? 'the attached frame, timestamp, '
                           : region

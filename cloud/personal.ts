@@ -46,3 +46,10 @@ export function checkedEdits(value: unknown, editable: string[]) {
     throw new Error('Builder returned unauthorized files.')
   return edits
 }
+
+export function taskScope(stage: import('./protocol.ts').Job['stage'], editable: string[]) {
+  if (stage === 'visual') return ['visual.json']
+  if (stage === 'brief' || stage === 'review' || stage === 'criteria' || stage === 'plan')
+    return ['verification.json']
+  return editable
+}

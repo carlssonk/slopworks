@@ -13,16 +13,20 @@ export function retryContext(
 ) {
   if (failed.status !== 'failed' || project.id !== failed.project || project.disconnected)
     throw new Error('Only failed runs on a connected project can be retried.')
-  const parent = failed.parent ? runs.find((r) => r.id === failed.parent) : undefined
+  const owner = failed.parent ? runs.find((r) => r.id === failed.parent) : undefined
+  const parent = owner?.explore
+    ? owner.explore.options.find((o) => o.id === failed.fromOption)
+    : owner
   if (
     runs.some(
-      (r) => r.project === project.id && (busy(r) || (r.status === 'review' && r !== parent)),
+      (r) => r.project === project.id && (busy(r) || (r.status === 'review' && r !== owner)),
     )
   )
     throw new Error('Finish this project’s current run or review first.')
   if (
     failed.parent &&
-    (!parent ||
+    (owner?.status !== 'review' ||
+      !parent ||
       parent.status !== 'review' ||
       parent.project !== project.id ||
       !parent.checks?.length ||

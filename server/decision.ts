@@ -34,6 +34,7 @@ export const decision = z
       'dismiss',
     ]),
     reason: z.string().trim().max(1200).default(''),
+    option: z.string().uuid().optional(),
     region: regionSchema.optional(),
     moment: momentSchema.optional(),
     edit: retryEdit.optional(),

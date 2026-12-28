@@ -10,7 +10,8 @@ import {
   type WebHost,
   type WebApp,
 } from './providers/browser.ts'
-import { DemoError, demonstrate, inspectPage } from './providers/demo.ts'
+import { DemoError, demonstrate, inspectPage, type Transitions } from './providers/demo.ts'
+import { isolateClipboard } from './providers/clipboard.ts'
 import { PlanError, planDemo, type Feature, type Acceptance, type Ask } from './feature.ts'
 import { terminal } from './providers/cli.ts'
 
@@ -29,6 +30,8 @@ type Capture = {
   signal: AbortSignal
   filmed: boolean
   feature?: Feature
+  baseline?: Buffer
+  replay?: Transitions
   root?: string | WebApp
 }
 
@@ -36,7 +39,9 @@ async function capture(c: Capture, group: View[]) {
   const { project: p, side, root, signal } = c
   const runner = p.runner
   const viewport = views[group[0]]
-  const scratch = runner ? mkdtempSync(join(c.dir, 'video-')) : undefined
+  const scratch = runner && !c.replay ? mkdtempSync(join(c.dir, 'video-')) : undefined
+  let demo: Awaited<ReturnType<typeof demonstrate>> | undefined
+  const transitions: Transitions = new Map()
   const pages = new Map<View, Page>()
   const frames = new Map<View, Buffer>()
   const errors: string[] = []
@@ -62,6 +67,11 @@ async function capture(c: Capture, group: View[]) {
       signal.throwIfAborted()
       const page = await context.newPage()
       pages.set(view, page)
+      if (
+        c.feature?.requirements.some((r) => r.clipboard && (!r.view || r.view === view)) &&
+        (side === 'after' || c.replay)
+      )
+        await isolateClipboard(page)
       if (runner?.kind === 'cli') {
         const output = await terminal(page, root as string, runner.command, c.criteria, signal)
         frames.set(view, Buffer.from(output))
@@ -77,14 +87,24 @@ async function capture(c: Capture, group: View[]) {
         await page
           .locator('slopworks-pointer,slopworks-click')
           .evaluateAll((nodes) => nodes.forEach((n) => n.remove()))
-      const image = await page.screenshot({
-        path: join(c.dir, view + '-' + side + '.png'),
-        animations: 'disabled',
-        timeout: 12000,
-      })
+      const screenshot = () =>
+        page.screenshot({
+          path: c.replay ? undefined : join(c.dir, view + '-' + side + '.png'),
+          animations: 'disabled',
+          timeout: 12000,
+        })
+      let image = await screenshot()
+      if (c.replay && !c.baseline?.equals(image)) {
+        // Allow one more paint, without repeating any actions or accepting
+        // a different starting view as evidence of a behavior change.
+        await page.waitForTimeout(250)
+        image = await screenshot()
+        if (!c.baseline?.equals(image))
+          throw new Error('The starting view changed during baseline replay on ' + view + '.')
+      }
       if (!frames.has(view)) frames.set(view, image)
     }
-    if (c.feature && side === 'after') {
+    if (c.feature && (side === 'after' || c.replay)) {
       const page = pages.get(group[0])!
       page.on('dialog', async (dialog) => {
         if (dialog.type() === 'confirm' || dialog.type() === 'alert')
@@ -95,7 +115,13 @@ async function capture(c: Capture, group: View[]) {
         }
       })
       try {
-        const actions = await demonstrate(page, c.feature, signal)
+        const comparison = c.replay
+          ? { replay: c.replay }
+          : c.baseline?.equals(frames.get(group[0])!)
+            ? { record: transitions }
+            : undefined
+        demo = await demonstrate(page, c.feature, signal, comparison, group[0])
+        const { actions } = demo
         if (c.timings && actions.length) {
           const end = performance.now()
           const first = actions[0],
@@ -138,7 +164,7 @@ async function capture(c: Capture, group: View[]) {
         renameSync(file, join(c.dir, view + '-' + side + '.webm'))
       }
     }
-    return frames
+    return { frames, transitions, difference: demo?.difference }
   } finally {
     await context.close().catch(() => {})
     if (scratch) rmSync(scratch, { recursive: true, force: true })
@@ -183,6 +209,7 @@ export async function verify(
   planning?: Planning,
   host?: WebHost,
   timings?: DemoTimings,
+  split?: { side: Side; frames: Map<View, Buffer>; webChecks?: string[] },
 ) {
   mkdirSync(dir, { recursive: true })
   signal.throwIfAborted()
@@ -192,11 +219,29 @@ export async function verify(
   try {
     const runner = p.runner
     const names = viewsFor(runner?.kind)
+    if (split?.side === 'after' && names.some((view) => !split.frames.has(view)))
+      throw new Error('Missing verified baseline. Retry verification.')
     const groups = runner?.kind === 'game' ? [names] : names.map((view) => [view])
-    const webChecks: string[] = []
-    const baseline = new Map<View, Buffer>()
+    const webChecks: string[] =
+      split?.side === 'before' ? (split.webChecks ?? []) : [...(split?.webChecks ?? [])]
+    const baseline = split?.frames ?? new Map<View, Buffer>()
+    const transitions = new Map<View, Transitions>()
+    const differences: string[] = []
     let changed = false
-    for (const side of ['before', 'after'] as const) {
+    for (const phase of ['before', 'after', 'replay'] as const) {
+      const replay = phase === 'replay'
+      if (replay) {
+        // Only pay for a fresh pinned base when both matched captures are
+        // identical and there is a completed interactive demo to challenge.
+        if (
+          changed ||
+          run.base === run.candidate ||
+          runner?.kind !== 'browser' ||
+          !transitions.size
+        )
+          break
+      } else if (split && split.side !== phase) continue
+      const side = phase === 'after' ? 'after' : 'before'
       signal.throwIfAborted()
       const sha = side === 'before' ? run.base : run.candidate!
       const check = async (root?: string | WebApp) => {
@@ -225,11 +270,19 @@ export async function verify(
         for (;;) {
           try {
             for (const group of groups) {
-              const frames = await capture(
+              const view = group[0]
+              if (replay && !transitions.has(view)) continue
+              const {
+                frames,
+                transitions: observed,
+                difference,
+              } = await capture(
                 {
                   browser,
-                  timings,
-                  filmed: !!planning || !!run.feature,
+                  timings: replay ? undefined : timings,
+                  baseline: !changed && runner?.kind === 'browser' ? baseline.get(view) : undefined,
+                  replay: replay ? transitions.get(view) : undefined,
+                  filmed: !!split || !!planning || !!run.feature,
                   feature: run.feature,
                   project: p,
                   side,
@@ -241,6 +294,16 @@ export async function verify(
                 },
                 group,
               )
+              if (replay) {
+                if (difference) {
+                  const { step, label } = difference
+                  differences.push(
+                    `Behavior change on ${view} · Demo step ${step} failed on Before and passed on After · ${label}`,
+                  )
+                }
+                continue
+              }
+              if (observed.size) transitions.set(view, observed)
               for (const [view, frame] of frames) {
                 if (side === 'before') baseline.set(view, frame)
                 else if (!baseline.get(view)?.equals(frame)) changed = true
@@ -248,9 +311,11 @@ export async function verify(
             }
             break
           } catch (e) {
-            if (!planning || replanned || !(e instanceof DemoError && e.planFailure)) throw e
+            if (replay || !planning || replanned || !(e instanceof DemoError && e.planFailure))
+              throw e
             replanned = true
             changed = false
+            transitions.clear()
             run.feature = await planDemo(
               planning.ask,
               p,
@@ -267,15 +332,25 @@ export async function verify(
         if (runner && runner.kind !== 'cli' && runner.web) {
           if (!host) throw new Error('App verification requires Cloudflare Containers.')
           const results = await host(sha, check)
-          webChecks.push((side === 'before' ? 'Before' : 'After') + ' · ' + results.join(' · '))
+          if (!replay)
+            webChecks.push((side === 'before' ? 'Before' : 'After') + ' · ' + results.join(' · '))
         } else if (runner) await inSnapshot(p, sha, signal, check)
         else await check()
       } catch (error) {
+        signal.throwIfAborted()
+        if (replay) throw new Error('Baseline replay failed. ' + (error as Error).message)
         if (error instanceof DemoError || error instanceof PlanError) throw error
         throw new Error(side + ' verification failed. ' + (error as Error).message)
       }
     }
-    if (!changed) throw new Error('The captured views are identical. No visible change to review.')
+    if (split?.side === 'before') return []
+    if (!changed && !differences.length)
+      throw new Error(
+        'The captured views are identical. ' +
+          (transitions.size
+            ? 'No new behavior demonstrated against the baseline.'
+            : 'No visible change to review.'),
+      )
     return [
       ...webChecks,
       ...(!webChecks.length && runner?.setup ? ['Setup completed on both commits'] : []),
@@ -288,10 +363,17 @@ export async function verify(
               : 'Desktop and mobile captures completed',
             'Visible elements: ' + p.visible.join(', '),
             'No horizontal overflow',
-            'Visible change detected',
+            ...(changed ? ['Visible change detected'] : differences),
             ...(runner ? [runner.steps.length + ' scenario steps passed on both commits'] : []),
           ]),
       ...(runner ? ['Before and after recordings saved'] : []),
+      ...(run.feature?.requirements.flatMap((r, i) =>
+        r.clipboard
+          ? [
+              `Exact text verified · Simulated clipboard ${r.clipboard === 'write' ? 'write' : 'denial and fallback'} · ${r.view ?? 'desktop and mobile'} · Test ${i + 1}`,
+            ]
+          : [],
+      ) ?? []),
       ...(run.criteria ? ['Required text visible: ' + run.criteria] : []),
     ]
   } finally {

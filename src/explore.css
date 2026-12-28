@@ -1,0 +1,193 @@
+dialog:has(.explore-brief) {
+  width: min(660px, 95vw);
+}
+.explore-brief textarea {
+  min-height: 72px;
+}
+.review.explore {
+  height: auto;
+  min-height: calc(100dvh - var(--top) - var(--bottom));
+  display: flex;
+  flex-direction: column;
+  gap: 15px;
+  padding-block: 20px 36px;
+}
+.explore-title .row {
+  flex-wrap: wrap;
+}
+.explore-title .row > span {
+  color: var(--muted);
+  font-size: 12px;
+  background: var(--soft);
+  border-radius: 20px;
+  padding: 2px 9px;
+}
+.explore-title h2 {
+  margin-top: 12px;
+  max-width: 70ch;
+  overflow-wrap: anywhere;
+}
+.explore-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.explore-grid .card {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+  gap: 12px;
+  border-radius: 14px;
+}
+.explore-grid .card > p {
+  padding-inline: 14px;
+  overflow-wrap: anywhere;
+}
+.explore-label {
+  padding: 12px 14px 0;
+}
+.explore-label > strong {
+  font-size: 16px;
+}
+.explore-label span {
+  color: var(--muted);
+  font-size: 12px;
+}
+.explore-label svg {
+  width: 15px;
+  color: var(--green);
+}
+.explore-grid .card > [data-slot='button'] {
+  margin: auto 12px 12px;
+}
+.explore-grid .explore-image {
+  padding: 0;
+  border-radius: 0;
+  width: 100%;
+  display: block;
+}
+.explore-grid img,
+.explore-original img,
+.explore-grid video,
+.explore-original video {
+  display: block;
+  width: 100%;
+  height: auto;
+  object-fit: contain;
+  background: var(--soft);
+}
+.explore-original {
+  overflow: hidden;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+}
+.explore .mobile :is(img, video),
+.explore-original :is(img, video) {
+  max-height: 52dvh;
+}
+.explore-footer {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.explore-footer button.plain {
+  font-size: 13px;
+}
+.explore-back {
+  margin-bottom: 6px;
+  flex-wrap: wrap;
+}
+.explore-back strong {
+  font-size: 13px;
+}
+@media (max-width: 740px) {
+  .explore-grid {
+    gap: 10px;
+  }
+  .explore-grid.desktop {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .explore-label {
+    padding: 10px 10px 0;
+  }
+  .explore-grid .card > [data-slot='button'] {
+    margin: auto 8px 8px;
+  }
+  .explore-tools .seg button {
+    padding-inline: 10px;
+  }
+  .explore-tools .devices button.icon {
+    padding: 6px;
+  }
+}
+.explore-title button.plain {
+  font-size: 13px;
+  padding-block: 2px;
+}
+@media (max-width: 740px) {
+  .review.explore {
+    gap: 10px;
+    padding-block: 12px 24px;
+  }
+  .explore-title h2 {
+    font-size: 16px;
+    line-height: 1.35;
+    letter-spacing: -0.02em;
+  }
+}
+.approach-lead {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  background: var(--soft);
+  border-radius: 12px;
+  font-size: 13px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.approach-lead svg.team-face {
+  width: 36px;
+  height: 36px;
+}
+.approach-lead p {
+  margin-top: 3px;
+  font-size: 12px;
+}
+.approach-lead strong,
+.approach-notes strong {
+  color: var(--text);
+}
+.approach-lead button {
+  color: var(--text);
+}
+.approach-row textarea {
+  min-height: 56px;
+  field-sizing: content;
+  max-height: 165px;
+}
+.approach-notes {
+  margin-top: 7px;
+  padding-left: 12px;
+  border-left: 2px solid var(--line);
+  display: grid;
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
+.approach-notes button.plain {
+  font-size: 13px;
+  text-decoration: underline;
+}
+.approach-error {
+  color: var(--accent);
+}
+@media (max-width: 640px) {
+  .approach-lead {
+    grid-template-columns: 36px minmax(0, 1fr);
+  }
+  .approach-lead button {
+    grid-column: 1/-1;
+  }
+}

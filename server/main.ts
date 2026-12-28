@@ -46,6 +46,12 @@ if (demo) {
     await example(store, kind)
   }
 } else await store.sample()
+const wake = () =>
+  void store.autonomy
+    .tick()
+    .catch((error) => console.warn('Autonomy scheduling failed.', error.message))
+wake()
+setInterval(wake, 5000).unref()
 serve({ fetch: api(store, port).fetch, port, hostname: '127.0.0.1' }, () =>
   console.log('Slopworks → http://127.0.0.1:' + port),
 )

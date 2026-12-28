@@ -106,6 +106,26 @@ export function sources(p: Project, sha: string) {
   return files
 }
 
+// For repository builds Atlas gets bounded excerpts from the filtered tree.
+// Only Mika receives a runnable archive, and only on a workspace task.
+export function studioSources(p: Project, sha: string) {
+  if (!p.repository) return sources(p, sha)
+  const { files } = inventory(tree(p.path, sha))
+  const allowed = files.filter((f) => writable(p, f))
+  const paths = [p.entry, ...allowed.filter((f) => f !== p.entry)]
+    .filter((f) => allowed.includes(f))
+    .slice(0, 12)
+  if (!paths.length) throw Error('Missing permitted source context for the lead.')
+  return Object.fromEntries(
+    paths.map((f) => [
+      f,
+      blob(p.path, sha, f)
+        .toString()
+        .slice(0, Math.floor(60000 / paths.length)),
+    ]),
+  )
+}
+
 function modes(path: string, sha: string) {
   return new Map(
     command(path, ['ls-tree', '-rz', sha])

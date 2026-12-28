@@ -1930,3 +1930,151 @@ dialog:has(.profile-editor) {
   text-decoration: underline;
   font-weight: 600;
 }
+
+/* Studio profiles */
+.team-roster {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+button.team-member {
+  display: grid;
+  gap: 10px;
+  position: relative;
+  text-align: left;
+  white-space: normal;
+  justify-items: start;
+  justify-content: stretch;
+  align-content: start;
+  font-size: 13px;
+  font-weight: 450;
+  background: var(--soft);
+  padding: 16px;
+  border-radius: 14px;
+  overflow-wrap: anywhere;
+}
+button.team-member:hover {
+  background: var(--hover);
+}
+.team-member > svg:last-child {
+  position: absolute;
+  right: 14px;
+  top: 14px;
+  color: var(--muted);
+  width: 15px;
+}
+.team-member span {
+  display: block;
+}
+.team-member b {
+  font-weight: 680;
+  font-size: 16px;
+}
+.team-member small,
+.team-lineup small {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+}
+.team-member small {
+  margin-top: 5px;
+}
+.team-member svg.team-face,
+.team-form svg.team-face {
+  width: 64px;
+  height: 64px;
+}
+.team-form {
+  gap: 12px;
+}
+.team-form textarea {
+  min-height: 80px;
+}
+.team-form label {
+  min-width: 0;
+}
+.team-preview,
+.team-lineup {
+  border-radius: 12px;
+  background: var(--soft);
+  font-size: 13px;
+  padding: 10px 14px;
+}
+.team-lineup summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  padding: 5px 0;
+}
+.team-lineup summary::after {
+  content: '+';
+  margin-left: auto;
+  color: var(--muted);
+}
+.team-lineup details[open] summary::after {
+  content: '−';
+}
+.team-lineup svg.team-face {
+  width: 36px;
+  height: 36px;
+}
+.team-lineup p,
+.team-preview p {
+  margin-block: 8px;
+  overflow-wrap: anywhere;
+}
+.team-faces {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+.team-faces svg.team-face {
+  width: 23px;
+  height: 23px;
+}
+.team-faces svg + svg {
+  margin-left: -5px;
+}
+.identity button.studio-summary {
+  padding: 0;
+  vertical-align: middle;
+  max-width: 100%;
+  gap: 5px;
+}
+.studio-summary > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@media (max-width: 760px) {
+  .team-roster {
+    grid-template-columns: 100%;
+    gap: 8px;
+  }
+  button.team-member {
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    padding: 12px 32px 12px 12px;
+  }
+  .team-member svg.team-face {
+    width: 52px;
+    height: 52px;
+  }
+  .team-faces svg.team-face {
+    width: 20px;
+    height: 20px;
+  }
+}
+@media (max-height: 550px) {
+  .identity p:has(.studio-summary) {
+    display: block;
+    font-size: 12px;
+  }
+}
+
+@media (max-height: 450px) and (min-width: 540px) {
+  .identity:has(.studio-summary) .project-icon {
+    display: none;
+  }
+}

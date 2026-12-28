@@ -51,6 +51,10 @@ export async function harness(routine = false, app = false) {
     images: 0,
     repositories: ['test/trails', 'test/second', 'test/third'],
   }
+  // Miniflare indexes asset names at startup. A later build replaces those
+  // files, so serve the same snapshot for the lifetime of this preview.
+  const assets = join(root, 'assets')
+  cpSync('dist', assets, { recursive: true })
   const mf = new Miniflare(
     convertV4MiniflareOptions({
       host: '127.0.0.1',
@@ -82,7 +86,7 @@ export async function harness(routine = false, app = false) {
         ...(routine ? { CLAUDE_ROUTINE_ID: 'trig_Test', CLAUDE_ROUTINE_TOKEN: 'trigger' } : {}),
       },
       assets: {
-        directory: './dist',
+        directory: assets,
         binding: 'ASSETS',
         run_worker_first: true,
         assetConfig: { html_handling: 'none' },

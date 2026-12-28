@@ -1,3 +1,4 @@
+import { Roster } from './Teammates'
 import { ClaudeCloud } from './ClaudeCloud'
 import { useState, useEffect } from 'react'
 import { Bot, Check, Copy, Laptop, Plus, Server, ShieldCheck } from 'lucide-react'
@@ -126,6 +127,7 @@ export function Agents({ state, send, sending, request, refresh }: Props) {
     )
   return (
     <>
+      {(!preview || state.studioAvailable) && <Roster state={state} refresh={refresh} />}
       {personal && (
         <section className="card project">
           <div className="between flex-wrap gap-3">
@@ -351,7 +353,7 @@ export function Agents({ state, send, sending, request, refresh }: Props) {
             </label>
             {!preview && (
               <label>
-                Parallel jobs across projects
+                {cloud ? 'Parallel jobs across projects' : 'Parallel jobs'}
                 <NativeSelect
                   name="parallel"
                   value={limit}
@@ -368,8 +370,9 @@ export function Agents({ state, send, sending, request, refresh }: Props) {
           </div>
           {!preview && (
             <p>
-              One objective per project. Extra projects wait in the queue until a slot opens.
-              Lowering the limit lets current runs finish.
+              One objective per project.{' '}
+              {!cloud && 'Explore and Split can use two slots for one objective. '}
+              Extra jobs wait until a slot opens. Lowering the limit lets current runs finish.
             </p>
           )}
           {selectedMachine && selectedMachine.slots < limit && (

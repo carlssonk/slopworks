@@ -61,9 +61,21 @@ pnpm runner connect
 
 The CLI stores only the Worker origin, runner credential and Access service token in `~/.config/slopworks/runner.json` with mode 0600. The official CLIs handle provider sign-in. Use a dedicated OS account on shared hosts. No inbound port is required. To restart, use `pnpm runner start` under the same user. Run that command with a process supervisor if you want automatic restarts. To unpair, disconnect from Agents, revoke the Access token and remove the local file.
 
+### Studio for browser projects
+
+Use matching versions of the Worker, the job runner (Actions or container image) and the paired client. In **Agents**, select a paired Codex or Claude Code builder, or Claude Code Cloud. Filtered repository access requires Claude Code Cloud. Turn visual review off or select the same agent and machine. In **New objective**, select a browser project and choose **Studio**. Solo remains the default.
+
+Under **Studio team**, each role can follow the saved builder setting or use a compatible login on the same runner. A paired runner advertising both Codex and Claude Code can use one for implementation and the other for code review. Switching machines requires reselecting any pinned logins. A Claude Code Cloud team stays on the routine. The visual task keeps its own configured connection. [Customize your team](../docs/guide.md#customize-your-team)
+
+Keep the runner online through review. Studio holds a machine slot and dispatches one task at a time. Budget a separate call for the Atlas brief, Mika's build, demo planning, Scout's code review and any enabled image review. One correction can repeat the build, checks and reviews. Only the builder receives a repository workspace. Briefs and code reviews use the existing virtual `verification.json` array with one object. Image review uses `visual.json` in a separate task.
+
+Approval waits for passing checks and all configured reviews on the same commit. **Retry verification** restores the saved candidate and can use any remaining correction. A timeout after dispatch consumes the allowance. Restore the original connections before retrying.
+
+[Local harness tests](../docs/studio-roadmap.md#hosted-harness-validation--27-december-2026) use scripted providers. Live deployment and existing saved Claude routines still need validation.
+
 ### Capacity and cost
 
-Set **Agents → Parallel jobs across projects** to 1–3 (default 1). The personal runner advertises up to three builder slots by default. To cap a particular machine, start it with `SLOPWORKS_SLOTS=2 pnpm runner start`. Restart older one-slot runners once to pick up the new default. Agents shows each machine’s actual capacity. Verification still occupies a cloud slot after the personal builder is free.
+Set **Agents → Parallel jobs across projects** to 1–3 (default 1). The personal runner advertises up to three builder slots by default. To cap a particular machine, start it with `SLOPWORKS_SLOTS=2 pnpm runner start`. Restart older one-slot runners once to pick up the new default. Agents shows each machine’s actual capacity. In Solo, verification still occupies a cloud slot after the personal builder is free.
 
 Each project can have one objective in progress or awaiting review. When capacity is full, other projects queue automatically without starting a sandbox. The queue retains the selected agent, time limit and base commit. A paused or unavailable runner holds its queued work until it returns. Disconnecting it fails that work without switching providers. Approved publications take priority over queued builds. See [parallel execution](../docs/guide.md#parallel-execution).
 
@@ -79,7 +91,7 @@ The runner checks subscription sign-in before each task. A recognized login or u
 
 In **Agents**, select a paired subscription or Claude Code Cloud under **Visual reviewer** and save. For Claude, copy the current **Task instructions** into the scheduled task before enabling it. For a paired runner, keep the selected CLI signed in. No additional key is needed.
 
-This adds one independent task after successful verification. It shares a PNG containing screenshots and sampled recording frames, the goal, criteria and feedback. Keep sensitive data out of recorded projects. The reviewer returns only a virtual `visual.json` assessment. Its three-minute deadline is separate from build time. The review stays available if the task fails. **Visual corrections** defaults to **Report only**. Opting into **Repair clear defects once** allows one additional builder task with the flagged screenshot, a fresh verification job and a second visual review. These use your existing agent settings and count toward usage. No new credentials or callback changes are required. [Reading visual findings](../docs/guide.md#visual-review)
+In Solo, this adds one independent task after successful verification. It shares a PNG containing screenshots and sampled recording frames, the goal, criteria and feedback. Keep sensitive data out of recorded projects. The reviewer returns only a virtual `visual.json` assessment. Its three-minute deadline is separate from build time. The review stays available if the task fails. **Visual corrections** defaults to **Report only**. Opting into **Repair clear defects once** allows one additional builder task with the flagged screenshot, a fresh verification job and a second visual review. These use your existing agent settings and count toward usage. No new credentials or callback changes are required. [Reading visual findings](../docs/guide.md#visual-review)
 
 ### Visual preferences
 

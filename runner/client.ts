@@ -47,19 +47,31 @@ export async function listen(
 ) {
   const active = new Map<string, { controller: AbortController; task: Promise<void> }>()
   async function run(id: string, controller: AbortController) {
-    const { agent, packet, deadline }: { agent: PersonalAgent; packet: Packet; deadline: number } =
-      await (await post(c, 'claim', { id })).json()
+    const {
+      agent,
+      packet,
+      deadline,
+      stage,
+    }: { stage?: string; agent: PersonalAgent; packet: Packet; deadline: number } = await (
+      await post(c, 'claim', { id })
+    ).json()
     const timer = setTimeout(() => controller.abort(), Math.max(1, deadline - Date.now()))
     try {
       if (!info.agents.includes(agent)) throw new Error('Missing subscription login.')
       const visual = packet.editable.length === 1 && packet.editable[0] === 'visual.json'
       const proof = packet.editable.length === 1 && packet.editable[0] === 'verification.json'
+      if (((stage === 'brief' || stage === 'review') && !proof) || (stage === 'visual' && !visual))
+        throw Error('Unexpected Studio packet scope.')
       console.log(
-        (visual
-          ? 'Reviewing screenshots with '
-          : proof
-            ? 'Planning verification with '
-            : 'Building with ') +
+        (stage === 'brief'
+          ? 'Preparing brief with '
+          : stage === 'review'
+            ? 'Reviewing code with '
+            : visual
+              ? 'Reviewing screenshots with '
+              : proof
+                ? 'Planning verification with '
+                : 'Building with ') +
           agent +
           '…',
       )
@@ -67,11 +79,13 @@ export async function listen(
       controller.signal.throwIfAborted()
       await post(c, 'complete', { id, edits })
       console.log(
-        visual
-          ? 'Visual review sent.'
-          : proof
-            ? 'Verification plan sent.'
-            : 'Edits sent for verification.',
+        stage === 'brief' || stage === 'review'
+          ? 'Studio response sent.'
+          : visual
+            ? 'Visual review sent.'
+            : proof
+              ? 'Verification plan sent.'
+              : 'Edits sent for verification.',
       )
     } catch (error) {
       const message = (error as Error).message
