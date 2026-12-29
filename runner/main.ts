@@ -23,6 +23,7 @@ async function main() {
     agents,
     slots,
     native: true,
+    inspect: true,
     name: (process.env.SLOPWORKS_NAME || hostname()).slice(0, 64),
   }
   let connection: Connection

@@ -40,6 +40,9 @@ export function nativeInstructions(p: Project, run: Run) {
     'Work directly in this disposable Git checkout. Inspect the repository, project instructions, tools and tests. Implement the objective using your native tools. Install dependencies if needed, start local servers, inspect results, correct issues and repeat. For visual work discover the project capture utilities and inspect the actual affected scene, including relevant alternate states.',
     'Leave the final changes in the checkout. Slopworks collects the Git delta including new nonignored files, staged changes and commits. Keep only intentional changes. Stop temporary servers. Do not push, publish or deploy. The owner approves publication after independent verification. Submit only reviewable regular UTF-8 files, up to 100 paths, 400000 diff characters and 4000000 replacement characters. Preserve the entry point and independent checks.',
     'Report 1–12 short command summaries with results (240 characters each) and an observation of up to 800 characters explaining what you saw and any gaps. Never invent passing results.',
+    !run.parent && !run.repairReason && !run.repositories && p.runner?.kind === 'browser'
+      ? 'For a visual change, use the project’s own tools to capture the affected scene before editing and after finishing. Save genuine matched PNG screenshots to .git/slopworks-before.png and .git/slopworks-after.png (same camera, viewport, time and state, up to 3 MiB each, 4096px maximum per side). Use real rendered output only. Do not substitute an unrelated menu or fabricate an illustration. If unavailable, explain the gap in your observation.'
+      : '',
     run.screenshots ? originalImage : '',
     run.region
       ? 'The attached After screenshot shows the selected device. The owner marked a rectangle in pixels from the top left. Use it to identify the relevant element.'
@@ -60,7 +63,7 @@ export function nativeInstructions(p: Project, run: Run) {
     run.requirements?.[0]?.manual &&
     p.entry === 'index.html' &&
     p.runner?.kind === 'browser'
-      ? 'For a scene hidden behind menus or inside a canvas, also write a browser ES module to .git/slopworks-scene.js. Slopworks replays it on both commits in an empty body at 1280x720. Export default async function render(seconds) that uses the actual project renderer, appends the visible result and resolves after drawing. The clock is fixed at 60 seconds. Use static imports, including TypeScript for Vite. Reuse camera setup from existing capture tools. Never simulate the requested change. Omit if inapplicable.'
+      ? 'For a scene hidden behind menus or inside a canvas, if you cannot supply matched PNGs, write a browser ES module to .git/slopworks-scene.js. Slopworks replays it on both commits in an empty body at 1280x720. Export default async function render(seconds) that uses the actual project renderer, appends the visible result and resolves after drawing. The clock is fixed at 60 seconds. Use static imports, including TypeScript for Vite. Reuse camera setup from existing capture tools. Never simulate the requested change. Omit if inapplicable.'
       : '',
     p.agentChecks && !p.github && !run.repositories && !run.repairReason
       ? 'Optionally write .git/slopworks-check.json with claim (600 characters), command (array of executable and arguments) and compare (boolean) to propose an independent offline check without installed dependencies.'
@@ -178,10 +181,10 @@ function collect(root: string, start: string): Changes {
   return changes
 }
 
-export async function nativeTask<T>(
+export async function withCheckout<T>(
   source: Checkout[] | Buffer,
   signal: AbortSignal,
-  build: (root: string) => Promise<T>,
+  work: (root: string, rows: Checkout[]) => Promise<T>,
 ) {
   const root = mkdtempSync(join(realpathSync(tmpdir()), 'slopworks-native-'))
   try {
@@ -216,6 +219,18 @@ export async function nativeTask<T>(
       mkdirSync(info, { recursive: true })
       appendFileSync(join(info, 'exclude'), '\nnode_modules/\n')
     }
+    return await work(root, rows)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+}
+
+export async function nativeTask<T>(
+  source: Checkout[] | Buffer,
+  signal: AbortSignal,
+  build: (root: string) => Promise<T>,
+) {
+  return withCheckout(source, signal, async (root, rows) => {
     const result = await build(root)
     signal.throwIfAborted()
     const edits: Changes = Object.create(null)
@@ -228,7 +243,5 @@ export async function nativeTask<T>(
     }
     if (!Object.keys(edits).length) throw Error('No new changes were produced.')
     return { edits, result }
-  } finally {
-    rmSync(root, { recursive: true, force: true })
-  }
+  })
 }

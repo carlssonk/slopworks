@@ -1,10 +1,12 @@
 import {
   originalImage,
   nativeInstructions,
+  withCheckout,
   nativeTask,
   nativeReport,
   type Checkout,
 } from './native.ts'
+import { readCapture, rememberCapture } from './captures.ts'
 import { reportSchema } from './repository.ts'
 import { proposal } from './evidence-schema.ts'
 import { preferenceInstructions } from './preferences.ts'
@@ -45,6 +47,7 @@ export type Builder = ((
     schema?: object,
     encoded?: string,
     retry?: boolean,
+    inspect?: Checkout[] | Buffer,
   ) => Promise<string>
 }
 type Adapter =
@@ -56,6 +59,26 @@ export function codexBuilder(key?: string): Builder {
   return adapterBuilder({ kind: 'codex', key })
 }
 export const codex = codexBuilder()
+
+// Only the discovery pass receives a checkout. Keep verification and critique
+// independent, even when they use the same provider as the builder.
+export function askDiscovery(
+  agent: Builder,
+  prompt: string,
+  signal: AbortSignal,
+  source?: Checkout[] | Buffer,
+) {
+  if (!agent.ask) throw Error('Choose a builder that supports discovery.')
+  return agent.ask(
+    prompt,
+    signal,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    agent.native ? source : undefined,
+  )
+}
 
 export function subscriptionBuilder(agent: PersonalAgent): Builder {
   return adapterBuilder({ kind: 'subscription', agent })
@@ -123,7 +146,7 @@ async function implementNative(
       if (project.agentChecks && !run.repairReason && existsSync(check))
         run.proposal = proposal.parse(JSON.parse(readFileSync(check, 'utf8')))
     }
-    return report
+    return { report, capture: readCapture(root) }
   })
 }
 
@@ -162,7 +185,8 @@ function adapterBuilder(adapter: Adapter): Builder {
         run,
         project,
       )
-      run.builderReport = result
+      run.builderReport = result.report
+      rememberCapture(run, result.capture)
       return edits
     }
     const { prompt, editable, files } = buildPacket(...args)
@@ -238,7 +262,19 @@ function adapterBuilder(adapter: Adapter): Builder {
     adapter.kind === 'codex' || (adapter.kind === 'subscription' && adapter.agent !== 'Codex Cloud')
   builder.review = (packet, signal) =>
     generate(adapter, packet.prompt, packet.editable, signal, undefined, packet.image)
-  builder.ask = async (prompt, signal, effort, schema, encoded) => {
+  builder.ask = async (prompt, signal, effort, schema, encoded, _retry, inspect) => {
+    if (inspect && builder.native) {
+      return withCheckout(inspect, signal, async (root) => {
+        const text =
+          'You have a disposable Git checkout for investigation. Use native tools to search sources, trace behavior, run commands and inspect the app as needed. Do not implement changes, publish or push. Stop temporary servers. Only your answer is retained.\n' +
+          prompt
+        if (schema)
+          return requestOutput(adapter, text, schema, signal, undefined, encoded, effort, root)
+        return (
+          await generate(adapter, text, [proofFile], signal, undefined, encoded, effort, root)
+        )[proofFile]
+      })
+    }
     if (schema) {
       // Local CLIs can enforce the actual response fields. Keep the virtual
       // file protocol for custom commands and the legacy cloud transport.
@@ -356,6 +392,7 @@ async function generate(
   image?: string,
   encoded?: string,
   effort?: Run['effort'],
+  workspace?: string,
 ) {
   const schema = {
     type: 'object',
@@ -376,7 +413,16 @@ async function generate(
     required: ['edits'],
     additionalProperties: false,
   }
-  const result = await requestOutput(adapter, prompt, schema, signal, image, encoded, effort)
+  const result = await requestOutput(
+    adapter,
+    prompt,
+    schema,
+    signal,
+    image,
+    encoded,
+    effort,
+    workspace,
+  )
   const external = adapter.kind === 'command'
   const agent = adapter.kind === 'subscription' ? adapter.agent : undefined
   let edits

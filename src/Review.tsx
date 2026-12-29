@@ -491,8 +491,10 @@ export function Review({
                     )}
                     {!!scenes?.length && (
                       <p>
-                        Supplemental scenes compare the same view on both commits. Automated checks
-                        and attached frames refer to the original app captures.
+                        {scene?.id === 'capture'
+                          ? 'The agent supplied these screenshots. Check the viewpoint and timing. '
+                          : 'Supplemental scenes compare the same view on both commits. '}
+                        Automated checks and attached frames refer to the original app captures.
                       </p>
                     )}
                     {run.goal.length > 135 && (

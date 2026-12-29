@@ -42,12 +42,15 @@ export type Assignment = {
 
 export function evidence(run: Run) {
   if (!hasMedia(run)) return []
-  return viewsFor(run.recording?.kind).flatMap((view) =>
+  const files = viewsFor(run.recording?.kind).flatMap((view) =>
     ['before', 'after'].flatMap((side) =>
       (hasVideo(run) ? ['png', 'webm'] : ['png']).map((ext) => view + '-' + side + '.' + ext),
     ),
   )
+  if (run.agentCapture) files.push(...captureFiles)
+  return files
 }
+export const captureFiles = ['scene-capture-before.png', 'scene-capture-after.png']
 export const bundle = 'candidate.bundle'
 
 export function evidenceKey(run: Run, file: string) {

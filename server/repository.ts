@@ -24,6 +24,13 @@ export function shareable(path: string) {
     )
 }
 export type Changes = Record<string, string | null>
+const png = z
+  .string()
+  .min(32)
+  .max(4 * 1024 * 1024)
+  .regex(/^[A-Za-z0-9+/]+={0,2}$/)
+export const capturePair = z.strictObject({ before: png, after: png })
+export type CapturePair = z.infer<typeof capturePair>
 export const reportSchema = z.strictObject({
   commands: z.array(z.string().trim().min(1).max(240)).min(1).max(12),
   observation: z.string().trim().min(1).max(800),

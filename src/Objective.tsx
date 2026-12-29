@@ -237,7 +237,11 @@ export function Objective({
           <div className="planning-intro">
             <MessagesSquare />
             <h2>Talk through a change</h2>
-            <p>Ask a question, explore an idea, or describe a task and start it right away.</p>
+            <p>
+              {agent === 'Codex' || agent === 'Claude Code'
+                ? 'Chat can inspect the repository and run tools in a disposable checkout. Start the task when you’re ready to make changes.'
+                : 'Ask a question, explore an idea, or describe a task and start it right away.'}
+            </p>
           </div>
         )}
         <Messages turns={turns} />

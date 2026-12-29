@@ -1,6 +1,8 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
+import { chromium } from 'playwright'
+import { rememberCapture, publishCapture } from '../server/captures.ts'
 import { randomBytes } from 'node:crypto'
 import { workspacePartBytes } from '../server/repository.ts'
 import { tmpdir } from 'node:os'
@@ -60,7 +62,13 @@ if(args.includes('status')){
 }
 const input=fs.readFileSync(0,'utf8')
 const send=output=>claude ? console.log(JSON.stringify({type:'result',structured_output:output})):fs.writeFileSync(args[args.indexOf('-o')+1],JSON.stringify(output))
-if(input.includes('Before implementation')){
+if(input.includes('Discover improvements for the standing goal')){
+ assert(input.includes('disposable Git checkout'))
+ assert(fs.existsSync('index.html'))
+ assert(args.includes(claude?'--dangerously-skip-permissions':'--dangerously-bypass-approvals-and-sandbox'))
+ fs.writeFileSync('discard.txt','discard')
+ send({edits:[{path:'verification.json',content:JSON.stringify([{skip:'already_met'}])}]})
+}else if(input.includes('Before implementation')){
  send({edits:[{path:'verification.json',content:JSON.stringify([{label:'Inspect the scene',interactive:false,manual:true}])}]})
 }else{
  assert(input.includes('disposable Git checkout'))
@@ -68,6 +76,9 @@ if(input.includes('Before implementation')){
  assert(!args.some(a=>['--tools','--disable','--no-subagents','--ignore-user-config','--sandbox','--strict-mcp-config'].includes(a)))
  if(input.includes('Inspect the large fixture')){
    assert.equal(fs.statSync('.capture-test.bin').size,${workspacePartBytes + 1})
+ }
+ if(input.includes('.git/slopworks-before.png')&&!fs.existsSync('color.js')){
+   for(const side of ['before','after'])fs.copyFileSync(__dirname+'/'+side+'.png','.git/slopworks-'+side+'.png')
  }
  if(fs.existsSync('trails')){
    assert(fs.existsSync('second/index.html'))
@@ -180,6 +191,88 @@ test('linked workspaces use the pinned contents, enforce read-only edits and cle
   assert(!existsSync(cwd))
 })
 
+async function connectRunner(h: Awaited<ReturnType<typeof harness>>, paired: boolean) {
+  const controller = new AbortController()
+  let loop: Promise<void> | undefined
+  if (paired) {
+    const info = {
+      agents: ['Claude Code' as const],
+      slots: 1,
+      name: 'Native',
+      native: true,
+      inspect: true,
+    }
+    const { code } = await h.api('runners/pair', {})
+    const { secret } = await (await post({ url: h.url, secret: code }, 'connect', info)).json()
+    const machine = (await h.state()).machines![0]
+    await h.api('settings', {
+      timeout: 5,
+      target: { machine: machine.id, agent: 'Claude Code' },
+    })
+    loop = listen({ url: h.url, secret }, info, controller.signal, undefined, 80)
+  }
+  return { controller, loop }
+}
+
+function discoverySettings(p: { id: string; version?: string }, connection: string) {
+  return {
+    id: crypto.randomUUID(),
+    goal: 'Improve usability when adding a hike.',
+    avoid: 'Do not change existing entries.',
+    projects: [{ id: p.id, version: p.version ?? p.id, files: ['index.html'] }],
+    connection,
+    inputs: [],
+    minutes: 4,
+    calls: 1,
+    retries: 0,
+    objectives: 1,
+    pending: 1,
+    when: 'now',
+    zone: 'Europe/Stockholm',
+    at: '',
+  }
+}
+test('Local discovery uses a native checkout and discards writes', async (t) => {
+  const { dir, repo, base } = fixture(t)
+  fakeCli(t, dir, 'Codex')
+  const store = new Store(join(dir, 'data'))
+  store.state.localAgent = 'Codex'
+  const project = store.add(repo)
+  store.autonomy.control({ action: 'create', settings: discoverySettings(project, 'Codex') })
+  await store.autonomy.tick()
+  assert.match(store.autonomy.data.sessions[0].reason, /already met/)
+  assert.equal(store.state.runs.length, 0)
+  assert.equal(git(repo, 'rev-parse', 'HEAD'), base)
+  assert.equal(git(repo, 'status', '--porcelain'), '')
+})
+for (const paired of [false, true])
+  test(
+    (paired ? 'Paired' : 'Managed') + ' discovery uses a native checkout and discards writes',
+    async (t) => {
+      const { dir } = fixture(t)
+      fakeCli(t, dir, paired ? 'Claude Code' : 'Codex')
+      const h = await harness()
+      t.after(h.close)
+      const { controller, loop } = await connectRunner(h, paired)
+      try {
+        const project = await h.api('projects', { path: 'test/trails' })
+        const base = h.head()
+        await h.api('autonomy', {
+          action: 'create',
+          settings: discoverySettings(project, paired ? 'Claude Code' : 'Cloud agent'),
+        })
+        await h.work(undefined, codexBuilder())
+        const state = await h.state()
+        assert.match(state.autonomy!.sessions[0].reason, /already met/)
+        assert.equal(state.runs.length, 0)
+        assert.equal(h.head(), base)
+      } finally {
+        controller.abort()
+        await loop
+      }
+    },
+  )
+
 for (const { paired, linked } of [
   { paired: false, linked: false },
   { paired: true, linked: false },
@@ -193,21 +286,10 @@ for (const { paired, linked } of [
     async (t) => {
       const { dir } = fixture(t)
       fakeCli(t, dir, paired ? 'Claude Code' : 'Codex')
+      if (!linked) await makePair(dir)
       const h = await harness()
       t.after(h.close)
-      const controller = new AbortController()
-      let loop: Promise<void> | undefined
-      if (paired) {
-        const info = { agents: ['Claude Code' as const], slots: 1, name: 'Native', native: true }
-        const { code } = await h.api('runners/pair', {})
-        const { secret } = await (await post({ url: h.url, secret: code }, 'connect', info)).json()
-        const machine = (await h.state()).machines![0]
-        await h.api('settings', {
-          timeout: 5,
-          target: { machine: machine.id, agent: 'Claude Code' },
-        })
-        loop = listen({ url: h.url, secret }, info, controller.signal, undefined, 80)
-      }
+      const { controller, loop } = await connectRunner(h, paired)
       try {
         const large = paired && !linked
         if (large) {
@@ -252,6 +334,19 @@ for (const { paired, linked } of [
         assert.equal(run.status, 'review', run.error)
         assert.equal(run.native, true)
         assert.equal(run.builderReport?.observation, 'Inspected checkout.')
+        if (!linked) {
+          assert.equal(
+            (await h.state()).scenes?.[run.id]?.[0].id,
+            'capture',
+            run.checks?.join('\n'),
+          )
+          for (const side of ['before', 'after']) {
+            const response = await h.request('media/' + run.id + '/scene-capture-' + side + '.png')
+            assert.equal(response.status, 200)
+            assert.equal(Buffer.from(await response.arrayBuffer()).readUInt32BE(16), 320)
+          }
+          assert(!run.diff!.includes('slopworks-before'))
+        }
         if (paired)
           assert.equal(
             await h.media.head('handoffs/' + h.jobs[0].job + '/workspace-build.tar.gz'),
@@ -313,4 +408,34 @@ test('identical and broken scene proposals leave the original app evidence avail
   assert.match(run.checks!.at(-1)!, /Could not render/)
   assert.ok(existsSync(join(root, 'desktop-before.png')))
   assert.deepEqual(readScenes(dir, run), [])
+})
+
+async function makePair(dir: string) {
+  const browser = await chromium.launch()
+  try {
+    const page = await browser.newPage({ viewport: { width: 320, height: 180 } })
+    for (const side of ['before', 'after']) {
+      await page.setContent('<button>' + side + '</button>')
+      await page.screenshot({ path: join(dir, side + '.png') })
+    }
+  } finally {
+    await browser.close()
+  }
+}
+test('incompatible and identical agent images keep the independent evidence', async (t) => {
+  const { dir } = fixture(t)
+  await makePair(dir)
+  const before = readFileSync(join(dir, 'before.png'), 'base64')
+  const run = {
+    native: true,
+    checks: ['Independent verification'],
+    candidate: 'candidate',
+    base: 'base',
+  } as import('../src/model.ts').Run
+  for (const after of [before, Buffer.from('invalid'.repeat(10)).toString('base64')]) {
+    rememberCapture(run, { before, after })
+    assert.equal(await publishCapture(run, dir, new AbortController().signal), undefined)
+    assert(!existsSync(join(dir, 'scenes.json')))
+    assert.equal(run.checks![0], 'Independent verification')
+  }
 })

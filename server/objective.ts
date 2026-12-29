@@ -113,11 +113,16 @@ export async function refine(
   ask: NonNullable<Builder['ask']>,
   signal: AbortSignal,
   image?: string,
+  native = false,
 ) {
   const { goal, criteria, evidence, interview, answers } = input
-  const context = projectContext(p, base, [input.message, goal].filter(Boolean).join('\n'))
+  const context = native
+    ? undefined
+    : projectContext(p, base, [input.message, goal].filter(Boolean).join('\n'))
   const prompt = [
-    instructions,
+    native
+      ? 'Investigate the pinned project to inform your answer. Read its guidance, cite relevant paths and make no project edits. Follow the supplied response schema.'
+      : instructions,
     image ? originalImage : '',
     ...(input.message
       ? [
@@ -147,12 +152,20 @@ export async function refine(
       observedApp: p.observation,
       visible: p.visible,
       guidance: guidance(p, base),
-      editable: context.editable,
-      projectMap: context.plan,
-      readOnly: context.readOnly,
+      editable: context?.editable,
+      projectMap: context?.plan,
+      readOnly: context?.readOnly,
     }),
   ].join('\n')
-  const raw = await ask(prompt, signal, undefined, input.message ? chatSchema : draftSchema, image)
+  const raw = await ask(
+    prompt,
+    signal,
+    undefined,
+    input.message ? chatSchema : draftSchema,
+    image,
+    undefined,
+    native ? [{ path: p.path, start: base }] : undefined,
+  )
   signal.throwIfAborted()
   if (input.message) {
     try {

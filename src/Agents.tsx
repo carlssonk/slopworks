@@ -256,8 +256,9 @@ export function Agents({ state, send, sending, request, refresh }: Props) {
           )}
           {!preview && (personal || local) && (
             <p>
-              Native builds run in a disposable checkout with command approvals disabled. The agent
-              can use the runner’s tools, files and network. Only connect projects you trust.
+              Native builds, local planning and supported discovery sessions use disposable
+              checkouts with command approvals disabled. The agent can use the runner’s tools, files
+              and network. Only connect projects you trust.
             </p>
           )}
           {choice.includes('Cloud') && (

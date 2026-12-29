@@ -1,3 +1,4 @@
+import { publishCapture, rememberCapture } from '../server/captures.ts'
 import { nativeInstructions, type Checkout } from '../server/native.ts'
 import { hasMedia } from '../src/verification.ts'
 import { pinned } from '../server/links.ts'
@@ -9,7 +10,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { git, validateChanges, validateProject } from '../server/git.ts'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { buildPacket, type Builder } from '../server/builder.ts'
+import { askDiscovery, buildPacket, type Builder } from '../server/builder.ts'
 import { measured, reports } from '../server/meter.ts'
 import { extractMoment } from '../server/providers/moment.ts'
 import { produce } from '../server/pipeline.ts'
@@ -264,6 +265,15 @@ export async function executeJob(options: Options) {
       (async () => {
         throw new Error('Select a personal runner in Agents or configure a managed builder.')
       })
+    const inspection =
+      run.discovering && run.repositories
+        ? pinned(project, run).map(({ repo, rev }) => ({
+            key: rev.key,
+            path: paths.get(rev.id)!,
+            start: rev.base,
+            readOnly: repo.readOnly,
+          }))
+        : undefined
     if (run.target) {
       async function handoff(
         stage: NonNullable<typeof job.stage>,
@@ -336,11 +346,22 @@ export async function executeJob(options: Options) {
           args[5]?.checkouts,
         )
         run.builderReport = reportSchema.parse(output.report)
+        rememberCapture(run, output.capture)
         return checkedChanges(p, output.edits, run.native)
       }
       builder.native = run.native
       if (run.discovering)
-        builder.ask = async (prompt) => (await handoff('discover', prompt))[proofFile]
+        builder.ask = async (prompt) =>
+          (
+            await handoff(
+              'discover',
+              prompt,
+              undefined,
+              run.native ? run.base : undefined,
+              undefined,
+              inspection,
+            )
+          )[proofFile]
       else if (!job.verificationRetry || job.requirements)
         builder.ask = async (prompt) =>
           (await handoff(run.phase === 'criteria' ? 'criteria' : 'plan', prompt))[proofFile]
@@ -369,7 +390,12 @@ export async function executeJob(options: Options) {
     if (run.discovering) {
       if (!discovery || !builder.ask)
         throw Error('Select a hosted connection that supports discovery.')
-      const raw = await builder.ask(discovery, signal)
+      const raw = await askDiscovery(
+        builder,
+        discovery,
+        signal,
+        run.target ? undefined : (inspection ?? [{ path: root, start: run.base }]),
+      )
       clearInterval(poll)
       await call('discovered', 'POST', { raw, stats: reports(usage) })
       return
@@ -446,6 +472,10 @@ export async function executeJob(options: Options) {
       await call(bundle, 'PUT', Buffer.from(JSON.stringify(packed)))
     } else if (run.refresh || run.rerecord) await uploadCandidate(bundle)
     for (const name of evidence(run)) await call(name, 'PUT', readFileSync(join(root, name)))
+    if (job.deadline - Date.now() > 30000)
+      run.agentCapture = await publishCapture(run, root, signal, (name, data) =>
+        call(name, 'PUT', data),
+      )
     // Never consume the time needed to submit the verified commit for optional evidence.
     const remaining = job.deadline - Date.now() - 25000
     const sheet =
@@ -470,6 +500,7 @@ export async function executeJob(options: Options) {
       feature: run.feature,
       repaired: run.repaired,
       builderReport: run.builderReport,
+      agentCapture: run.agentCapture,
     })
   } catch (error) {
     const message = signal.aborted

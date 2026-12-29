@@ -1,6 +1,6 @@
 # Milestone evidence
 
-28 December 2026 · [Current plan](../PLAN.md) · [User guide](guide.md) · [Retired experiments](studio-roadmap.md)
+29 December 2026 · [Current plan](../PLAN.md) · [User guide](guide.md) · [Retired experiments](studio-roadmap.md)
 
 All new work uses one candidate and one owner decision. Previous milestones included several dispatch models that have since been removed. The current checks below cover what remains.
 
@@ -9,6 +9,15 @@ All new work uses one candidate and one owner decision. Previous milestones incl
 Use `pnpm verify` to check TypeScript, build the production frontend, bundle the Worker and run the integration suite.
 
 The offline suite uses temporary Git repositories, actual branch checks, Chromium, a local Worker with D1 and R2, and pushes to disposable Git remotes. Providers and external services use controlled responses. The earlier M4 pilot included human judgments. Its private evidence and the latest disposable captures stay outside version control.
+
+The [live CLI check](../tests/native-live.ts) is optional and consumes subscription usage. It runs with full CLI access in a disposable copy of Trail log. Sign in to the provider first and install Playwright Chromium. Run either phase with `Codex` or `"Claude Code"` as the last argument.
+
+```sh
+pnpm exec tsx tests/native-live.ts plan Codex
+pnpm exec tsx tests/native-live.ts build "Claude Code"
+```
+
+Planning must return the generated project probe value without starting a task. The build must reach Review with only the requested file changed and a pair of different screenshots. Both phases check that the source checkout is clean and its branch is unchanged. These checks cover local provider execution. They do not launch hosted jobs or publish a candidate.
 
 The [phone walkthrough](../tests/outcomes.test.ts) follows one project through discovery, review, follow-up and insights. The [upgrade tests](../tests/history.test.ts) exercise saved local and hosted reviews, legacy permissions and rejection of obsolete requests.
 
@@ -38,11 +47,21 @@ An empty field failed native validation. Spaces reached the handler, which alrea
 
 These single observations include Git and browser verification with scripted responses. They do not measure live discovery, creative diversity, networked gameplay, model speed, owner preference, review effort or actual cost. No changes were applied to the source project.
 
+## Hosted browser checks on 29 December 2026
+
+Release `37bf14b` ran two heading changes on the same disposable Trail log commit. The tests entered through the production queue and stopped at Review. Paired Codex used a native checkout. Claude Code Cloud used the project's configured snapshot before its connection was retested. Each candidate changed one line. The production AMD64 container ran Chromium, completed all three scenario steps on both revisions and produced different before and after screenshots at 1280 × 580 and 390 × 844. All eight WebM files played through to the end. The branch head stayed unchanged.
+
+After refreshing the scheduled task instructions, an authenticated connection test reported workspace version 1. A separate Colorpress run then used Claude Code Cloud with a full repository checkout, changed only the requested footer text, and reached Review. Desktop and mobile screenshots differed as expected, all four recordings played through and the branch head stayed unchanged.
+
+The first dispatch failed before the runner claimed a job. A retry reached Review. A cold start also exceeded the runner’s 15-second polling timeout. The local follow-up allows up to 45 seconds for idle polls and keeps the existing limit during active work. The after recordings include additional checks and run longer than the originals. Compare the same interaction when reviewing motion.
+
+These trials did not exercise owner sign-in, publication, managed API billing or agent-supplied screenshots in production. The latter are covered by the local live checks and the hosted test harness.
+
 ## Earlier hosted build checks
 
 Both Worker configurations passed dry runs. A synthetic upgrade preserved the existing database and bucket, added the timer to the generated configuration and left an existing private file alone on a second invocation. For an existing installation, [add the trigger explicitly](../cloud/personal.md#hosted-schedules).
 
-The Dockerfile passed its static check. Local Linux tests used the current source on cached dependency images. Node 24 loaded the job entrypoint on ARM64 and emulated x86-64. Headless Chromium inspected a test page on native ARM64. Chromium crashed under x86 emulation. The local Docker kernel policy denied Bubblewrap user namespaces. Slopworks reported a setup error before accepting any CLI evidence. The offline image build could not download system packages. A clean image build, native deployment tests and successful Linux command isolation remain open.
+The Dockerfile passed its static check. Local Linux tests used the source on cached dependency images. Node 24 loaded the job entrypoint on ARM64 and emulated x86-64. Headless Chromium inspected a test page on native ARM64. Chromium crashed under x86 emulation. The local Docker kernel policy denied Bubblewrap user namespaces. Slopworks reported a setup error before accepting any CLI evidence. The offline image build could not download system packages. A clean image build and successful Linux command isolation remain open.
 
 ## Reproduce the offline validation
 

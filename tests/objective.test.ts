@@ -410,12 +410,15 @@ if(args.includes('status')){
 }
 const input=fs.readFileSync(0,'utf8')
 const prompt=${claude}?JSON.parse(input).message.content[0].text:input
-const schema=JSON.parse(${claude}?args[args.indexOf('--json-schema')+1]:fs.readFileSync('schema.json','utf8'))
+const schema=JSON.parse(${claude}?args[args.indexOf('--json-schema')+1]:fs.readFileSync(args[args.indexOf('--output-schema')+1],'utf8'))
 const reviewing=prompt.includes('Independently attempt')
 const png=${claude}?JSON.parse(input).message.content[1]?.source.data:args.includes('--image')?fs.readFileSync(args[args.indexOf('--image')+1]).toString('base64'):undefined
 if(reviewing)assert.equal(png,undefined)
 else {
   assert.match(prompt,/original desktop and mobile/)
+  assert(fs.existsSync('.git'))
+  assert(args.includes(${claude}?'--dangerously-skip-permissions':'--dangerously-bypass-approvals-and-sandbox'))
+  fs.writeFileSync('scratch-local.txt','discard')
   assert.match(png,/^iVBOR/)
   assert.equal(png.length,${expected.length})
 }
@@ -430,7 +433,7 @@ if(!reviewing) {
   assert.equal(schema.properties.defect,undefined)
 }
 if(${claude})console.log(JSON.stringify({type:'result',structured_output:result}))
-else fs.writeFileSync('result.json',JSON.stringify(result))
+else fs.writeFileSync(args[args.indexOf('-o')+1],JSON.stringify(result))
 `,
       { mode: 0o700 },
     )

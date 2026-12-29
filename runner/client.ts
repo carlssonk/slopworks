@@ -1,15 +1,28 @@
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { PersonalAgent } from '../src/model.ts'
-import { pairedNative, personalEdits, type Packet } from '../server/builder.ts'
+import {
+  askDiscovery,
+  subscriptionBuilder,
+  pairedNative,
+  personalEdits,
+  type Packet,
+} from '../server/builder.ts'
 import { reports, trackRequest } from '../server/meter.ts'
 
 export type Connection = { url: string; secret: string; access?: { id: string; secret: string } }
-export type Info = { native?: boolean; name: string; agents: PersonalAgent[]; slots: number }
+export type Info = {
+  inspect?: boolean
+  native?: boolean
+  name: string
+  agents: PersonalAgent[]
+  slots: number
+}
 export async function post(
   c: Connection,
   step: string,
   body: object,
   retry = 0,
+  signal?: AbortSignal,
 ): Promise<Response> {
   const headers = new Headers({
     Authorization: 'Bearer ' + c.secret,
@@ -19,12 +32,20 @@ export async function post(
     headers.set('CF-Access-Client-Id', c.access.id)
     headers.set('CF-Access-Client-Secret', c.access.secret)
   }
+  let payload = body
+  // Earlier Workers strictly validate presence JSON. Advertise optional
+  // capabilities in a header they can ignore during rolling upgrades.
+  if ((step === 'connect' || step === 'poll') && 'inspect' in body) {
+    const { inspect, ...presence } = body
+    if (inspect === true) headers.set('X-Slopworks-Inspect', '1')
+    payload = presence
+  }
   const response = await fetch(c.url + '/jobs/personal/' + step, {
     method: 'POST',
     headers,
-    body: JSON.stringify(body),
+    body: JSON.stringify(payload),
     redirect: 'error',
-    signal: AbortSignal.timeout(step === 'workspace' ? 180000 : 15000),
+    signal: signal ?? AbortSignal.timeout(step === 'workspace' ? 180000 : 15000),
   })
   if (
     response.status === 409 &&
@@ -32,7 +53,7 @@ export async function post(
     (await response.json()).error === 'Review changed. Refresh and retry.'
   ) {
     await sleep(100 * (retry + 1))
-    return post(c, step, body, retry + 1)
+    return post(c, step, body, retry + 1, signal)
   }
   if (!response.ok) throw new Error('Runner ' + step + ' failed (' + response.status + ').')
   return response
@@ -61,15 +82,35 @@ export async function listen(
     try {
       if (!info.agents.includes(agent)) throw new Error('Missing subscription login.')
       if (packet.workspace) {
-        if (!info.native || (stage !== 'build' && stage !== 'repair'))
+        const discovering = stage === 'discover' && info.inspect && agent !== 'Codex Cloud'
+        if (!info.native || (!discovering && stage !== 'build' && stage !== 'repair'))
           throw Error('Unexpected repository request.')
         const archive = Buffer.from(await (await post(c, 'workspace', { id })).arrayBuffer())
+        if (discovering) {
+          const abort = AbortSignal.any([signal, controller.signal])
+          const answer = await trackRequest(usage, () =>
+            askDiscovery(subscriptionBuilder(agent), packet.prompt, abort, archive),
+          )
+          abort.throwIfAborted()
+          await post(c, 'complete', {
+            id,
+            edits: { 'verification.json': answer },
+            stats: reports(usage),
+          })
+          return
+        }
         const { edits, result } = await trackRequest(usage, () =>
           pairedNative(agent, packet, archive, AbortSignal.any([signal, controller.signal])),
         )
         controller.signal.throwIfAborted()
         signal.throwIfAborted()
-        await post(c, 'complete', { id, edits, report: result, stats: reports(usage) })
+        await post(c, 'complete', {
+          id,
+          edits,
+          report: result.report,
+          capture: result.capture,
+          stats: reports(usage),
+        })
         console.log('Repository changes sent for verification.')
         return
       }
@@ -121,8 +162,11 @@ export async function listen(
           info.agents = refresh()
           lastRefresh = Date.now()
         }
+        // An idle poll can start a queued Cloudflare container. Allow a cold
+        // start while keeping the shorter cancellation checks for active work.
+        const poll = AbortSignal.any([signal, AbortSignal.timeout(active.size ? 15000 : 45000)])
         const data: { waiting: string[]; active: string[] } = await (
-          await post(c, 'poll', info)
+          await post(c, 'poll', info, 0, poll)
         ).json()
         lastContact = Date.now()
         for (const [id, entry] of active)
@@ -137,6 +181,7 @@ export async function listen(
           active.set(id, { controller, task })
         }
       } catch (error) {
+        if (signal.aborted) break
         if (/\(40[13]\)/.test((error as Error).message)) throw error
         if (Date.now() - lastContact > 30000)
           for (const entry of active.values()) entry.controller.abort()

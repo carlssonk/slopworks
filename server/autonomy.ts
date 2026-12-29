@@ -10,7 +10,8 @@ import {
 } from '../src/model.ts'
 import { dismissGroup } from './backlog.ts'
 import { measured } from './meter.ts'
-import { codex, subscriptionBuilder, type Builder } from './builder.ts'
+import type { Checkout } from './native.ts'
+import { askDiscovery, codex, subscriptionBuilder, type Builder } from './builder.ts'
 import { rotateSources } from './source-scope.ts'
 import { projectContext } from './project-map.ts'
 import { checkSnapshotCapacity, clean, guidance, validateProject } from './git.ts'
@@ -58,10 +59,12 @@ async function discover(
   const scope =
     plan.mode === 'wildcard' ? { ...p, editable: rotateSources(p.editable, session) } : p
   if (p.linked?.length) {
+    const checkouts: Checkout[] = []
     const inputs = discoveryInputs(
       repoNames(p).map((repo) => {
         const { base } = clean(repo.path)
         checkSnapshotCapacity(validateProject(repo, base))
+        checkouts.push({ path: repo.path, start: base, key: repo.key })
         const project =
           plan.mode === 'wildcard'
             ? { ...repo, editable: rotateSources(repo.editable, session) }
@@ -75,7 +78,7 @@ async function discover(
       plan.goal,
     )
     const request = discovery(store.state, plan, p, inputs.files, inputs.guides, inputs.references)
-    const raw = await agent.ask!(request.prompt, signal)
+    const raw = await askDiscovery(agent, request.prompt, signal, checkouts)
     signal.throwIfAborted()
     return request.parse(raw)
   }
@@ -88,7 +91,7 @@ async function discover(
     guidance(p, base),
     p.contextFiles?.length ? readOnly : undefined,
   )
-  const raw = await agent.ask!(request.prompt, signal)
+  const raw = await askDiscovery(agent, request.prompt, signal, [{ path: p.path, start: base }])
   signal.throwIfAborted()
   return request.parse(raw)
 }

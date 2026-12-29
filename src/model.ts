@@ -179,6 +179,7 @@ export type PersonalAgent = 'Codex' | 'Claude Code' | 'Codex Cloud'
 export type Target =
   { machine: string; agent: PersonalAgent } | { machine: 'routine'; agent: 'Claude Code Cloud' }
 export type Machine = {
+  inspect?: boolean
   native?: boolean
   id: string
   name: string
@@ -189,6 +190,7 @@ export type Machine = {
 }
 export const online = (m: Machine) => m.seen > Date.now() - 60000
 export type ClaudeTest = {
+  inspect?: boolean
   native?: boolean
   id: string
   deadline: number
@@ -261,6 +263,7 @@ export interface Run {
   autoEffort?: { risk?: string; recommended?: boolean; replanned?: boolean }
   investigated?: boolean
   native?: boolean
+  agentCapture?: Scene
   sceneModule?: string
   workspaceUsage?: { commands: number; previews: number; failures: number }
   challenge?: { finding: string; check: string; verdict: 'clear' | 'concern' | 'unavailable' }

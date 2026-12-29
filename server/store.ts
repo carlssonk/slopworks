@@ -1,3 +1,4 @@
+import { publishCapture } from './captures.ts'
 import { captureAgentScene } from './agent-scene.ts'
 import { hasMedia, hasVideo } from '../src/verification.ts'
 import { branchStatus, retainLinks, pendingPublication } from './links.ts'
@@ -290,11 +291,11 @@ export class Store {
   async refine(project: string, body: unknown, client: AbortSignal) {
     const input = refineRequest.parse(body)
     const p = this.project(project)
-    const ask = (
+    const planner =
       this.builder === codex && this.state.localAgent
         ? subscriptionBuilder(this.state.localAgent)
         : this.builder
-    ).ask
+    const ask = planner.ask
     const blocked = () =>
       this.autonomy.reserved(project) ||
       atReviewLimit(this.state, project) ||
@@ -333,6 +334,7 @@ export class Store {
         ask,
         signal,
         image,
+        planner.native,
       )
       const now = clean(p.path)
       if (
@@ -790,7 +792,8 @@ export class Store {
             this.save()
           })
       signal.throwIfAborted()
-      if (run.sceneModule) {
+      const capture = deadline - Date.now() > 20000 && (await publishCapture(run, dir, signal))
+      if (!capture && run.sceneModule) {
         // Leave time for cleanup and any independent challenge. A supplemental
         // render shouldn't consume the remaining verification budget.
         const remaining = deadline - Date.now() - (needsChallenge(run) ? 30000 : 5000)

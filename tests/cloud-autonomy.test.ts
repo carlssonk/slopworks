@@ -463,3 +463,37 @@ test('Managed hosted discovery leaves an underfunded suggestion for explicit pro
   assert.equal(inbox(next, p.id)[0].first.idea.run, next.runs[0].id)
   assert.equal(h.head(), next.runs[0].base)
 })
+
+test('compatible Claude discovery can inspect a whole checkout but returns ideas only', async (t) => {
+  const { h, create } = await setup(t, true)
+  await h.api('claude', { action: 'test' })
+  const { id, secret } = h.fires.shift()!
+  for (const step of ['claim', 'complete']) {
+    const response = await fetch(h.url + '/jobs/personal/' + step, {
+      method: 'POST',
+      headers: { 'X-Slopworks-Task': secret, 'Content-Type': 'application/json' },
+      body: JSON.stringify(
+        step === 'claim'
+          ? { id, workspaceVersion: 1, inspect: true }
+          : { id, edits: { 'connection.txt': 'connected' } },
+      ),
+    })
+    assert.equal(response.status, 200)
+  }
+  assert.equal((await h.state()).claude?.test?.inspect, true)
+  await create({ when: 'now' })
+  const before = h.head()
+  const run = h.work().catch((e: Error) => e)
+  const { packet, stage, send, complete } = await claim(h, 0)
+  assert.equal(stage, 'discover')
+  assert(packet.workspace && packet.inspect)
+  const archive = await send('workspace')
+  assert.equal(archive.status, 200)
+  assert.equal(Buffer.from(await archive.arrayBuffer()).readUInt16BE(), 0x1f8b)
+  assert.equal((await send('complete', { edits: { 'index.html': 'unauthorized' } })).status, 400)
+  await complete(report([{ skip: 'already_met' }]))
+  assert.equal(await run, undefined)
+  assert.equal(h.head(), before)
+  assert.equal((await h.state()).runs.length, 0)
+  assert.equal(await h.media.head('handoffs/' + h.jobs[0].job + '/workspace-discover.tar.gz'), null)
+})

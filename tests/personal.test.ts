@@ -490,3 +490,42 @@ test('Checks re-records a legacy review with verifier-only packets and the exact
   await h.work()
   assert.equal(h.head(), original.candidate)
 })
+
+test('runner presence stays compatible with the released Worker across poll conflicts', async (t) => {
+  const calls: string[] = []
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    const step = new URL(url).pathname.split('/').pop()!
+    calls.push(step)
+    // The deployed version accepts only these fields. A new capability must
+    // survive conflict retries without breaking the previous presence schema.
+    assert.deepEqual(JSON.parse(String(init.body)), { ...info, native: true })
+    assert.equal(new Headers(init.headers).get('X-Slopworks-Inspect'), '1')
+    if (calls.length === 2)
+      return Response.json({ error: 'Review changed. Refresh and retry.' }, { status: 409 })
+    return Response.json({})
+  })
+  const connection = { url: 'https://worker.invalid', secret: 'example' }
+  const upgraded = { ...info, native: true, inspect: true }
+  await post(connection, 'connect', upgraded)
+  await post(connection, 'poll', upgraded)
+  assert.deepEqual(calls, ['connect', 'poll', 'poll'])
+})
+
+test('stopping an idle runner cancels a poll waiting for a cold container', async (t) => {
+  const controller = new AbortController()
+  let cancelled = false
+  t.mock.method(
+    globalThis,
+    'fetch',
+    (_url: string, init: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init.signal!.addEventListener('abort', () => {
+          cancelled = true
+          reject(init.signal!.reason)
+        })
+        controller.abort()
+      }),
+  )
+  await listen({ url: 'https://worker.invalid', secret: 'example' }, info, controller.signal)
+  assert(cancelled)
+})

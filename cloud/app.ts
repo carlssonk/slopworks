@@ -45,6 +45,7 @@ import { assessVisual, repairDefect } from '../server/visual.ts'
 import {
   workspacePartBytes,
   workspaceMaxParts,
+  capturePair,
   checkedChanges,
   reportSchema,
 } from '../server/repository.ts'
@@ -79,7 +80,7 @@ import {
 import { retryContext, dismiss } from '../server/retry.ts'
 import { decision } from '../server/decision.ts'
 import { due, read, type Records } from './database.ts'
-import { bundle, evidence, evidenceKey, type Job, type Role } from './protocol.ts'
+import { captureFiles, bundle, evidence, evidenceKey, type Job, type Role } from './protocol.ts'
 import {
   taskHeader,
   taskScope,
@@ -112,7 +113,7 @@ function workspaceKey(job: Job, run: Run, stage = job.stage) {
     job.role === 'build' &&
     (run.repository || run.native) &&
     run.target &&
-    (stage === 'build' || stage === 'repair')
+    (stage === 'build' || stage === 'repair' || (run.discovering && stage === 'discover'))
   )
     return 'handoffs/' + job.id + '/workspace-' + stage + '.tar.gz'
 }
@@ -127,10 +128,7 @@ async function clearHandoffs(media: R2Bucket, jobs: Job[]) {
     await media.delete(keys).catch(() => console.warn('Could not clear private handoffs.'))
 }
 async function clearWorkspace(media: R2Bucket, job: Job, run: Run) {
-  if (run.discovering) {
-    await clearHandoffs(media, [job])
-    return
-  }
+  if (run.discovering) await clearHandoffs(media, [job])
   if (job.role !== 'build' || (!run.repository && !run.native)) return
   if (job.upload) {
     await media
@@ -138,9 +136,11 @@ async function clearWorkspace(media: R2Bucket, job: Job, run: Run) {
       .abort()
       .catch(() => console.warn('Could not abort repository upload.'))
   }
-  const keys = [workspaceKey(job, run, 'build'), workspaceKey(job, run, 'repair')].filter(
-    (key): key is string => !!key,
-  )
+  const keys = [
+    workspaceKey(job, run, 'build'),
+    workspaceKey(job, run, 'repair'),
+    workspaceKey(job, run, 'discover'),
+  ].filter((key): key is string => !!key)
   if (keys.length)
     await media
       .delete(keys)
@@ -162,6 +162,15 @@ const result = z.strictObject({
   stats: z.unknown().optional(),
   sheet: z.unknown().optional(),
   builderReport: reportSchema.optional(),
+  agentCapture: z
+    .strictObject({
+      id: z.literal('capture'),
+      label: z.literal('Agent capture'),
+      width: z.number().int().min(1).max(4096),
+      height: z.number().int().min(1).max(4096),
+      video: z.literal(false),
+    })
+    .optional(),
   feature: featureSchema.optional(),
   repaired: z.boolean().optional(),
   candidate: z.string().regex(/^[a-f0-9]{40}$/),
@@ -188,8 +197,8 @@ function probing(test?: Probe) {
 }
 function publicTest(test?: Probe) {
   if (!test) return
-  const { id, deadline, session, status, error, native } = test
-  return { id, deadline, session, status, error, native }
+  const { id, deadline, session, status, error, native, inspect } = test
+  return { id, deadline, session, status, error, native, inspect }
 }
 function remove(state: Records, job: Job) {
   state.jobs.splice(state.jobs.indexOf(job), 1)
@@ -373,6 +382,11 @@ export function application({ source, authenticate }: Services) {
       occupiedSlots: state.jobs.length,
       reviewer: state.reviewer,
       autoVisualRepair: state.autoVisualRepair,
+      scenes: Object.fromEntries(
+        state.runs.flatMap((r) =>
+          r.agentCapture && r.checks?.length && hasMedia(r) ? [[r.id, [r.agentCapture]]] : [],
+        ),
+      ),
       runs: state.runs.map((run) => {
         const job = state.jobs.find((j) => j.run === run.id && j.role === 'build')
         if (!job || job.stage === 'discover') return run
@@ -620,9 +634,13 @@ export function application({ source, authenticate }: Services) {
     const step = c.req.param('step')
     const { state, save, hasQueue } =
       step === 'poll' ? await read(c.env.DB, true) : await load(c.env)
+    const runnerInfo = async () => {
+      const info = presence.parse(await c.req.json())
+      return { ...info, inspect: info.native && c.req.header('X-Slopworks-Inspect') === '1' }
+    }
     if (step === 'connect') {
       if (state.pair?.digest !== token || state.pair.expires <= Date.now()) return denied()
-      const info = presence.parse(await c.req.json())
+      const info = await runnerInfo()
       const secret = randomToken()
       state.machines.push({
         ...info,
@@ -637,10 +655,16 @@ export function application({ source, authenticate }: Services) {
     const probe = state.claudeProbe
     if (probe && probe.digest === token && probing(probe)) {
       if (!['claim', 'complete', 'failed'].includes(step)) return denied()
-      const data = await c.req.json<{ id: string; edits?: unknown; workspaceVersion?: number }>()
+      const data = await c.req.json<{
+        id: string
+        edits?: unknown
+        workspaceVersion?: number
+        inspect?: boolean
+      }>()
       if (data.id !== probe.id) throw rejected()
       if (step === 'claim' && probe.status === 'waiting') {
         probe.native = data.workspaceVersion === 1
+        probe.inspect = probe.native && data.inspect === true
         probe.status = 'generating'
         await save()
         return c.json({
@@ -693,15 +717,16 @@ export function application({ source, authenticate }: Services) {
           ],
         })
       }
-      const info = presence.parse(await c.req.json())
+      const info = await runnerInfo()
       if (
         Date.now() - m.seen >= 20000 ||
         m.name !== info.name ||
         m.slots !== info.slots ||
         !!m.native !== !!info.native ||
+        !!m.inspect !== !!info.inspect ||
         m.agents.join() !== info.agents.join()
       ) {
-        Object.assign(m, info, { native: info.native, seen: Date.now() })
+        Object.assign(m, info, { native: info.native, inspect: info.inspect, seen: Date.now() })
         await save()
         if (hasQueue && !m.paused) {
           const fresh = await load(c.env)
@@ -719,6 +744,7 @@ export function application({ source, authenticate }: Services) {
       stats?: unknown
       reason?: string
       workspaceVersion?: number
+      capture?: unknown
       report?: unknown
     }>()
     const review =
@@ -851,12 +877,14 @@ export function application({ source, authenticate }: Services) {
           return c.json({ error: message }, 422)
         }
       } else {
-        edits = workspace
-          ? {
-              edits: checkedChanges(project, data.edits, run.native),
-              report: reportSchema.parse(data.report),
-            }
-          : checkedEdits(data.edits, scope(job, permitted(project, run.repositories)))
+        edits =
+          workspace && !run.discovering
+            ? {
+                edits: checkedChanges(project, data.edits, run.native),
+                report: reportSchema.parse(data.report),
+                capture: run.native ? capturePair.safeParse(data.capture).data : undefined,
+              }
+            : checkedEdits(data.edits, scope(job, permitted(project, run.repositories)))
       }
       job.response = 'handoffs/' + job.id + '/' + crypto.randomUUID()
       await c.env.MEDIA.put(job.response, JSON.stringify(edits))
@@ -1367,7 +1395,17 @@ export function application({ source, authenticate }: Services) {
     if (step === 'claim' && method === 'POST') {
       if (job.claimed) throw rejected()
       job.claimed = true
-      if (discovery) job.discoveryDigest = await digest(discovery)
+      if (discovery) {
+        job.discoveryDigest = await digest(discovery)
+        const target = run.target
+        if (target && target.agent !== 'Codex Cloud') {
+          const capable =
+            target.machine === 'routine'
+              ? state.claudeProbe?.status === 'passed' && state.claudeProbe.inspect
+              : state.machines.some((m) => m.id === target.machine && m.native && m.inspect)
+          if (capable) run.native = true
+        }
+      }
       if (job.role === 'build')
         job.deadline = Math.min(job.deadline, Date.now() + (job.timeout ?? state.timeout) * 60000)
       await save()
@@ -1381,7 +1419,10 @@ export function application({ source, authenticate }: Services) {
     }
     if (!job.claimed) throw rejected()
     if (method === 'GET' && step === 'active') return c.json({ ok: true })
-    if (run.discovering && !['prepare', 'edits', 'discovered', 'failed', 'usage'].includes(step))
+    if (
+      run.discovering &&
+      !['prepare', 'edits', 'discovered', 'failed', 'usage', 'workspace-discover'].includes(step)
+    )
       throw rejected()
     if (step === 'usage' && method === 'POST' && !run.target && job.role === 'build') {
       const { retry, native } = z
@@ -1481,17 +1522,22 @@ export function application({ source, authenticate }: Services) {
     ) {
       if (
         (method === 'PUT' || method === 'POST') &&
-        (step === 'workspace-build' || step === 'workspace-repair')
+        (step === 'workspace-build' || step === 'workspace-repair' || step === 'workspace-discover')
       ) {
-        const stage = step === 'workspace-build' ? 'build' : 'repair'
+        const stage =
+          step === 'workspace-discover'
+            ? 'discover'
+            : step === 'workspace-build'
+              ? 'build'
+              : 'repair'
         const key = workspaceKey(job, run, stage)
         if (
           !key ||
           (!project.repository && !run.native) ||
           run.rerecord ||
           (job.verificationRetry && stage === 'build') ||
-          (stage === 'build'
-            ? run.status !== 'building' || job.stage === 'build'
+          (stage !== 'repair'
+            ? run.status !== 'building' || job.stage === stage
             : run.status !== 'verifying' || job.repaired)
         )
           throw rejected()
@@ -1645,7 +1691,7 @@ export function application({ source, authenticate }: Services) {
           'handoffs/' + taskId(job) + '/input',
           JSON.stringify(
             archive
-              ? { prompt, image, workspace: true }
+              ? { prompt, image, workspace: true, inspect: run.discovering }
               : { prompt, image, editable: scope(job, permitted(project, run.repositories)) },
           ),
         )
@@ -1703,11 +1749,16 @@ export function application({ source, authenticate }: Services) {
         if (!job.response) return c.body(null, 204)
         const output = await c.env.MEDIA.get(job.response)
         if (!output) throw rejected()
-        if (workspaceKey(job, run)) {
-          const { edits, report } = await output.json<{ edits: unknown; report: unknown }>()
+        if (!run.discovering && workspaceKey(job, run)) {
+          const { edits, report, capture } = await output.json<{
+            edits: unknown
+            report: unknown
+            capture?: unknown
+          }>()
           return c.json({
             edits: checkedChanges(project, edits, run.native),
             report: reportSchema.parse(report),
+            capture,
           })
         }
         return c.json(
@@ -1796,6 +1847,8 @@ export function application({ source, authenticate }: Services) {
       return c.json({ ok: true })
     }
     const required = [bundle, ...evidence(run)]
+    if (run.native && !run.parent && !run.repositories && run.status === 'verifying')
+      required.push(...captureFiles)
     const checkpoint = /^checkpoint-([0-9a-f]{40})$/.exec(step)?.[1]
     if (method === 'PUT' && job.role === 'build' && (required.includes(step) || checkpoint)) {
       if (
@@ -1893,7 +1946,12 @@ export function application({ source, authenticate }: Services) {
         JSON.stringify(data.feature) !== JSON.stringify(parent?.feature)
       )
         throw rejected()
-      const submitted = { ...run, verification: data.verification }
+      const submitted = { ...run, verification: data.verification, agentCapture: data.agentCapture }
+      if (
+        data.agentCapture &&
+        (!run.native || run.parent || run.repositories || !hasMedia(submitted))
+      )
+        throw rejected()
       if (
         data.verification &&
         data.verification.media !== (run.recording ? 'recording' : 'stills')

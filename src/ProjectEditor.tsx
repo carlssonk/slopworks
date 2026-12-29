@@ -480,8 +480,8 @@ export function ProjectEditor({ state, project, owner, manage, disconnect, close
           ) : null}
           {!state.preview && (
             <p>
-              Connect only trusted projects. Native builds can run commands without approval and
-              access the runner’s files and network.
+              Connect only trusted projects. Native agents can run commands without approval during
+              planning, discovery and builds. They can access the runner’s files and network.
             </p>
           )}
           <details className="profile-group">

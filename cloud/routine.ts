@@ -21,7 +21,10 @@ export const connectionRequest = z.strictObject({
     .regex(/^[!-~]+$/),
 })
 export type StoredTrigger = { id: string; nonce: string; ciphertext: string }
-export type Probe = ClaudeTest & { native?: boolean; digest?: string; pending?: StoredTrigger }
+export type Probe = ClaudeTest & {
+  digest?: string
+  pending?: StoredTrigger
+}
 const encode = new TextEncoder()
 const bytes = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0))
 const base64 = (data: Uint8Array) => btoa(String.fromCharCode(...data))
