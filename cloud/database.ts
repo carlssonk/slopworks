@@ -1,9 +1,11 @@
+import type { Planning } from './planning.ts'
 import type { StoredTrigger, Probe } from './routine.ts'
 import type { D1Database } from '@cloudflare/workers-types'
 import { busy, queued, type State, type Project, type Run, type Machine } from '../src/model.ts'
 import type { Job } from './protocol.ts'
 import { restoreHistory } from '../server/history.ts'
 export type Records = Omit<State, 'machines'> & {
+  planning?: Planning[]
   visualTasks: {
     id: string
     run: string
@@ -41,6 +43,7 @@ function nextWake(state: Records, waiting: boolean) {
   )
     return 0
   let next = Math.min(state.claudeProbe?.digest ? state.claudeProbe.deadline : Infinity)
+  for (const item of state.planning ?? []) next = Math.min(next, item.expires)
   for (const p of state.autonomy?.plans ?? [])
     if (p.enabled && !p.stopped && p.next !== undefined) next = Math.min(next, p.next)
   return Number.isFinite(next) ? next : null
@@ -63,6 +66,7 @@ export async function read(db: D1Database, polling = false) {
     rows.results.filter((r) => r.key.startsWith(prefix)).map((r) => JSON.parse(r.value) as T)
   const state: Records = {
     cloud: true,
+    planning: polling ? undefined : items<Planning>('planning:'),
     autonomy: polling ? undefined : { plans: items('plan:'), sessions: items('session:') },
     memory: Object.fromEntries(
       rows.results
@@ -130,6 +134,13 @@ export async function read(db: D1Database, polling = false) {
         db.prepare('UPDATE records SET key=? WHERE key=?').bind('archived:' + id, 'run:' + id),
       )
     if (!polling) {
+      for (const item of state.planning ?? []) put('planning:' + item.run.id, item)
+      for (const key of previous.keys())
+        if (
+          key.startsWith('planning:') &&
+          !state.planning?.some((item) => 'planning:' + item.run.id === key)
+        )
+          statements.push(db.prepare('DELETE FROM records WHERE key=?').bind(key))
       for (const plan of state.autonomy?.plans ?? []) put('plan:' + plan.id, plan)
       for (const session of state.autonomy?.sessions ?? []) put('session:' + session.id, session)
       put('autoVisualRepair', !!state.autoVisualRepair)

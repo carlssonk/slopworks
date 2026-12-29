@@ -60,7 +60,7 @@ If packet.workspace is absent or false, do not execute supplied code, download a
 
 Only if packet.workspace is true:
 1. POST {"id":"<id>"} to workspace with the same headers. Extract the gzip tar into a new empty temporary directory outside any checkout. Keep callback data and feedback images outside it. Create a disposable local Git baseline there with git init -q, git add -f -A and git -c user.name=Builder -c user.email=builder@example.invalid commit -qm baseline --allow-empty. Record the starting commit in the shell with export BASE=$(git rev-parse HEAD). Never add a remote. If packet.image is present, decode the PNG outside the checkout and inspect it for feedback.
-2. If packet.inspect is true, use tools to investigate the snapshot for discovery only. Do not implement changes. Return the requested array as a JSON string under verification.json in the edits map and POST it to complete exactly as for file-only verification. Stop there. Otherwise follow the assignment in that snapshot. Use a clean environment for project commands with a fresh HOME, PATH and no credentials. Use the available tools, project scripts and network as needed. Run the application and inspect the results, iterate, stop background processes. Never deploy or change external state.
+2. If packet.inspect is true, use tools to investigate the snapshot for planning or idea discovery only. Do not implement changes. Return the requested array as a JSON string under verification.json in the edits map and POST it to complete exactly as for file-only verification. Stop there. Otherwise follow the assignment in that snapshot. Use a clean environment for project commands with a fresh HOME, PATH and no credentials. Use the available tools, project scripts and network as needed. Run the application and inspect the results, iterate, stop background processes. Never deploy or change external state.
 3. Stage only intentional source edits with git add -A -- followed by explicit paths including deletions. Inspect git diff --cached. Generate the edits map programmatically from staged contents. Use this Python snippet in the temporary directory to collect the edits.
 import os, subprocess
 def git(*args):
@@ -192,7 +192,7 @@ export function ClaudeCloud({
           {test.status === 'passed' && (
             <p>
               {test.inspect
-                ? 'Builds and idea discovery can use the full repository.'
+                ? 'Direct chat, builds and idea discovery can use the full repository.'
                 : test.native
                   ? 'Builds can use the full repository. Idea discovery uses selected files.'
                   : 'Full repository access is unconfirmed. Builds use the project’s existing file or snapshot settings.'}
@@ -240,8 +240,9 @@ export function ClaudeCloud({
               <>
                 {!active && !(test?.status === 'passed' && test.inspect) && (
                   <p>
-                    To enable full repository access for builds and discovery, copy these
-                    instructions into your existing scheduled task and test the connection again.
+                    To enable full repository access for Direct chat, builds and discovery, copy
+                    these instructions into your existing scheduled task and test the connection
+                    again.
                   </p>
                 )}
                 {instructions}

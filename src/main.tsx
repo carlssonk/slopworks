@@ -346,8 +346,14 @@ function App() {
     setTaskId(crypto.randomUUID())
     setWhen('now')
     const key =
-      !cloud && !preview && !plan
-        ? 'slopworks.draft.' + JSON.stringify([destination.id, destination.version, agent])
+      !preview && !plan && (!cloud || (state!.refinementAvailable && !destination.linked?.length))
+        ? 'slopworks.draft.' +
+          JSON.stringify([
+            destination.id,
+            destination.version,
+            agent,
+            ...(cloud ? [machine?.id] : []),
+          ])
         : ''
     const saved = key ? readPlan(key) : undefined
     setDraftKey(key)
@@ -407,7 +413,7 @@ function App() {
     repoNames(actionable!).some((repo) => scope.includes(repo.id) && !repo.readOnly)
   const needsPrompt = objective || mode === 'standing'
   const promptLimit = objective ? goalLimit : exploreGoalLimit
-  const assisted = !editing && !preview && !cloud && !!state.refinementAvailable && !multi
+  const assisted = !editing && !preview && !!state.refinementAvailable && !multi
   const planning = assisted && objective
   // Before any discussion, the composer doubles as the direct task request.
   const quick = assisted && !goal && !turns.length
@@ -1362,6 +1368,7 @@ function App() {
           >
             {actionable && assisted && (
               <Objective
+                hosted={!!cloud}
                 key={[taskId, target, actionable.version, agent].join('/')}
                 project={actionable}
                 guidanceVersion={[
@@ -1579,7 +1586,7 @@ function App() {
                             code repair within the time limit.
                           </p>
                         )}
-                        {assisted && (
+                        {assisted && !cloud && (
                           <p>
                             For higher-risk changes, checks that only confirm visibility, or
                             screenshots you share, Slopworks may use one extra call to review the

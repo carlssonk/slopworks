@@ -12,6 +12,9 @@ import type { Job } from './protocol.ts'
 
 export function jobRuns(state: Records) {
   return [
+    ...(state.planning
+      ?.filter((item) => !item.answer && item.run.status !== 'failed')
+      .map((item) => item.run) ?? []),
     ...state.runs,
     ...(state.autonomy?.sessions.flatMap((s) => (s.discovery ? [s.discovery] : [])) ?? []),
   ]

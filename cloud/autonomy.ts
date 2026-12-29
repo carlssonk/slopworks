@@ -33,7 +33,7 @@ import { enqueue, jobRuns, builderSlots } from './schedule.ts'
 function message(error: unknown) {
   return error instanceof Error ? error.message.slice(0, 400) : 'Interrupted.'
 }
-function credential(state: Records, source: Source) {
+export function credential(state: Records, source: Source) {
   const target = state.target
   if (target?.machine === 'routine') {
     if (source.routine) return 'routine/' + source.routineId

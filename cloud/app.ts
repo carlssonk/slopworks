@@ -1,3 +1,5 @@
+import { beginPlanning, canInspect, checkPlanning, finishPlanning } from './planning.ts'
+import { evidence as taskEvidence } from '../server/planning.ts'
 import { verification } from '../server/evidence-schema.ts'
 import { hasMedia, hasVideo } from '../src/verification.ts'
 import { permitted } from '../src/model.ts'
@@ -212,6 +214,11 @@ function finishError(state: Records, job: Job, message: string) {
   updateSession(run, job, 'failed')
   delete run.dismissed
   run.error = message
+  const planning = state.planning?.find((item) => item.run.id === run.id)
+  if (planning) {
+    delete planning.prompt
+    planning.expires = Date.now() + 5 * 60000
+  }
   if (job.role === 'publish') {
     run.publicationFailures ??= []
     run.publicationFailures.push({ time: Date.now(), error: message })
@@ -353,6 +360,12 @@ export function application({ source, authenticate }: Services) {
       )
       return read(db)
     }
+    const plans = current.state.planning
+    if (plans?.some((item) => item.expires <= Date.now())) {
+      current.state.planning = plans.filter((item) => item.expires > Date.now())
+      await current.save()
+      return read(db)
+    }
     return current
   }
   app.get('/api/state', async (c) => {
@@ -373,6 +386,7 @@ export function application({ source, authenticate }: Services) {
       ...projectLists(state),
       preferences: state.preferences,
       memory: state.memory,
+      refinementAvailable: canInspect(state),
       autonomyAvailable: true,
       autonomyConnection: state.target?.agent ?? 'Cloud agent',
       autonomy: {
@@ -908,7 +922,8 @@ export function application({ source, authenticate }: Services) {
       )
     } else throw rejected()
     await schedule(c.env, state, save)
-    if (workspace)
+    if (step === 'failed' && run.discovering) await clearWorkspace(c.env.MEDIA, job, run)
+    else if (workspace)
       await c.env.MEDIA.delete(workspace).catch(() =>
         console.warn('Could not remove temporary repository archive.'),
       )
@@ -1007,6 +1022,8 @@ export function application({ source, authenticate }: Services) {
     if (advanceReviews(state, hasRoutine(state))) changed = true
     if (await advanceSessions(state, source, wake)) changed = true
     const { starts } = await reserve(state, source.backend === 'Sandbox')
+    if (state.planning?.some((item) => queued(item.run)))
+      throw Error('All runner slots are busy. Try chat again when a slot is free.')
     if (!changed && !starts.length) return
     await save()
     // A stopped session invalidates every callback with the same D1 write.
@@ -1054,6 +1071,38 @@ export function application({ source, authenticate }: Services) {
       })
     }
   }
+  app.post('/api/projects/:id/refine', async (c) => {
+    const body = await c.req.json()
+    return retryConflict(async () => {
+      const { state, save } = await load(c.env)
+      checkConnection(state)
+      const item = await beginPlanning(state, source, c.req.param('id'), body)
+      await schedule(c.env, state, save)
+      return c.json({ ticket: item.run.id }, 202)
+    })
+  })
+  app.post('/api/projects/:id/refine/:ticket', async (c) => {
+    const { cancel } = z.strictObject({ cancel: z.boolean().optional() }).parse(await c.req.json())
+    const { id, ticket } = c.req.param()
+    return retryConflict(async () => {
+      const { state, save } = await load(c.env)
+      const item = state.planning?.find((item) => item.run.id === ticket && item.run.project === id)
+      if (!item) return c.json({ error: 'Planning request expired. Please try again.' }, 404)
+      const job = state.jobs.find((job) => job.run === ticket)
+      if (!cancel && job) return c.json({ ticket }, 202)
+      if (job) remove(state, job)
+      state.planning = state.planning!.filter((other) => other !== item)
+      await schedule(c.env, state, save)
+      if (job) await clearWorkspace(c.env.MEDIA, job, item.run)
+      if (cancel) return c.json({ ok: true })
+      if (!item.answer)
+        return c.json({ error: item.run.error ?? 'Planning stopped. Please retry.' }, 400)
+      checkPlanning(state, source, item)
+      if ((await source.head(connected(state, id))) !== item.run.base)
+        throw Error('The project changed. Ask again for a fresh reply.')
+      return c.json({ ...item.answer, base: item.run.base })
+    })
+  })
   app.post('/api/runs', async (c) => {
     const data = z
       .strictObject({
@@ -1062,6 +1111,7 @@ export function application({ source, authenticate }: Services) {
         repositories: selection,
         version: z.string().optional(),
         proof: ownerProof.optional(),
+        evidence: taskEvidence.optional(),
         defect: z.boolean().optional(),
         goal: objectiveGoal,
         criteria: z.string().trim().max(120).default(''),
@@ -1374,9 +1424,18 @@ export function application({ source, authenticate }: Services) {
     // callbacks. Close stale work here so no reservation lingers until expiry.
     let project: Project
     let discovery: string | undefined
+    const planning = state.planning?.find((item) => item.run.id === run.id)
     try {
       project =
         job.role === 'build' ? authorizedProject(state, source, run) : connected(state, run.project)
+      if (planning && method === 'POST' && step !== 'failed') {
+        checkPlanning(state, source, planning)
+        if (step === 'claim' && !job.claimed) {
+          discovery = planning.prompt
+          delete planning.prompt
+          if (!discovery) throw rejected()
+        }
+      }
       if (run.autonomy && job.role === 'build' && method === 'POST') {
         if (step === 'claim' && !job.claimed) {
           if (run.discovering) discovery = await discoveryPrompt(state, source, run)
@@ -1437,10 +1496,17 @@ export function application({ source, authenticate }: Services) {
     }
     if (step === 'discovered' && method === 'POST') {
       const { raw, stats } = z
-        .strictObject({ raw: z.string().max(16000), stats: z.unknown().optional() })
+        .strictObject({
+          raw: z.string().max(planning ? 128000 : 16000),
+          stats: z.unknown().optional(),
+        })
         .parse(await c.req.json())
       if (!run.target) addReport(state, run, stats, job.requests ?? 0)
-      await discovered(state, source, job, run, raw)
+      if (planning) {
+        if (job.stage !== 'discover' || job.handoff !== 'ready' || !job.response) throw rejected()
+        finishPlanning(planning, raw)
+        remove(state, job)
+      } else await discovered(state, source, job, run, raw)
       await schedule(c.env, state, save)
       await clearWorkspace(c.env.MEDIA, job, run)
       return c.json({ ok: true })

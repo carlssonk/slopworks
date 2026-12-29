@@ -62,7 +62,14 @@ if(args.includes('status')){
 }
 const input=fs.readFileSync(0,'utf8')
 const send=output=>claude ? console.log(JSON.stringify({type:'result',structured_output:output})):fs.writeFileSync(args[args.indexOf('-o')+1],JSON.stringify(output))
-if(input.includes('Discover improvements for the standing goal')){
+if(input.includes('This is a planning request')){
+ assert(input.includes('disposable Git checkout'))
+ assert(input.includes('Which file handles hikes?'))
+ assert(fs.existsSync('index.html'))
+ assert(args.includes(claude?'--dangerously-skip-permissions':'--dangerously-bypass-approvals-and-sandbox'))
+ fs.writeFileSync('discard.txt','discard')
+ send({edits:[{path:'verification.json',content:JSON.stringify([{reply:'index.html',goal:''}])}]})
+}else if(input.includes('Discover improvements for the standing goal')){
  assert(input.includes('disposable Git checkout'))
  assert(fs.existsSync('index.html'))
  assert(args.includes(claude?'--dangerously-skip-permissions':'--dangerously-bypass-approvals-and-sandbox'))
@@ -191,12 +198,16 @@ test('linked workspaces use the pinned contents, enforce read-only edits and cle
   assert(!existsSync(cwd))
 })
 
-async function connectRunner(h: Awaited<ReturnType<typeof harness>>, paired: boolean) {
+async function connectRunner(
+  h: Awaited<ReturnType<typeof harness>>,
+  paired: boolean,
+  agent: 'Codex' | 'Claude Code' = 'Claude Code',
+) {
   const controller = new AbortController()
   let loop: Promise<void> | undefined
   if (paired) {
     const info = {
-      agents: ['Claude Code' as const],
+      agents: [agent],
       slots: 1,
       name: 'Native',
       native: true,
@@ -207,12 +218,47 @@ async function connectRunner(h: Awaited<ReturnType<typeof harness>>, paired: boo
     const machine = (await h.state()).machines![0]
     await h.api('settings', {
       timeout: 5,
-      target: { machine: machine.id, agent: 'Claude Code' },
+      target: { machine: machine.id, agent },
     })
     loop = listen({ url: h.url, secret }, info, controller.signal, undefined, 80)
   }
   return { controller, loop }
 }
+
+for (const agent of ['Codex', 'Claude Code'] as const)
+  test(agent + ' paired planning inspects a checkout and discards writes', async (t) => {
+    const { dir } = fixture(t)
+    fakeCli(t, dir, agent)
+    const h = await harness()
+    t.after(h.close)
+    const { controller, loop } = await connectRunner(h, true, agent)
+    try {
+      const p = await h.api('projects', { path: 'test/trails' })
+      const path = 'projects/' + p.id + '/refine'
+      const base = h.head()
+      const { ticket } = await h.api(path, {
+        agent,
+        version: p.version ?? p.id,
+        message: 'Which file handles hikes?',
+        goal: '',
+        evidence: '',
+        criteria: '',
+        answers: [],
+        interview: false,
+      })
+      await h.work()
+      assert.deepEqual(await h.api(path + '/' + ticket, {}), {
+        goal: '',
+        reply: 'index.html',
+        base,
+      })
+      assert.equal(h.head(), base)
+      assert.equal((await h.state()).runs.length, 0)
+    } finally {
+      controller.abort()
+      await loop
+    }
+  })
 
 function discoverySettings(p: { id: string; version?: string }, connection: string) {
   return {

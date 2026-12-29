@@ -95,7 +95,46 @@ type Draft = {
   assumption: string
   questions: string[]
 }
+// A hosted inspection can take longer than one browser request. Only the
+// initial POST dispatches work. Cancel the handoff when the owner leaves the conversation.
+async function askPlanner(path: string, input: object, signal: AbortSignal, hosted: boolean) {
+  if (!hosted) return request(path, input, signal)
+  const { ticket } = await request(path, input)
+  if (!ticket) throw Error('Could not start planning. Refresh the page and try again.')
+  const session = path + '/' + ticket
+  const stop = () => {
+    void request(session, { cancel: true }).catch(() => {})
+  }
+  if (signal.aborted) {
+    stop()
+    signal.throwIfAborted()
+  }
+  const leave = () => {
+    navigator.sendBeacon(
+      '/api/' + session,
+      new Blob([JSON.stringify({ cancel: true })], { type: 'application/json' }),
+    )
+  }
+  window.addEventListener('pagehide', leave)
+  signal.addEventListener('abort', stop, { once: true })
+  try {
+    for (;;) {
+      await new Promise((resolve) => setTimeout(resolve, 1200))
+      signal.throwIfAborted()
+      const reply = await request(session, {}, signal)
+      if (!reply.ticket) return reply
+    }
+  } catch (e) {
+    if (!signal.aborted) stop()
+    throw e
+  } finally {
+    window.removeEventListener('pagehide', leave)
+    signal.removeEventListener('abort', stop)
+  }
+}
+
 export function Objective({
+  hosted = false,
   project,
   guidanceVersion,
   agent,
@@ -112,6 +151,7 @@ export function Objective({
   saved,
   initialEvidence = '',
 }: {
+  hosted?: boolean
   quick: boolean
   locked: boolean
   active: boolean
@@ -141,6 +181,7 @@ export function Objective({
   const [share, setShare] = useState(false)
   const screenshot = share ? preview?.id : undefined
   const canPreview =
+    !hosted &&
     !project.repository &&
     (!project.runner || (project.runner.kind === 'browser' && !project.runner.web))
   const previewPath = 'projects/' + project.id + '/preview'
@@ -190,7 +231,7 @@ export function Objective({
         }
         return
       }
-      const data = await request(
+      const data = await askPlanner(
         'projects/' + project.id + '/refine',
         {
           goal: quick && action === 'chat' ? '' : goal.trim(),
@@ -208,6 +249,7 @@ export function Objective({
               []),
         },
         c.signal,
+        hosted,
       )
       if (!c.signal.aborted) {
         if (action === 'chat') {
@@ -238,7 +280,7 @@ export function Objective({
             <MessagesSquare />
             <h2>Talk through a change</h2>
             <p>
-              {agent === 'Codex' || agent === 'Claude Code'
+              {hosted || agent === 'Codex' || agent === 'Claude Code'
                 ? 'Chat can inspect the repository and run tools in a disposable checkout. Start the task when you’re ready to make changes.'
                 : 'Ask a question, explore an idea, or describe a task and start it right away.'}
             </p>
@@ -266,7 +308,9 @@ export function Objective({
             <span role="status">
               {busy === 'preview'
                 ? 'Running local checks and capturing both views…'
-                : 'Examining the project…'}
+                : hosted
+                  ? `Waiting for ${agent} to inspect the repository…`
+                  : 'Examining the project…'}
             </span>
             <Button variant="ghost" size="sm" onClick={() => abort.current?.abort()}>
               Cancel
@@ -553,9 +597,10 @@ export function Objective({
             requesting a draft or starting.
           </p>
           <p>
-            Remove secrets and personal data. This text is sent to {agent} during chat, refinement
-            and the run, and saved locally with the run. Review the prompt before starting. It
-            becomes the commit message.
+            Remove secrets and personal data. {agent} receives this text during chat, refinement and
+            the run. Slopworks saves submitted evidence{' '}
+            {hosted ? 'in hosted run history' : 'locally with the run'}. Review the task description
+            before starting. It becomes the commit message.
           </p>
         </div>
         {project.shareRuntime && (
