@@ -17,6 +17,7 @@ const options = {
   jobId: required('JOB_ID'),
   secret: required('RUNNER_SECRET'),
   token: required('PROJECT_TOKEN'),
+  tokens: process.env.PROJECT_TOKENS ? JSON.parse(process.env.PROJECT_TOKENS) : undefined,
   access: { id: required('ACCESS_CLIENT_ID'), secret: required('ACCESS_CLIENT_SECRET') },
   builder:
     role !== 'build'
@@ -31,6 +32,7 @@ for (const key of [
   'ACCESS_CLIENT_ID',
   'ACCESS_CLIENT_SECRET',
   'PROJECT_TOKEN',
+  'PROJECT_TOKENS',
   'RUNNER_SECRET',
   'CODEX_API_KEY',
   'SLOPWORKS_BUILDER_KEY',

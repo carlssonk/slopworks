@@ -33,6 +33,7 @@ const env: NodeJS.ProcessEnv = {
   npm_config_update_notifier: 'false',
 }
 const checks: string[] = []
+const results: { stage: string; args: string[]; code: number; output: string }[] = []
 let phase = 'waiting'
 let error = ''
 let route = web.path
@@ -60,8 +61,15 @@ async function command(stage: string, argv: string[], server = false) {
   const done = new Promise<void>((ok, reject) => {
     child.once('error', (e) => reject(new Error(stage + ' failed. ' + e.message)))
     child.once('exit', (code) => {
-      if (!server && code === 0) ok()
-      else
+      if (!server && code !== null && (code === 0 || stage === 'Project checks')) {
+        results.push({
+          stage,
+          args: argv,
+          code,
+          output: stripVTControlCharacters(log).replaceAll(root, '<app>').slice(-1200),
+        })
+        ok()
+      } else
         reject(
           new Error(
             stage +
@@ -97,7 +105,8 @@ async function command(stage: string, argv: string[], server = false) {
     clearTimeout(timer)
   }
   if (error) throw new Error(error)
-  checks.push(stage + ' passed')
+  const code = results.at(-1)!.code
+  checks.push(stage + (code ? ' exited ' + code : ' passed'))
 }
 
 const mime: Record<string, string> = {
@@ -269,7 +278,7 @@ const control = createServer(async (req, res) => {
       res.writeHead(400).end()
       return
     }
-    res.end(JSON.stringify({ phase, error, checks, route }))
+    res.end(JSON.stringify({ phase, error, checks, route, results }))
   } catch (e) {
     res.end(JSON.stringify({ error: (e as Error).message.slice(-400) }))
   }

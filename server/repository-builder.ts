@@ -1,22 +1,44 @@
-import { defaults, roleInstructions } from '../src/team.ts'
 import { preferenceInstructions } from './preferences.ts'
+import { memoryInstructions } from './memory.ts'
 import { visualRepairInstructions } from './visual.ts'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { workspaceMaxParts, workspacePartBytes } from './repository.ts'
+import type { Checkout } from './native.ts'
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import type { Project, Run } from '../src/model.ts'
 import { snapshot } from './git.ts'
 
-export function archive(p: Project, start: string) {
+export async function archive(
+  p: Project,
+  start: string,
+  signal: AbortSignal,
+  native = false,
+  linked?: Checkout[],
+) {
   const dir = mkdtempSync(join(tmpdir(), 'slopworks-export-'))
   try {
-    snapshot(p, start, dir, true)
+    if (linked) {
+      for (const row of linked) {
+        const root = join(dir, row.key!)
+        mkdirSync(root)
+        await snapshot({ ...p, path: row.path }, row.start, root, signal)
+      }
+    } else await snapshot(p, start, dir, signal, !native)
     return execFileSync('tar', ['-czf', '-', '-C', dir, '.'], {
       env: { PATH: process.env.PATH, COPYFILE_DISABLE: '1' },
-      maxBuffer: 64 * 1024 * 1024,
+      maxBuffer: native ? workspacePartBytes * workspaceMaxParts : 64 * 1024 * 1024,
       timeout: 60000,
     })
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOBUFS')
+      throw Error(
+        'Compressed repository archive exceeds ' +
+          (native ? (workspacePartBytes * workspaceMaxParts) / 1024 / 1024 : 64) +
+          ' MiB. Use a managed or local CLI build.',
+      )
+    throw error
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -30,14 +52,14 @@ export function repositoryInstructions(p: Project, run: Run) {
     p.runner && p.runner.kind !== 'cli' && p.runner.web
       ? 'Slopworks independently builds and serves each revision. Use a root package.json and commit one package-lock.json or pnpm-lock.yaml with public npm dependencies. Install lifecycle scripts are disabled. Preserve the tracked entry file. By default run the build script and emit dist/index.html (Vite), build/index.html or out/index.html, or provide a start script listening on PORT. Respect owner overrides in verification.web. Bundle assets locally and preserve regression steps.'
       : 'Keep the independent verifier working offline. It cannot access your installed packages or running servers.',
-    run.studio ? roleInstructions('Mika', (run.studio.team ?? defaults).Mika) : '',
     preferenceInstructions(run),
+    memoryInstructions(run),
     visualRepairInstructions(run),
     JSON.stringify({
       objective: run.goal,
+      ownerCheck: run.proof,
       ownerInstructions: p.instructions,
-      acceptance: run.requirements,
-      brief: run.studio?.brief,
+      projectGuidance: p.wildcard,
       entry: p.entry,
       visible: p.visible,
       verification: p.runner,

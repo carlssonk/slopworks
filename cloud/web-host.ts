@@ -4,13 +4,19 @@ import type { WebHost } from '../server/providers/browser.ts'
 import { archive } from '../server/repository-builder.ts'
 
 type Call = (step: string, method?: string, body?: object | Buffer) => Promise<Response>
-type Status = { phase: string; error?: string; route: string; checks: string[] }
+type Status = {
+  phase: string
+  error?: string
+  route: string
+  checks: string[]
+  results?: { stage: string; args: string[]; code: number; output: string }[]
+}
 
 // Keep credentials on the trusted side. A new guest owns each commit, including
 // repairs. Never put project-provided URLs in the job callback URL.
 export function webHost(p: Project, call: Call, signal: AbortSignal): WebHost {
-  return async (sha, visit) => {
-    const files = archive(p, sha)
+  return async (sha, visit, record) => {
+    const files = await archive(p, sha, signal)
     await call('runtime-start')
     try {
       const deadline = Date.now() + 90000
@@ -29,6 +35,8 @@ export function webHost(p: Project, call: Call, signal: AbortSignal): WebHost {
           await call('runtime-init', 'PUT', files)
           sent = true
         } else if (status.phase === 'ready' && sent) {
+          for (const result of status.results ?? [])
+            record?.(result.stage, result.args, result.code, result.output)
           await visit({
             entry: status.route.slice(1),
             async request(data) {

@@ -1,0 +1,423 @@
+button.scope-switch,
+.scope-links button,
+.project-menu > button,
+.project-overview,
+.project-tools button {
+  display: flex;
+  align-items: center;
+  text-align: left;
+  gap: 10px;
+  justify-content: flex-start;
+  min-width: 0;
+  color: var(--text);
+  font-weight: 570;
+}
+button.scope-switch {
+  border: 1px solid var(--line);
+  background: var(--panel);
+  padding: 10px 11px;
+  margin: 0 2px 18px;
+  font-size: 14px;
+  border-radius: 12px;
+  min-height: 44px;
+  flex-shrink: 0;
+}
+.scope-switch svg,
+.project-tools svg,
+.project-overview svg {
+  flex-shrink: 0;
+}
+.project-icon.all-projects {
+  background: var(--soft);
+  color: inherit;
+}
+.scope-switch .project-icon {
+  width: 24px;
+  height: 24px;
+}
+.scope-switch span:not(.project-icon) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin-right: auto;
+}
+.scope-switch > svg:last-child {
+  color: var(--muted);
+}
+.scope-links {
+  display: grid;
+  border-top: 1px solid var(--line);
+  padding: 14px 0;
+  gap: 3px;
+}
+.scope-links button {
+  border-radius: 10px;
+  padding: 11px 12px;
+  font-size: 14px;
+}
+.scope-links button[aria-current] {
+  color: var(--accent);
+}
+.scope-links button svg {
+  width: 19px;
+  height: 19px;
+}
+.scope-links button:hover,
+.project-menu > button:hover,
+.project-overview:hover,
+button.scope-switch:hover,
+.project-tools button:hover {
+  background: var(--soft);
+}
+.project-menu,
+.repo-manager,
+.joint-review,
+.project-index,
+.linked-diffs {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+}
+.project-menu {
+  gap: 4px;
+}
+.project-menu > button {
+  padding: 10px;
+  border-radius: 12px;
+  font-size: 15px;
+}
+.project-menu > button > strong {
+  margin-right: auto;
+  overflow-wrap: anywhere;
+}
+.project-menu > button > span:not(.project-icon) {
+  color: var(--muted);
+  font-size: 13px;
+}
+.project-menu > button[aria-pressed='true'] {
+  background: var(--soft);
+  color: var(--accent);
+}
+.project-menu > button[aria-pressed='false']::after {
+  content: '';
+  width: 16px;
+}
+.project-menu > div {
+  margin-top: 14px;
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+  justify-content: space-between;
+}
+.project-index {
+  gap: 16px;
+}
+.project-line {
+  border: 1px solid var(--line);
+  background: var(--panel);
+  border-radius: 17px;
+  min-width: 0;
+  overflow: hidden;
+}
+.project-line > p {
+  margin: 0 18px 12px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.project-note {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.project-overview {
+  padding: 20px;
+  gap: 14px;
+  width: 100%;
+  border-radius: 0;
+}
+.project-overview .project-icon {
+  width: 42px;
+  height: 42px;
+}
+.project-label {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  margin-right: auto;
+}
+.project-label strong {
+  font-size: 18px;
+  letter-spacing: -0.03em;
+  overflow-wrap: anywhere;
+}
+.project-label span {
+  font-size: 13px;
+  color: var(--muted);
+  font-weight: 500;
+}
+.health {
+  font-size: 12px;
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 28%;
+}
+.health:before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  background: var(--muted);
+  border-radius: 10px;
+  flex: none;
+}
+.health.active:before {
+  background: var(--green);
+}
+.project-tools {
+  display: flex;
+  padding: 7px 10px;
+  border-top: 1px solid var(--line);
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.project-tools button {
+  border-radius: 8px;
+  font-size: 13px;
+  color: var(--muted);
+  gap: 6px;
+  padding: 9px;
+}
+.project-tools .row {
+  gap: 3px;
+}
+.repo-item,
+.joint-review > div,
+.linked-diffs details {
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  display: grid;
+  gap: 7px;
+  font-size: 14px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.repo-item p,
+.repo-item span,
+.repo-badge,
+.joint-review small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.repo-item .row {
+  gap: 4px;
+}
+.repo-item select {
+  background: var(--soft);
+  color: var(--text);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font: inherit;
+}
+.repo-item strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.repo-item .icon {
+  width: 34px;
+  height: 34px;
+}
+.linked-diffs summary {
+  font-weight: 650;
+  cursor: pointer;
+}
+.linked-diffs pre {
+  margin-top: 8px;
+}
+.repo-badge {
+  display: block;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 960px) {
+  .scope-links {
+    display: none;
+  }
+  .shell aside {
+    gap: 10px;
+    align-items: center;
+  }
+  .shell:has(.feed-heading) aside {
+    background: var(--bg);
+    height: var(--top);
+  }
+  .shell button.scope-switch {
+    pointer-events: auto;
+    margin: 0 0 0 auto;
+    min-height: 38px;
+    max-width: calc(100% - 205px);
+    gap: 7px;
+    padding: 7px 10px;
+    font-size: 13px;
+  }
+  .scope-switch .project-icon {
+    width: 21px;
+    height: 21px;
+  }
+  .shell .feed-heading {
+    margin-top: 0;
+    top: var(--top);
+    height: 44px;
+  }
+  .shell .feed-tabs button {
+    padding-block: 10px;
+  }
+  .shell:has(.feed-heading) .brand {
+    font-size: 19px;
+    gap: 5px;
+  }
+  .shell .review {
+    scroll-margin-top: 44px;
+  }
+  button.scope-switch > svg:first-child {
+    width: 16px;
+  }
+}
+@media (max-width: 600px) {
+  .project-menu > div > button {
+    flex-grow: 1;
+    padding-inline: 9px;
+  }
+  .shell .brand,
+  .shell:has(.feed-heading) .brand {
+    font-size: 0;
+    gap: 0;
+  }
+  .shell button.scope-switch {
+    max-width: calc(100% - 104px);
+    margin: 0 auto 0 0;
+  }
+  .project-overview {
+    padding: 14px;
+    gap: 10px;
+  }
+  .project-overview .project-icon {
+    width: 34px;
+    height: 34px;
+  }
+  .project-label strong {
+    font-size: 16px;
+  }
+  .project-label span {
+    font-size: 12px;
+  }
+  .project-tools {
+    padding: 6px;
+  }
+  .project-tools button {
+    font-size: 12px;
+    gap: 4px;
+    padding: 9px 6px;
+  }
+  .health {
+    font-size: 11px;
+  }
+}
+@media (max-width: 539px) {
+  .shell .review {
+    height: calc(100dvh - var(--top) - var(--bottom) - 44px);
+  }
+}
+@media (min-width: 540px) and (max-width: 960px) {
+  .shell:has(.feed-heading) aside {
+    background: transparent;
+  }
+  .shell:has(.feed-heading) .brand {
+    font-size: 0;
+    gap: 0;
+  }
+  .shell:has(.feed-heading) button.scope-switch {
+    max-width: calc(50vw - 175px);
+    margin: 0 auto 0 0;
+  }
+  .shell .feed-heading {
+    top: 0;
+    margin-top: calc(-1 * var(--top));
+    height: var(--top);
+  }
+  .shell .review {
+    scroll-margin-top: 0;
+  }
+}
+@media (min-width: 540px) and (max-width: 680px) {
+  .shell:has(.feed-heading) .brand {
+    display: none;
+  }
+  .shell:has(.feed-heading) button.scope-switch {
+    max-width: calc(50vw - 116px);
+  }
+}
+.objective-project {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.objective-project .project-icon {
+  width: 26px;
+  height: 26px;
+}
+
+.scope-switch[aria-expanded='true'] {
+  border-color: var(--muted);
+}
+.scope-dropdown:not(:popover-open) {
+  display: none;
+}
+.scope-dropdown {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  width: min(320px, calc(100vw - 16px));
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 15px;
+  padding: 6px;
+  box-shadow:
+    0 10px 36px #0002,
+    0 2px 6px #0001;
+  overflow: auto;
+  overscroll-behavior: contain;
+  pointer-events: auto;
+  gap: 2px;
+}
+.scope-dropdown > button {
+  font-size: 14px;
+  border-radius: 10px;
+}
+.scope-dropdown > button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.scope-dropdown > div {
+  padding: 6px 0 0;
+  margin-top: 4px;
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 2px;
+}
+.scope-dropdown > div > button {
+  justify-content: flex-start;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text);
+  padding-inline: 10px;
+}
+.scope-dropdown > div > button:hover {
+  background: var(--soft);
+}

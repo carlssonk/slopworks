@@ -1,4 +1,4 @@
-import { busy, type Project, type Run } from '../src/model.ts'
+import { busy, atReviewLimit, type Project, type Run } from '../src/model.ts'
 import type { RetryEdit } from './decision.ts'
 
 // A retry is a new attempt at the same revision, never a child of a failed
@@ -13,20 +13,15 @@ export function retryContext(
 ) {
   if (failed.status !== 'failed' || project.id !== failed.project || project.disconnected)
     throw new Error('Only failed runs on a connected project can be retried.')
-  const owner = failed.parent ? runs.find((r) => r.id === failed.parent) : undefined
-  const parent = owner?.explore
-    ? owner.explore.options.find((o) => o.id === failed.fromOption)
-    : owner
+  const parent = failed.parent ? runs.find((r) => r.id === failed.parent) : undefined
   if (
-    runs.some(
-      (r) => r.project === project.id && (busy(r) || (r.status === 'review' && r !== owner)),
-    )
+    atReviewLimit({ runs }, project.id, parent?.id) ||
+    runs.some((r) => r.project === project.id && busy(r) && !r.waitFor)
   )
     throw new Error('Finish this project’s current run or review first.')
   if (
     failed.parent &&
-    (owner?.status !== 'review' ||
-      !parent ||
+    (!parent ||
       parent.status !== 'review' ||
       parent.project !== project.id ||
       !parent.checks?.length ||
@@ -70,6 +65,9 @@ export function retryContext(
     attempt: (failed.attempt ?? 1) + 1,
     saved,
     requirements,
+    proposal: saved ? failed.proposal : undefined,
+    native: saved ? failed.native : undefined,
+    sceneModule: saved ? failed.sceneModule : undefined,
     builderReport: saved ? failed.builderReport : undefined,
     repaired: saved ? failed.repaired : undefined,
     resume: saved

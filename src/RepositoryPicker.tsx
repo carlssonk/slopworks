@@ -1,3 +1,4 @@
+import { repositories as projectRepos } from './model'
 import { useEffect, useId, useRef, useState } from 'react'
 import { Check, ChevronDown, FolderGit2, LoaderCircle, RefreshCw } from 'lucide-react'
 import { Input } from './components/ui/input'
@@ -20,7 +21,7 @@ export function RepositoryPicker({ state, disabled, select }: Props) {
   const [query, setQuery] = useState('')
   const [open, setOpen] = useState(true)
   const [index, highlight] = useState(-1)
-  const connected = new Set(state.projects.map((p) => p.path.toLowerCase()))
+  const connected = new Set(state.projects.flatMap(projectRepos).map((p) => p.path.toLowerCase()))
   const available = (name: string) => !connected.has(name.toLowerCase())
   const matches = (repositories ?? []).filter((name) =>
     name.toLowerCase().includes(query.trim().toLowerCase()),

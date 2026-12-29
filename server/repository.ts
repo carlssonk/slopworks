@@ -1,6 +1,9 @@
 import { z } from 'zod'
 import type { Project } from '../src/model.ts'
 
+export const workspacePartBytes = 16 * 1024 * 1024
+export const workspaceMaxParts = 16
+
 // Shared by the Worker, Git import and the separate publisher. The snapshot
 // contains tracked sources and assets only. Never copy a checkout's .git.
 export function shareable(path: string) {
@@ -35,8 +38,23 @@ export function writable(p: Project, path: string) {
     (!!p.runner || /\.(css|html)$/.test(path))
   )
 }
-export function checkedChanges(p: Project, input: unknown): Changes {
-  if (!p.repository || !input || typeof input !== 'object' || Array.isArray(input))
+export function reviewable(path: string) {
+  return (
+    path.length <= 1024 &&
+    path
+      .split('/')
+      .every(
+        (part) =>
+          part &&
+          part !== '.' &&
+          part !== '..' &&
+          part.toLowerCase() !== '.git' &&
+          !/[\\\x00-\x1f\x7f]/.test(part),
+      )
+  )
+}
+export function checkedChanges(p: Project, input: unknown, native = false): Changes {
+  if ((!native && !p.repository) || !input || typeof input !== 'object' || Array.isArray(input))
     throw new Error('Invalid repository changes.')
   const entries = Object.entries(input)
   if (!entries.length || entries.length > 100)
@@ -44,7 +62,7 @@ export function checkedChanges(p: Project, input: unknown): Changes {
   let size = 0
   for (const [path, value] of entries) {
     if (
-      !writable(p, path) ||
+      !(native ? reviewable(path) : writable(p, path)) ||
       (value === null
         ? path === p.entry
         : typeof value !== 'string' ||

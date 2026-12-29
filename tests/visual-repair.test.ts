@@ -165,6 +165,7 @@ test('A broken local visual repair fails the original checks without another bui
   }
   const store = new Store(join(h.repo, '..', 'state'), builder)
   const project = store.add(h.repo)
+  project.visible = ['h1']
   const original = store.start(project.id, goal, criteria)
   await store.execute(original)
   assert.equal(original.status, 'review', original.error)

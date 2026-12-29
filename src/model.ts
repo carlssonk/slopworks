@@ -1,3 +1,23 @@
+export type TaskMode = 'standing' | 'wildcard' | 'objective'
+export function supportsDiscovery(p: Project) {
+  return !p.repository && (!!p.linked?.length || (p.runner?.kind === 'browser' && !p.runner.web))
+}
+export function taskKind(mode?: TaskMode) {
+  return mode === 'objective' ? 'Direct' : mode === 'wildcard' ? 'Autopilot' : 'Explore'
+}
+export function autonomyTitle(plan?: { mode?: TaskMode; goal: string }) {
+  return plan?.mode === 'wildcard' ? taskKind(plan.mode) : plan?.goal
+}
+
+export function noBuildReason(findings: { note: string }[]) {
+  if (findings.length !== 1) return 'No builds started. See the findings for each project.'
+  const note = findings[0].note
+  // Older sessions did not distinguish an empty response from filtered duplicates.
+  return note === 'No new eligible ideas.'
+    ? 'Discovery found no new ideas. No further reason was recorded.'
+    : note
+}
+
 export type Role = 'host' | 'guest'
 export type Step = { role?: Role } & (
   | { click: string }
@@ -21,6 +41,10 @@ export type Runner = {
   | { kind: 'game'; seed: number; steps: Step[]; web?: WebRuntime }
 )
 export interface Contract {
+  wildcard?: { principles: string[]; goals: string[] }
+  contextFiles?: string[]
+  agentChecks?: boolean
+  shareRuntime?: boolean
   repository?: boolean
   runner?: Runner
   instructions?: string
@@ -29,6 +53,21 @@ export interface Contract {
   entry: string
   editable: string[]
   visible: string[]
+}
+export interface ContextFile {
+  path: string
+  access: 'edit' | 'read' | 'guide'
+  reason: string
+  line?: number
+  test?: boolean
+}
+export interface ContextPlan {
+  runtime?: { matched: string[]; added: string[]; omitted: string[] }
+  base: string
+  entry: string
+  files: ContextFile[]
+  scanned: number
+  check?: string[]
 }
 export interface Inspection {
   path: string
@@ -39,12 +78,82 @@ export interface Inspection {
   note: string
   github?: { branch: string }
 }
-export interface Project extends Contract {
+export interface Repository extends Contract {
+  folder?: string
+  readOnly?: boolean
+  observation?: string
+  controls?: { label: string; identifiers: string[] }[]
+  regressions?: import('../server/proof.ts').Regression[]
   version?: string
   disconnected?: boolean
   github?: { branch: string }
   id: string
   path: string
+}
+// The primary repository supplies the default runnable surface. Additional
+// repositories have independent access, version, runtime and regression rules.
+export interface Project extends Repository {
+  taskLimit?: number
+  primaryId?: string
+  primaryInstructions?: string
+  linked?: Repository[]
+  integration?: string[]
+}
+export interface Revision {
+  id: string
+  key: string
+  branch: string
+  base: string
+  readOnly: boolean
+  candidate?: string
+  diff?: string
+  verification?: import('./verification.ts').Verification
+  checks?: string[]
+  published?: boolean
+}
+export function repositories(p: Project): Repository[] {
+  const {
+    linked,
+    primaryId,
+    primaryInstructions,
+    integration: _check,
+    wildcard: _direction,
+    ...main
+  } = p
+  return [
+    {
+      ...main,
+      id: primaryId ?? p.id,
+      instructions: linked?.length ? primaryInstructions : undefined,
+    },
+    ...(linked ?? []),
+  ]
+}
+export function repoNames(p: Project) {
+  const used = new Set<string>()
+  return repositories(p).map((repo) => {
+    const stem =
+      repo.folder ||
+      repo.path
+        .split('/')
+        .pop()!
+        .replace(/[^A-Za-z0-9_-]+/g, '-')
+        .slice(0, 52) ||
+      'repository'
+    let key = stem,
+      i = 2
+    while (used.has(key.toLowerCase())) key = stem + '-' + i++
+    used.add(key.toLowerCase())
+    return { ...repo, key }
+  })
+}
+export function permitted(p: Project, pins?: { id: string }[]) {
+  if (!p.linked?.length) return p.editable
+  return repoNames(p).flatMap((r) =>
+    r.readOnly || (pins && !pins.some((pin) => pin.id === r.id))
+      ? []
+      : r.editable.map((file) => r.key + '/' + file),
+  )
 }
 export type Status =
   | 'queued'
@@ -70,6 +179,7 @@ export type PersonalAgent = 'Codex' | 'Claude Code' | 'Codex Cloud'
 export type Target =
   { machine: string; agent: PersonalAgent } | { machine: 'routine'; agent: 'Claude Code Cloud' }
 export type Machine = {
+  native?: boolean
   id: string
   name: string
   agents: PersonalAgent[]
@@ -79,6 +189,7 @@ export type Machine = {
 }
 export const online = (m: Machine) => m.seen > Date.now() - 60000
 export type ClaudeTest = {
+  native?: boolean
   id: string
   deadline: number
   status: 'waiting' | 'generating' | 'passed' | 'failed'
@@ -88,7 +199,7 @@ export type ClaudeTest = {
 export type ClaudeSession = {
   task: string
   id?: string
-  stage: 'criteria' | 'build' | 'plan' | 'repair' | 'visual' | 'brief' | 'review'
+  stage: 'discover' | 'criteria' | 'build' | 'plan' | 'repair' | 'visual'
   status: 'waiting' | 'generating' | 'complete' | 'failed' | 'stopped'
 }
 export type LocalReviewer = 'Codex' | 'Claude Code' | 'adapter'
@@ -101,69 +212,64 @@ export interface PreferenceBook {
   version: number
   rules: Preference[]
 }
-export interface StudioAssignment {
-  id: string
-  role: 'Atlas' | 'Mika' | 'Scout' | 'Slopworks'
-  stage:
-    'brief' | 'build' | 'baseline' | 'verify' | 'plan' | 'review' | 'visual' | 'correct' | 'restore'
-  input: string
-  dependencies: string[]
-  attempt: number
-  state: 'running' | 'complete' | 'failed' | 'cancelled'
-  started: number
-  ended?: number
-  result?: string
-  failure?: string
+export const goalLimit = 12_000
+export const exploreGoalLimit = 400
+export type SecondOpinion = {
+  agent: 'Codex' | 'Claude Code'
+  candidate: string
+  screenshots: boolean
+  finding: string
+  check: string
+  verdict: 'clear' | 'concern'
 }
-export interface SplitPart {
-  id: string
-  task: string
-  files: string[]
-  state: 'waiting' | 'building' | 'ready' | 'failed'
-  attempt: number
-  sha?: string
-  error?: string
+
+export function secondReviewer(run: Run) {
+  if (run.autonomy || run.repository || run.target) return
+  if (run.provider === 'Claude Code') return 'Codex'
+  if (run.provider === 'Codex') return 'Claude Code'
 }
-export type SplitBuilder = 'default' | 'Codex' | 'Claude Code'
-export interface Split {
-  builders: [SplitBuilder, SplitBuilder]
-  plan?: {
-    interface: string
-    order: 'parallel' | 'sequence'
-    integrator: 1 | 2
-    parts: [SplitPart, SplitPart]
-  }
-  soloReason?: string
-  conflicts?: string[]
-  correctedBy?: number
-  integrated?: string
-}
-export interface Studio {
-  split?: Split
-  team?: import('./team.ts').Team
-  connections?: Record<import('./team.ts').Teammate, string>
-  localAgent?: State['localAgent']
-  started?: number
-  ended?: number
-  brief?: import('../server/studio-contract.ts').Brief
-  review?: import('../server/studio-contract.ts').Verdict
-  reviewedSha?: string
-  correction?: { sha: string; reason: string }
-  assignments: StudioAssignment[]
+
+export type Usage = {
+  calls: number
+  tokens?: number
+  tokenReports?: number
+  estimateUsd?: number
+  costReports?: number
 }
 export interface Run {
+  repositories?: Revision[]
+  previewRepo?: string
+  dependsOn?: string[]
+  afterApproval?: string
+  historyNote?: string
+  evidenceRevision?: string
+  refreshPending?: { approval: string; head: string; version?: string }
+  refreshIssue?: string
+  idea?: { id: string; session: string; file: string; quote: string; base: string }
+  usage?: Usage
+  startedAt?: number
+  endedAt?: number
+  memory?: string[]
+  followup?: import('./memory.ts').Followup
+  proof?: import('../server/proof.ts').OwnerProof
+  saveRegression?: import('../server/proof.ts').Regression
+  secondOpinion?: SecondOpinion
+  screenshots?: boolean
+  defect?: boolean
+  evidence?: string
+  effort?: 'standard' | 'high'
+  autoEffort?: { risk?: string; recommended?: boolean; replanned?: boolean }
+  investigated?: boolean
+  native?: boolean
+  sceneModule?: string
+  workspaceUsage?: { commands: number; previews: number; failures: number }
+  challenge?: { finding: string; check: string; verdict: 'clear' | 'concern' | 'unavailable' }
+  delivered?: number
+  decided?: number
+  reviewMs?: number
   autonomy?: string
-  explore?: {
-    localAgent?: State['localAgent']
-    options: Run[]
-    chosen?: string
-    correction?: string
-    started?: number
-  }
-  exploreAgent?: State['localAgent']
-  direction?: string
-  fromOption?: string
-  studio?: Studio
+  discoveryFile?: string
+  discovering?: boolean
   preferences?: string[]
   handledSuggestions?: string[]
   autoVisualRepair?: boolean
@@ -176,11 +282,14 @@ export interface Run {
   retryOf?: string
   attempt?: number
   profileVersion?: string
+  buildProfile?: Project
+  waitFor?: string
   saved?: { source: string; sha: string }
   resume?: 'verification' | 'build'
   publicationFailures?: { time: number; error: string }[]
 
   repository?: boolean
+  proposal?: import('./verification.ts').Proposal
   builderReport?: { commands: string[]; observation: string }
   sessions?: ClaudeSession[]
   id: string
@@ -204,7 +313,7 @@ export interface Run {
   repaired?: boolean
   repairReason?: string
   requirements?: import('../server/feature.ts').Acceptance
-  phase?: 'criteria' | 'plan' | 'repair'
+  phase?: 'preflight' | 'criteria' | 'plan' | 'repair' | 'challenge'
   feedback?: string
   region?: Region
   moment?: Moment
@@ -213,18 +322,26 @@ export interface Run {
   reason?: string
   revision: number
   diff?: string
+  verification?: import('./verification.ts').Verification
   checks?: string[]
   error?: string
 }
+export interface Scene {
+  id: string
+  label: string
+  width: number
+  height: number
+  video: boolean
+}
+
 export interface State {
+  scenes?: Record<string, Scene[]>
+  memory?: Record<string, import('./memory.ts').MemoryBook>
+  pendingOpinions?: string[]
+  refinementAvailable?: boolean
   autonomy?: import('../server/autonomy.ts').AutonomyState
   autonomyAvailable?: boolean
   autonomyConnection?: import('../server/autonomy.ts').Settings['connection']
-  team?: import('./team.ts').Team
-  studioAvailable?: boolean
-  splitAvailable?: boolean
-  exploreAvailable?: boolean
-  approachConnection?: string
   occupiedSlots?: number
   preferences?: Record<string, PreferenceBook>
   autoVisualRepair?: boolean
@@ -254,8 +371,43 @@ export const directionKey = (text: string) =>
     .trim()
 
 export const queued = (r: Run) => r.status === 'queued' || r.status === 'publishQueued'
+// Keep an upper bound on the number of independent diffs to recheck after a merge.
+export const reviewCapacity = 5
+export const awaitingReview = (state: Pick<State, 'runs'>, project: string) =>
+  state.runs.some((run) => run.project === project && run.status === 'review')
+export function atReviewLimit(state: Pick<State, 'runs'>, project: string, replace?: string) {
+  const reviews = state.runs.filter(
+    (r) => r.project === project && (r.status === 'review' || busy(r)),
+  )
+  if (replace && reviews.some((r) => r.id === replace)) return false
+  return reviews.length >= reviewCapacity
+}
 export const busy = (r: Run) =>
   queued(r) || r.status === 'publishing' || r.status === 'building' || r.status === 'verifying'
+export function projectFull(state: Pick<State, 'runs'>, project: Project) {
+  return (
+    state.runs.filter((r) => r.project === project.id && busy(r) && !queued(r)).length >=
+    (project.taskLimit ?? 2)
+  )
+}
+export function blocksDecision(r: Run, action: string) {
+  if (!busy(r) || r.waitFor) return false
+  return exclusive(r) || (action !== 'reject' && (action !== 'approve' || queued(r)))
+}
+function exclusive(run: Run) {
+  return !!(
+    run.autonomy ||
+    run.parent ||
+    run.repositories ||
+    run.status === 'publishing' ||
+    run.status === 'publishQueued'
+  )
+}
+export function canSubmit(state: Pick<State, 'runs'>, project: Project) {
+  return !state.runs.some(
+    (r) => r.project === project.id && busy(r) && (project.linked?.length || exclusive(r)),
+  )
+}
 export interface Moment {
   device: View
   seconds: number
@@ -279,7 +431,7 @@ export function viewsFor(kind?: Runner['kind']): View[] {
 }
 
 export const usingBuilder = (run: Run, machine: string) =>
-  (run.status === 'building' || !!run.phase || (!!run.studio && run.status === 'verifying')) &&
+  (run.status === 'building' || !!run.phase) &&
   !run.awaitingVerification &&
   run.target?.machine === machine
 

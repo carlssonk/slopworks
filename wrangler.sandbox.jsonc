@@ -12,6 +12,7 @@
   ],
   "durable_objects": { "bindings": [{ "name": "SANDBOX", "class_name": "JobSandbox" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["JobSandbox"] }],
+  "triggers": { "crons": ["* * * * *"] },
   "workers_dev": false,
   "preview_urls": false,
   "assets": {

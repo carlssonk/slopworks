@@ -1,6 +1,15 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, realpathSync, existsSync, symlinkSync } from 'node:fs'
+import {
+  writeFileSync,
+  statSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  realpathSync,
+  existsSync,
+  symlinkSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { once } from 'node:events'
@@ -9,7 +18,7 @@ import { chromium } from 'playwright'
 import { api } from '../server/api.ts'
 import { Store } from '../server/store.ts'
 import { example } from '../server/examples.ts'
-import { blob, git, snapshot, inspect } from '../server/git.ts'
+import { blob, git, snapshot, inspect, connect, checkSnapshotCapacity } from '../server/git.ts'
 import { runScenario } from '../server/providers/browser.ts'
 import { execute, inSnapshot } from '../server/workspace.ts'
 import { viewsFor, views, type Run } from '../src/model.ts'
@@ -37,6 +46,39 @@ function evidence(store: Store, run: Run) {
     assert.ok(!files(view + '-before.png').equals(files(view + '-after.png')))
   }
 }
+
+test('streamed snapshots preserve binary, empty and executable files and handle cancellation', async (t) => {
+  const repo = temporary(t)
+  git(repo, 'init', '-b', 'main')
+  const bytes = Buffer.alloc(512 * 1024 + 19, Buffer.from([0, 10, 255, 1, 13]))
+  writeFileSync(join(repo, 'index.html'), '<h1>Hello</h1>')
+  writeFileSync(join(repo, 'binary file.bin'), bytes)
+  writeFileSync(join(repo, 'empty'), '')
+  writeFileSync(join(repo, 'check'), '#!/bin/sh\n', { mode: 0o700 })
+  git(repo, 'add', '.')
+  git(repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-m', 'Fixture')
+  const project = connect(repo)
+  const base = git(repo, 'rev-parse', 'HEAD')
+  writeFileSync(join(repo, 'binary file.bin'), 'changed')
+  writeFileSync(join(repo, 'untracked'), 'skip')
+  const dir = await inSnapshot(project, base, new AbortController().signal, async (root) => {
+    assert.deepEqual(readFileSync(join(root, 'binary file.bin')), bytes)
+    assert.equal(statSync(join(root, 'empty')).size, 0)
+    assert.equal(statSync(join(root, 'check')).mode & 0o777, 0o700)
+    assert.equal(existsSync(join(root, 'untracked')), false)
+    return root
+  })
+  assert.ok(!existsSync(dir))
+
+  const controller = new AbortController()
+  const pending = inSnapshot(project, base, controller.signal, async () =>
+    assert.fail('Unexpected verification'),
+  )
+  controller.abort()
+  await assert.rejects(pending, { name: 'AbortError' })
+  assert.throws(() => checkSnapshotCapacity([{ size: Number.MAX_SAFE_INTEGER }]), /free disk space/)
+  assert.throws(() => checkSnapshotCapacity(Array(5001).fill({ size: 0 })), /5,000 files/)
+})
 
 test('CLI checks and output are captured from pinned copies, failures preserve the review', async (t) => {
   const dir = temporary(t)
@@ -121,7 +163,10 @@ test('CLI checks and output are captured from pinned copies, failures preserve t
     '-m',
     'Link',
   )
-  assert.throws(() => snapshot(project, 'HEAD', temporary(t)), /regular files/)
+  await assert.rejects(
+    snapshot(project, 'HEAD', temporary(t), new AbortController().signal),
+    /regular files/,
+  )
 })
 
 test('command limits, cancellation and writes stay inside the scratch directory', async (t) => {
@@ -203,7 +248,7 @@ test('game review serves seekable recordings for each player and redirects a mar
   const click = (name: string) => page.getByRole('button', { name, exact: true }).click()
   await page.getByLabel('Player view').selectOption('guest')
   await click('Compare screenshots')
-  await click('Split')
+  await click('Compare')
   assert.match((await page.locator('.viewport img').last().getAttribute('src'))!, /guest-after.png/)
   await click('Play recordings')
   await click('Before')

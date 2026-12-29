@@ -12,6 +12,7 @@ export const target = z.union([
   z.strictObject({ machine: z.literal('routine'), agent: z.literal('Claude Code Cloud') }),
 ])
 export const presence = z.strictObject({
+  native: z.boolean().optional(),
   name: z.string().trim().min(1).max(64),
   agents: z.array(agent).max(3),
   slots: z.number().int().min(1).max(3),
@@ -48,8 +49,6 @@ export function checkedEdits(value: unknown, editable: string[]) {
 }
 
 export function taskScope(stage: import('./protocol.ts').Job['stage'], editable: string[]) {
-  if (stage === 'visual') return ['visual.json']
-  if (stage === 'brief' || stage === 'review' || stage === 'criteria' || stage === 'plan')
-    return ['verification.json']
+  if (stage === 'discover' || stage === 'criteria' || stage === 'plan') return ['verification.json']
   return editable
 }

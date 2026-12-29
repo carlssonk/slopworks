@@ -1,3 +1,4 @@
+import { jobRuns } from './schedule.ts'
 import type { Run } from '../src/model.ts'
 import { sheetSchema, visualPacket, type VisualReview } from '../server/visual.ts'
 import type { Records } from './database.ts'
@@ -6,7 +7,7 @@ import { digest, machineFor, randomToken } from './personal.ts'
 export type VisualTask = Records['visualTasks'][number]
 export function finishVisual(state: Records, task: VisualTask, result: VisualReview) {
   state.visualTasks = state.visualTasks.filter((t) => t.id !== task.id)
-  const run = state.runs.find((r) => r.id === task.run)
+  const run = jobRuns(state).find((r) => r.id === task.run)
   if (run?.visual?.status !== 'pending') return
   run.visual = result
   const session = run.sessions?.find((s) => s.task === task.id)
@@ -42,6 +43,7 @@ export async function prepareVisual(
       code,
       digest: secret ? await digest(secret) : undefined,
     })
+    ;(run.usage ??= { calls: 0 }).calls++
     run.visual = { status: 'pending' }
     if (secret) {
       run.sessions ??= []

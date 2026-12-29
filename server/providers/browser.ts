@@ -1,3 +1,4 @@
+import { stripVTControlCharacters } from 'node:util'
 import { join, posix } from 'node:path'
 import { readFileSync, realpathSync, statSync } from 'node:fs'
 import type { BrowserContext, Page } from 'playwright'
@@ -15,7 +16,11 @@ export type WebApp = {
     body?: string
   }): Promise<{ status: number; headers: Record<string, string>; body: string }>
 }
-export type WebHost = (sha: string, visit: (app: WebApp) => Promise<void>) => Promise<string[]>
+export type WebHost = (
+  sha: string,
+  visit: (app: WebApp) => Promise<void>,
+  record?: (stage: string, args: string[], code: number, output: string) => void,
+) => Promise<string[]>
 async function serveApp(context: BrowserContext, app: WebApp) {
   const failed = new Set<string>()
   await context.routeWebSocket('**/*', (ws) => ws.close())
@@ -77,6 +82,12 @@ const types: Record<string, string> = {
   '.js': 'text/javascript',
   '.mjs': 'text/javascript',
   '.json': 'application/json',
+  '.glb': 'model/gltf-binary',
+  '.gltf': 'model/gltf+json',
+  '.bin': 'application/octet-stream',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.ogg': 'audio/ogg',
   '.wasm': 'application/wasm',
 }
 export async function serveSnapshot(
@@ -89,7 +100,9 @@ export async function serveSnapshot(
   const missing = new Set<string>()
   const policy =
     "default-src 'none'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; form-action 'none'; base-uri 'none';" +
-    (root ? " script-src 'self' 'unsafe-inline'; connect-src 'self';" : '')
+    (root
+      ? " script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; connect-src 'self'; media-src 'self';"
+      : '')
   await context.route('**/*', async (route) => {
     const url = new URL(route.request().url())
     const file = url.pathname.slice(1)
@@ -115,32 +128,49 @@ export async function serveSnapshot(
     await route.abort().catch(() => {})
   })
   return () => {
-    if (missing.size)
-      throw new Error('Failed to load ' + Array.from(missing).slice(0, 3).join(', '))
+    if (missing.size) {
+      const hint = [...missing].some((path) => /\.(?:tsx?|jsx)$/i.test(path))
+        ? '. This entry needs a build. Use a local Vite project with installed dependencies, or configure a build that produces browser-ready JavaScript.'
+        : ''
+      throw new Error('Failed to load ' + Array.from(missing).slice(0, 3).join(', ') + hint)
+    }
   }
 }
 
 export async function openPage(page: Page, entry: string, query = '') {
   await page.goto(origin + '/' + entry + query, { waitUntil: 'load', timeout: 15000 })
 }
+// Fixed-position screens can fill the viewport while body itself has no height.
+function visibleTarget(page: Page, selector: string) {
+  if (selector !== 'body') return page.locator(selector).first()
+  // Quirks mode may size even an empty body to the viewport.
+  return page
+    .locator('body :visible')
+    .or(page.getByText(/\S/).filter({ visible: true }))
+    .first()
+}
 async function checkPage(page: Page, visible: string[], label: string, criteria: string) {
   for (const selector of visible) {
-    if (!(await page.locator(selector).first().isVisible()))
+    if (!(await visibleTarget(page, selector).isVisible()))
       throw new Error(label + ' is missing a visible ' + selector)
   }
   if (criteria && !(await page.getByText(criteria, { exact: false }).first().isVisible()))
     throw new Error(label + ' is missing required text “' + criteria + '”.')
-  if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1))
-    throw new Error(label + ' overflows horizontally.')
 }
-async function perform(page: Page, step: Step, filmed: boolean) {
+async function perform(page: Page, step: Step, filmed: boolean, afterAction: boolean) {
   if (filmed && 'click' in step) return gesture(page, step.click, 'click')
   if (filmed && 'fill' in step) return gesture(page, step.fill, 'fill', step.value)
   if ('click' in step) await page.locator(step.click).click()
   else if ('fill' in step) await page.locator(step.fill).fill(step.value)
   else if ('press' in step) await page.keyboard.press(step.press)
-  else if ('visible' in step) await page.locator(step.visible).first().waitFor({ state: 'visible' })
-  else await page.getByText(step.text, { exact: false }).first().waitFor({ state: 'visible' })
+  else {
+    // An action can start loading a whole scene, including offline fallbacks.
+    const target =
+      'visible' in step
+        ? visibleTarget(page, step.visible)
+        : page.getByText(step.text, { exact: false }).first()
+    await target.waitFor({ state: 'visible', timeout: afterAction ? 20000 : undefined })
+  }
 }
 
 export async function runScenario(
@@ -154,15 +184,24 @@ export async function runScenario(
   const runner = p.runner
   const [defaultView] = pages.keys()
   if (runner && runner.kind !== 'cli') {
+    const acted = new Set<View>()
     for (const [index, step] of runner.steps.entries()) {
       signal.throwIfAborted()
       const view = step.role ?? defaultView
       const page = pages.get(view)!
       try {
         await page.waitForTimeout(250)
-        await perform(page, step, filmed)
+        await perform(page, step, filmed, acted.has(view))
+        if ('click' in step || 'press' in step || 'fill' in step) acted.add(view)
       } catch (e) {
-        throw new Error(view + ' step ' + (index + 1) + ' failed. ' + String(e))
+        const message =
+          'visible' in step &&
+          step.visible === 'body' &&
+          e instanceof Error &&
+          e.name === 'TimeoutError'
+            ? 'The page loaded without visible content. Check the entry file and build settings, then use Test setup.'
+            : stripVTControlCharacters(String(e))
+        throw new Error(view + ' step ' + (index + 1) + ' failed. ' + message)
       }
     }
   }

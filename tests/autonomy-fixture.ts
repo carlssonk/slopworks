@@ -6,7 +6,7 @@ import { Store } from '../server/store.ts'
 import { git } from '../server/git.ts'
 import { instructions, type Builder } from '../server/builder.ts'
 import type { Settings } from '../server/autonomy.ts'
-import { controls, broken, renderer, weatherProject } from './split-fixture.ts'
+import { controls, broken, renderer, weatherProject } from './weather-fixture.ts'
 
 export const goal = 'Find small usability issues in the controls. Keep the existing visual style.'
 export const fix = {

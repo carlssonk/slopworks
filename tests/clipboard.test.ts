@@ -8,7 +8,7 @@ import { isolateClipboard } from '../server/providers/clipboard.ts'
 import { demonstrate } from '../server/providers/demo.ts'
 import { verify } from '../server/verify.ts'
 import { git, propose } from '../server/git.ts'
-import { fixture } from './studio-fixture.ts'
+import { fixture } from './trail-fixture.ts'
 
 const write = { label: 'Copy the exact export', interactive: true, clipboard: 'write' }
 const denied = { ...write, label: 'Offer a fallback on denial', clipboard: 'fallback' }

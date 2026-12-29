@@ -24,6 +24,14 @@ function fixture(t: TestContext, builder: Builder) {
   git(repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-m', 'Initial')
   const store = new Store(root, builder)
   const p = store.add(repo)
+  p.runner = {
+    kind: 'browser',
+    steps: [
+      { fill: 'form input', value: 'Sample entry' },
+      { click: 'form button' },
+      { text: 'Sample entry' },
+    ],
+  }
   return { store, p, repo }
 }
 
@@ -32,6 +40,7 @@ test('replays a removal, repairs a broken control once and approves the verified
     plans = 0
   const builder: Builder = async (p, r, start) => {
     builds++
+    assert.equal(r.effort, builds === 1 ? 'standard' : 'high')
     assert.deepEqual(r.requirements, requirements)
     const source = blob(p.path, start, 'index.html').toString()
     if (builds === 1)
@@ -54,7 +63,16 @@ test('replays a removal, repairs a broken control once and approves the verified
       ),
     }
   }
-  builder.ask = async (prompt) => {
+  builder.ask = async (prompt, _signal, effort) => {
+    if (prompt.includes('Independently attempt')) {
+      assert.equal(effort, 'high')
+      return JSON.stringify({
+        verdict: 'clear',
+        finding: 'Removal verified.',
+        check: 'Check cancellation.',
+      })
+    }
+    assert.equal(effort, 'standard')
     if (prompt.includes('Before implementation')) {
       assert.equal(builds, 0)
       return JSON.stringify(requirements)
@@ -72,12 +90,14 @@ test('replays a removal, repairs a broken control once and approves the verified
     ])
   }
   const { store, p, repo } = fixture(t, builder)
-  const run = store.start(p.id, 'Remove hikes', '')
+  const run = store.start(p.id, 'Remove hikes', '', undefined, undefined, { effort: 'auto' })
   await store.execute(run)
   assert.equal(run.status, 'review', run.error)
   assert.equal(builds, 2)
   assert.equal(plans, 1)
   assert.equal(run.repaired, true)
+  assert.equal(run.challenge?.verdict, 'clear')
+  assert.equal(run.effort, 'high')
   assert.deepEqual(run.feature?.requirements, requirements)
   assert.equal(git(repo, 'rev-parse', 'HEAD'), run.base)
   for (const view of ['desktop', 'mobile'])
@@ -238,7 +258,8 @@ test('an incomplete star demo gets one corrected plan and no code repair on desk
       <button id="second" aria-pressed="false">Star B</button>`,
     }
   }
-  builder.ask = async (prompt) => {
+  builder.ask = async (prompt, _signal, effort) => {
+    assert.equal(effort, plans === 1 ? 'high' : 'standard')
     if (prompt.includes('Before implementation')) return JSON.stringify(starChecks)
     assert.match(prompt, /unchangedDuring/)
     if (++plans === 1) return JSON.stringify([selectStar, marked, stable])
@@ -246,21 +267,27 @@ test('an incomplete star demo gets one corrected plan and no code repair on desk
     return JSON.stringify([selectStar, preserve, marked])
   }
   const { store, p } = fixture(t, builder)
-  const run = store.start(p.id, 'Add a way to star entries', '')
+  const run = store.start(p.id, 'Add a way to star entries', '', undefined, undefined, {
+    effort: 'auto',
+  })
   await store.execute(run)
   assert.equal(run.status, 'review', run.error)
   assert.equal(plans, 2)
   assert.equal(builds, 1)
   assert.ok(!run.repaired)
+  assert.equal(run.autoEffort?.replanned, true)
+  assert.equal(run.effort, 'standard')
+  assert.equal(run.challenge, undefined)
   assert.deepEqual(run.feature?.requirements, starChecks)
   assert.deepEqual(run.feature?.steps, [selectStar, preserve, marked])
   for (const view of ['desktop', 'mobile'])
     assert.ok(statSync(join(store.dir, run.id, view + '-after.webm')).size)
 })
 
-test('Solo accepts a new validation result with identical captures and no extra plan or repair', async (t) => {
+async function validateSubmission(t: TestContext, reproduce: boolean) {
   const calls: string[] = []
-  const builder: Builder = async (p, _run, sha) => {
+  const builder: Builder = async (p, run, sha) => {
+    assert.equal(run.effort, reproduce ? 'standard' : undefined)
     calls.push('build')
     return {
       'index.html': blob(p.path, sha, 'index.html')
@@ -275,7 +302,8 @@ test('Solo accepts a new validation result with identical captures and no extra 
         ),
     }
   }
-  builder.ask = async (prompt) => {
+  builder.ask = async (prompt, _signal, effort) => {
+    assert.equal(effort, reproduce ? 'high' : undefined)
     if (prompt.includes('Before implementation')) {
       calls.push('criteria')
       return JSON.stringify([{ label: 'Explain a blank submission', interactive: true }])
@@ -289,10 +317,18 @@ test('Solo accepts a new validation result with identical captures and no extra 
     ])
   }
   const { store, p } = fixture(t, builder)
-  const run = store.start(p.id, 'Explain a blank submission', '')
+  const run = store.start(
+    p.id,
+    'Explain a blank submission',
+    '',
+    undefined,
+    undefined,
+    reproduce ? { effort: 'auto', defect: true } : undefined,
+  )
   await store.execute(run)
   assert.equal(run.status, 'review', run.error)
   assert.deepEqual(calls, ['criteria', 'build', 'demo'])
+  assert.equal(run.challenge, undefined)
   assert.ok(!run.checks?.includes('Visible change detected'))
   for (const view of ['desktop', 'mobile']) {
     assert.ok(
@@ -302,15 +338,20 @@ test('Solo accepts a new validation result with identical captures and no extra 
       readFileSync(join(store.dir, run.id, view + '-' + side + '.png'))
     assert.deepEqual(image('before'), image('after'))
   }
-})
+}
 
-test('split verification compares the pinned base after reload and preserves baseline media', async (t) => {
+test('A run accepts a new validation result with identical captures and no extra plan or repair', (t) =>
+  validateSubmission(t, false))
+
+test('Auto uses high effort only for planning the bug reproduction when the fix passes', (t) =>
+  validateSubmission(t, true))
+
+test('verification compares the pinned base after reload and preserves baseline media during replay', async (t) => {
   const { store, p } = fixture(t, async () => {
     throw Error('unexpected build')
   })
   const run = store.start(p.id, 'Remember the saved selection', '')
   const dir = join(store.dir, run.id)
-  const frames = new Map<View, Buffer>()
   const timings = new Map<View, number[]>()
   const visits: string[] = []
   let fault: 'script' | 'drift' | undefined
@@ -319,7 +360,8 @@ test('split verification compares the pinned base after reload and preserves bas
   p.runner = { kind: 'browser', steps: [{ visible: 'button' }], web: { port: 8080, path: '/' } }
   const host: WebHost = async (sha, visit) => {
     visits.push(sha)
-    const baseFault = sha === run.base ? fault : undefined
+    if (sha !== run.base) saved = recording()
+    const baseFault = sha === run.base && visits.at(-2) === 'persist' ? fault : undefined
     const source = `<button onclick="save()">${baseFault === 'drift' ? 'Other' : 'Select'}</button><output></output>
       <script>
       const out = document.querySelector('output')
@@ -340,9 +382,8 @@ test('split verification compares the pinned base after reload and preserves bas
     })
     return ['App ready']
   }
-  await verify(p, run, dir, signal, undefined, host, undefined, { side: 'before', frames })
+  let saved: Buffer | undefined
   const recording = () => readFileSync(join(dir, 'desktop-before.webm'))
-  const saved = recording()
   const after = (sha: string, reload: boolean, interactive = true) => {
     run.candidate = sha
     run.feature = featureSchema.parse({
@@ -353,19 +394,21 @@ test('split verification compares the pinned base after reload and preserves bas
         { test: 1, text: 'Selected' },
       ],
     })
-    return verify(p, run, dir, signal, undefined, host, timings, { side: 'after', frames })
+    return verify(p, run, dir, signal, undefined, host, timings)
   }
   const checks = await after('persist', true)
   assert.deepEqual(visits, [run.base, 'persist', run.base])
   assert.equal(checks.filter((c) => c.includes('Demo step 3')).length, 2)
   assert.equal(timings.size, 2)
   assert.deepEqual(recording(), saved)
-  await assert.rejects(after('comment', false), /No new behavior/)
-  await assert.rejects(after(run.base, false), /identical/)
+  assert.ok((await after('comment', false)).includes('Captured views are identical'))
+  await assert.rejects(after(run.base, false), /No new changes/)
   await assert.rejects(after('comment', true), /Feature step 3 failed.*Expected/)
-  await assert.rejects(after('persist', true, false), /No visible change/)
-  assert.deepEqual(visits.slice(3), ['comment', run.base, run.base, 'comment', 'persist'])
+  assert.ok((await after('persist', true, false)).includes('Captured views are identical'))
   fault = 'script'
+  await after('persist', true)
+  assert.ok(run.verification?.observations.some((row) => row.before?.status === 'unavailable'))
+  run.defect = true
   await assert.rejects(
     after('persist', true),
     /Baseline replay failed.*Browser error.*Broken selection/,

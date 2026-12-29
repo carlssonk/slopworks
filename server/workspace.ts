@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
+import { buildVite } from './vite.ts'
 import { snapshot } from './git.ts'
 import type { Project } from '../src/model.ts'
 
@@ -60,9 +61,17 @@ function launch(root: string, [name, ...args]: string[]) {
 }
 
 export async function execute(root: string, command: string[], signal: AbortSignal) {
+  const { code, output } = await commandResult(root, command, signal)
+  if (code !== 0) throw Error(command[0] + ' exited with ' + code + ' ' + output.slice(-400))
+  return output
+}
+
+// An exit code is a result only when the program actually ran to completion.
+// Signals, timeouts and sandbox errors are execution failures.
+export async function commandResult(root: string, command: string[], signal: AbortSignal) {
   signal.throwIfAborted()
   const [file, ...args] = launch(root, command)
-  return new Promise<string>((resolve, reject) => {
+  return new Promise<{ code: number; output: string }>((resolve, reject) => {
     const task = spawn(file, args, {
       cwd: root,
       env: {
@@ -79,8 +88,7 @@ export async function execute(root: string, command: string[], signal: AbortSign
     const parts: Buffer[] = []
     let size = 0
     let failure = ''
-    function stop(message: string) {
-      failure ||= message
+    function killGroup() {
       if (task.pid) {
         try {
           process.kill(-task.pid, 'SIGKILL')
@@ -88,6 +96,10 @@ export async function execute(root: string, command: string[], signal: AbortSign
           /* Already exited. */
         }
       }
+    }
+    function stop(message: string) {
+      failure ||= message
+      killGroup()
     }
     const cancel = () => stop('Command stopped.')
     const timeout = setTimeout(() => stop('Command exceeded 30 seconds.'), 30000)
@@ -104,17 +116,24 @@ export async function execute(root: string, command: string[], signal: AbortSign
     task.once('close', (code, reason) => {
       clearTimeout(timeout)
       signal.removeEventListener('abort', cancel)
-      const output = stripVTControlCharacters(Buffer.concat(parts).toString()).replaceAll(
-        '\r\n',
-        '\n',
-      )
-      if (failure || code !== 0)
+      const text = Buffer.concat(parts).toString()
+      const output = stripVTControlCharacters(text).replaceAll('\r\n', '\n')
+      // The launcher can fail with the very exit code an owner expects the
+      // application to return. Its diagnostics cannot establish a reproduction.
+      if (code !== 0 && /^(?:bwrap|sandbox-exec):/m.test(output)) {
+        const hint =
+          file === '/usr/bin/bwrap'
+            ? 'Use a Linux runner with Bubblewrap and user namespaces enabled.'
+            : 'Check sandbox-exec and the configured executable.'
+        failure ||= 'Command isolation failed. ' + hint + ' ' + output.slice(-400)
+      }
+      if (failure || code === null)
         reject(
           new Error(
             failure || command[0] + ' exited with ' + (code ?? reason) + ' ' + output.slice(-400),
           ),
         )
-      else resolve(output)
+      else resolve({ code, output })
     })
   })
 }
@@ -123,16 +142,24 @@ export async function inSnapshot<T>(
   p: Project,
   sha: string,
   signal: AbortSignal,
-  run: (root: string) => Promise<T>,
+  run: (root: string, vite: boolean) => Promise<T>,
+  onCommand?: (label: string, argv: string[], code: number, output: string) => void,
 ) {
   const root = mkdtempSync(join(realpathSync(tmpdir()), 'slopworks-run-'))
   try {
     signal.throwIfAborted()
-    snapshot(p, sha, root)
-    if (p.runner?.setup) await execute(root, p.runner.setup, signal)
-    if (p.runner?.check) await execute(root, p.runner.check, signal)
+    await snapshot(p, sha, root, signal)
+    async function runCommand(label: string, args: string[]) {
+      const { code, output } = await commandResult(root, args, signal)
+      onCommand?.(label, args, code, output)
+      if (code !== 0 && (label !== 'Project check' || !onCommand))
+        throw Error(args[0] + ' exited with ' + code + ' ' + output.slice(-400))
+    }
+    if (p.runner?.setup) await runCommand('Setup', p.runner.setup)
+    const served = await buildVite(p, root, signal, (_, args) => runCommand('Vite build', args))
+    if (p.runner?.check) await runCommand('Project check', p.runner.check)
     signal.throwIfAborted()
-    return await run(root)
+    return await run(served, served !== root)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

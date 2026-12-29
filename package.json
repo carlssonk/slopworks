@@ -14,7 +14,7 @@
     "demo": "pnpm build && tsx server/main.ts --demo",
     "start": "tsx server/main.ts",
     "build": "tsc --noEmit && vite build",
-    "test": "pnpm build && pnpm cloud:bundle && tsx --test tests/*.test.ts",
+    "test": "pnpm build && pnpm cloud:bundle && tsx --test --test-concurrency=4 tests/*.test.ts",
     "verify": "pnpm test",
     "cloud:bundle": "wrangler deploy --dry-run --outdir .slopworks-cloud/bundle",
     "cloud:demo": "pnpm build && pnpm cloud:bundle && tsx tests/cloud-demo.ts"

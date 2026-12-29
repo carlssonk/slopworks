@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowLeft, ChevronRight, LoaderCircle, Plus, ScanSearch, Sparkles, X } from 'lucide-react'
-import type { Contract, Inspection, Project, Role, State, Step } from './model'
+import { ArrowLeft, ChevronRight, ListChecks, LoaderCircle, ScanSearch } from 'lucide-react'
+import type { Contract, Inspection, Project, State } from './model'
 import { Button } from './components/ui/button'
 import { Input } from './components/ui/input'
 import { NativeSelect } from './components/ui/native-select'
 import { Textarea } from './components/ui/textarea'
+import { FindProjectFiles } from './ProjectContext'
 import { RepositoryPicker } from './RepositoryPicker'
 import { Modal } from './shared'
 import { request } from './request'
@@ -13,53 +14,34 @@ type Props = {
   state: State
   project?: Project
   close: () => void
-  saved: () => Promise<void>
+  owner?: Project
+  manage?: () => void
+  disconnect?: () => void
+  saved: (project: Project) => Promise<void>
 }
 type Kind = 'static' | 'browser' | 'game' | 'cli'
-type Action = 'fill' | 'click' | 'text' | 'visible' | 'press'
-type Row = { action: Action; selector: string; value: string; role: Role }
-const modes: Record<Kind, string> = {
-  static: 'Static site',
-  browser: 'Browser app',
-  game: 'Two-player game',
-  cli: 'Terminal',
+const checks: Record<Kind, string> = {
+  static: 'Desktop and mobile screenshots',
+  browser: 'Desktop and mobile browser checks',
+  game: 'Host and guest game checks',
+  cli: 'Terminal output and exit status',
 }
-const actions: Record<Action, string> = {
-  click: 'Click',
-  fill: 'Fill',
-  press: 'Press key',
-  text: 'Expect text',
-  visible: 'Expect visible',
-}
-function command(args?: string[]) {
+export function command(args?: string[]) {
   return (args ?? []).map((a) => (/^[^"\\\s]+$/.test(a) ? a : JSON.stringify(a))).join(' ')
 }
-function args(line: string) {
+export function args(line: string) {
   const parts = line.match(/"(?:[^"\\]|\\.)*"|[^\s"]+/g) ?? []
   if (parts.join('').replace(/\s/g, '') !== line.replace(/\s/g, ''))
     throw new Error('Close double quotes in the command.')
   return parts.map((p): string => (p.startsWith('"') ? JSON.parse(p) : p))
 }
-function draft(p: Contract) {
+function runtime(p: Contract) {
   const runner = p.runner
   const web = runner?.kind === 'cli' ? undefined : runner?.web
-  const steps: Row[] = (runner && runner.kind !== 'cli' ? runner.steps : []).map((s) => {
-    const action = Object.keys(actions).find((a) => a in s) as Action
-    return {
-      action,
-      selector: String(s[action as keyof Step]),
-      role: s.role ?? 'host',
-      value: 'value' in s ? s.value : '',
-    }
-  })
+  const steps = runner && runner.kind !== 'cli' ? runner.steps : []
   return {
-    name: p.name,
     entry: p.entry,
-    editable: p.editable,
-    repository: p.repository ?? false,
-    guidance: p.guidance ?? [],
-    instructions: p.instructions ?? '',
-    visible: p.visible.join('\n'),
+    visible: p.visible,
     kind: (runner?.kind ?? 'static') as Kind,
     steps,
     seed: runner?.kind === 'game' ? runner.seed : 1,
@@ -73,31 +55,127 @@ function draft(p: Contract) {
     route: web?.path ?? '/',
   }
 }
+function draft(p: Contract) {
+  return {
+    ...runtime(p),
+    name: p.name,
+    editable: p.editable,
+    contextFiles: p.contextFiles ?? [],
+    agentChecks: !!p.agentChecks,
+    shareRuntime: !!p.shareRuntime,
+    repository: p.repository ?? false,
+    guidance: p.guidance ?? [],
+    instructions: p.instructions ?? '',
+    principles: p.wildcard?.principles.join('\n') ?? '',
+    goals: p.wildcard?.goals.join('\n') ?? '',
+  }
+}
 type Draft = ReturnType<typeof draft>
+
+function changeEntry(draft: Draft, before: Contract, after: Contract): Draft {
+  const prior = runtime(before)
+  const next = runtime(after)
+  // Retain approved commands when the runtime stays compatible. Replace
+  // automatically generated commands that pointed to the previous entry.
+  if (next.kind === 'static' || (next.kind === 'cli') !== (draft.kind === 'cli'))
+    return { ...draft, ...next }
+  return {
+    ...draft,
+    ...next,
+    setup: draft.setup,
+    check: draft.check === prior.check ? next.check : draft.check,
+    command: draft.command === prior.command ? next.command : draft.command,
+    useServer: draft.useServer,
+    build: draft.build,
+    start: draft.start,
+    port: draft.port,
+    route: draft.route,
+  }
+}
+
+export function lines(text: string) {
+  return text
+    .split('\n')
+    .map((s) => s.trim())
+    .filter(Boolean)
+}
+export type DirectionDraft = Pick<Draft, 'goals' | 'principles' | 'instructions'>
+export function ProjectDirection({
+  d,
+  patch,
+}: {
+  d: DirectionDraft
+  patch: (change: Partial<DirectionDraft>) => void
+}) {
+  return (
+    <details className="profile-group">
+      <summary>
+        <ChevronRight />
+        Goals and principles{' '}
+        <span>
+          {d.principles.trim() || d.goals.trim() || d.instructions.trim()
+            ? 'Configured'
+            : 'Optional'}
+        </span>
+      </summary>
+      <div>
+        <p>Shared across all tasks. Enter one goal or principle per line.</p>
+        <label>
+          Project goals
+          <Textarea
+            className="short"
+            maxLength={2000}
+            value={d.goals}
+            onChange={(e) => patch({ goals: e.target.value })}
+            placeholder="A new visitor can save their first item in three actions or fewer."
+          />
+        </label>
+        <label>
+          Design principles
+          <Textarea
+            className="short"
+            maxLength={2000}
+            value={d.principles}
+            onChange={(e) => patch({ principles: e.target.value })}
+            placeholder="Preserve what people typed when validation fails."
+          />
+        </label>
+        <label>
+          Project constraints
+          <Textarea
+            maxLength={4000}
+            value={d.instructions}
+            onChange={(e) => patch({ instructions: e.target.value })}
+            placeholder="Keep the site usable offline. Support screens as narrow as 320px."
+          />
+        </label>
+      </div>
+    </details>
+  )
+}
 function settings(d: Draft): Contract {
   const { name, entry, editable, guidance, instructions, kind } = d
+  const principles = lines(d.principles),
+    goals = lines(d.goals)
+  if ([...principles, ...goals].some((line) => line.length > 400))
+    throw Error('Use up to 400 characters per design principle or goal.')
   const profile: Contract = {
+    ...(principles.length || goals.length ? { wildcard: { principles, goals } } : {}),
     name,
     entry,
     editable: d.repository ? [] : editable,
+    agentChecks: d.agentChecks || undefined,
+    shareRuntime: d.shareRuntime || undefined,
+    contextFiles: d.contextFiles.length ? d.contextFiles : undefined,
     ...(d.repository ? { repository: true } : {}),
     guidance,
     instructions,
-    visible:
-      kind === 'cli'
-        ? []
-        : d.visible
-            .split('\n')
-            .map((s) => s.trim())
-            .filter(Boolean),
+    visible: kind === 'cli' ? [] : d.visible,
   }
-  if (!name.trim() || (!d.repository && (!editable.length || editable.length > 12)))
-    throw new Error('Choose a name and 1–12 editable files.')
-  if (
-    kind !== 'cli' &&
-    ((!entry.endsWith('.html') && (kind === 'static' || !d.useServer)) || !profile.visible.length)
-  )
-    throw new Error('Choose visible elements and an HTML entry or app server.')
+  if (!name.trim() || (!d.repository && !editable.length))
+    throw new Error('Choose a name and at least one editable file.')
+  if (kind !== 'cli' && !entry.endsWith('.html') && (kind === 'static' || !d.useServer))
+    throw new Error('Choose a runnable HTML entry or configure an app server.')
   if (kind === 'static') {
     if (profile.editable.some((f) => !/\.(css|html)$/.test(f)))
       throw new Error('Static sites allow edits to HTML and CSS only.')
@@ -108,26 +186,9 @@ function settings(d: Draft): Contract {
     check: d.check.trim() ? args(d.check) : undefined,
   }
   if (kind === 'cli') {
-    if (!d.command.trim()) throw new Error('Enter the terminal command to demonstrate.')
     profile.runner = { kind, command: args(d.command), ...hooks }
   } else {
-    if (!d.steps.length || d.steps.some((s) => !s.selector.trim()))
-      throw new Error('Fill in the verification steps.')
-    const steps = d.steps.map(
-      ({ action, selector, role, value }) =>
-        ({
-          [action]: selector,
-          ...(action === 'fill' ? { value } : {}),
-          ...(kind === 'game' ? { role } : {}),
-        }) as Step,
-    )
-    if (
-      kind === 'game' &&
-      !['host', 'guest'].every((r) =>
-        steps.some((s) => s.role === r && ('text' in s || 'visible' in s)),
-      )
-    )
-      throw new Error('Add a visibility or text check for each player.')
+    const steps = d.steps
     if (
       d.useServer &&
       (!Number.isInteger(Number(d.port)) ||
@@ -157,26 +218,32 @@ function selected(files: string[], path: string) {
   return files.includes(path) ? files.filter((f) => f !== path) : [...files, path]
 }
 
-export function ProjectEditor({ state, project, close, saved }: Props) {
+export function ProjectEditor({ state, project, owner, manage, disconnect, close, saved }: Props) {
+  const [taskLimit, setTaskLimit] = useState(project?.taskLimit ?? 2)
+  const [readOnly, setReadOnly] = useState(!!project?.readOnly)
+  const [initialVersion] = useState(owner?.version ?? owner?.id)
+  const title = owner
+    ? project
+      ? 'Repository settings'
+      : 'Add repository'
+    : project
+      ? 'Project settings'
+      : 'Connect a project'
   const [path, setPath] = useState(project?.path ?? '')
   const [scan, setScan] = useState<Inspection>()
   const [form, setForm] = useState<Draft>()
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
+  const [tested, setTested] = useState<{ draft: Draft; message: string }>()
+  const [keep, setKeep] = useState(project?.regressions?.map((r) => r.source) ?? [])
+  const [previousFiles, setPreviousFiles] = useState<Pick<Draft, 'editable' | 'contextFiles'>>()
   const [filter, setFilter] = useState('')
-  const [suggested, setSuggested] = useState(false)
-  const checks = useRef<HTMLDetailsElement>(null)
   const controller = useRef(new AbortController())
-  const previous = state.disconnected?.find((p) =>
-    state.cloud ? p.path.toLowerCase() === path.toLowerCase() : p.path === path,
-  )
-  const agent = state.cloud
-    ? state.target?.machine !== 'routine'
-      ? state.target?.agent
-      : undefined
-    : state.agent === 'External agent'
-      ? undefined
-      : (state.localAgent ?? 'Codex')
+  const previous = owner
+    ? undefined
+    : state.disconnected?.find((p) =>
+        state.cloud ? p.path.toLowerCase() === path.toLowerCase() : p.path === path,
+      )
   async function work(label: string, fn: () => Promise<void>) {
     setError('')
     setBusy(label)
@@ -188,12 +255,24 @@ export function ProjectEditor({ state, project, close, saved }: Props) {
       setBusy('')
     }
   }
-  async function inspect() {
+  async function inspect(entry?: string) {
     await work('Inspecting repository', async () => {
-      const result: Inspection = await request('projects/inspect', { path })
+      const saved = project ?? previous
+      const result: Inspection = await request('projects/inspect', {
+        path,
+        entry: entry ?? saved?.entry,
+      })
+      if (entry && scan && form) {
+        if (result.base !== scan.base || result.profile.entry !== entry)
+          throw Error('The project changed. Inspect it again before switching files.')
+        setForm(changeEntry(form, scan.profile, result.profile))
+      } else {
+        setForm(draft(saved ?? result.profile))
+      }
+      setTested(undefined)
+      setPreviousFiles(undefined)
+      setFilter('')
       setScan(result)
-      setForm(draft(project ?? previous ?? result.profile))
-      setSuggested(false)
     })
   }
   useEffect(() => {
@@ -215,7 +294,7 @@ export function ProjectEditor({ state, project, close, saved }: Props) {
   )
   if (!scan || !form)
     return (
-      <Modal title={project ? 'Project settings' : 'Connect a project'} close={close}>
+      <Modal title={title} close={close}>
         <form
           onSubmit={(e) => {
             e.preventDefault()
@@ -244,6 +323,11 @@ export function ProjectEditor({ state, project, close, saved }: Props) {
             </label>
           )}
           {warning}
+          {disconnect && !project?.linked?.length && (
+            <Button variant="ghost" size="sm" onClick={disconnect}>
+              Disconnect
+            </Button>
+          )}
           <div className="end">
             {spinner}
             <Button type="submit" disabled={!!busy || !path}>
@@ -256,75 +340,62 @@ export function ProjectEditor({ state, project, close, saved }: Props) {
     )
   const d = form
   const base = scan.base
-  const patch = (update: Partial<Draft>) => setForm({ ...d, ...update })
-  const step = (index: number, change: Partial<Row>) =>
-    patch({ steps: d.steps.map((row, i) => (i === index ? { ...row, ...change } : row)) })
+  const detected = runtime(scan.profile)
+  const customized = (Object.keys(detected) as (keyof typeof detected)[]).some(
+    (key) => JSON.stringify(d[key]) !== JSON.stringify(detected[key]),
+  )
+  const patch = (update: Partial<Draft>) => {
+    if (update.editable || update.contextFiles || update.kind) setPreviousFiles(undefined)
+    setForm({ ...d, ...update })
+  }
+  const eligible = new Set(scan.files.filter((f) => d.kind !== 'static' || /\.(css|html)$/.test(f)))
+  const scanned = new Set(scan.files)
+  const edits = new Set(d.editable)
+  const eligibleCount = d.editable.filter((f) => eligible.has(f)).length
+  const allSelected =
+    eligible.size > 0 && edits.size === eligible.size && eligibleCount === eligible.size
+  function selectAll() {
+    setPreviousFiles({ editable: d.editable, contextFiles: d.contextFiles })
+    setFilter('')
+    setForm({
+      ...d,
+      editable: [...eligible],
+      contextFiles: d.contextFiles.filter((f) => !eligible.has(f)),
+    })
+  }
   const isBrowser = d.kind === 'game' || d.kind === 'browser'
-  const files = Array.from(new Set([...d.editable, ...scan.files])).filter((f) =>
+  const files = Array.from(new Set([...d.editable, ...d.contextFiles, ...scan.files])).filter((f) =>
     f.toLowerCase().includes(filter.toLowerCase()),
   )
-  function mode(kind: Kind) {
-    const steps = d.steps.length
-      ? d.steps
-      : [{ action: 'visible' as const, selector: 'body', role: 'host' as const, value: '' }]
-    patch({
-      kind,
-      visible: d.visible || 'body',
-      steps:
-        kind === 'game' && !steps.some((r) => r.role === 'guest')
-          ? [...steps, { action: 'visible', selector: 'body', role: 'guest', value: '' }]
-          : steps,
-    })
-  }
-  function suggest() {
-    const signal = controller.current.signal
-    void work('Asking ' + agent, async () => {
-      const { name, entry, editable, guidance, instructions } = d
-      const profile =
-        d.kind === 'cli' && !d.command.trim()
-          ? { name, entry, editable, guidance, instructions, visible: [] }
-          : settings(d)
-      let reply = await request('projects/suggest', { path, profile, base }, signal)
-      if (reply.id) {
-        const id = reply.id
-        while (!reply.checks) {
-          await new Promise((resolve) => setTimeout(resolve, 2000))
-          signal.throwIfAborted()
-          reply = await request('projects/suggest/' + id, undefined, signal)
-        }
-      }
-      const updated = draft({ ...profile, runner: undefined, ...reply.checks })
-      if (d.useServer && ['browser', 'game'].includes(updated.kind))
-        Object.assign(updated, {
-          useServer: true,
-          build: d.build,
-          start: d.start,
-          port: d.port,
-          route: d.route,
-        })
-      settings(updated)
-      setForm(updated)
-      setSuggested(true)
-      if (checks.current) {
-        checks.current.open = true
-        checks.current.scrollIntoView({ block: 'start' })
-      }
-    })
-  }
   return (
-    <Modal title={project ? 'Project settings' : 'Review project'} close={close}>
+    <Modal title={owner || project ? title : 'Review project'} close={close}>
       <form
         className="profile-editor"
         onSubmit={(e) => {
           e.preventDefault()
           void work('Saving', async () => {
             const profile = settings(d)
-            if ([...profile.editable, profile.entry].some((f) => !scan.files.includes(f)))
+            if ([...profile.editable, profile.entry].some((f) => !scanned.has(f)))
               throw new Error('Remove missing files or rescan this project.')
-            const body = { profile, base }
-            if (project) await request('projects/' + project.id + '/settings', body)
-            else await request('projects', { ...body, path })
-            await saved()
+            const body = {
+              profile,
+              base,
+              ...(project ? { keep } : {}),
+              ...(project && !owner ? { taskLimit } : {}),
+            }
+            const next = owner
+              ? await request('projects/' + owner.id + '/repositories', {
+                  ...body,
+                  action: 'save',
+                  readOnly,
+                  id: project?.id,
+                  version: initialVersion,
+                  path,
+                })
+              : project
+                ? await request('projects/' + project.id + '/settings', body)
+                : await request('projects', { ...body, path })
+            await saved(next)
           })
         }}
       >
@@ -348,13 +419,44 @@ export function ProjectEditor({ state, project, close, saved }: Props) {
               </Button>
             )}
           </div>
+          {project && !owner && (
+            <label>
+              Parallel tasks
+              <NativeSelect
+                aria-label="Parallel tasks"
+                value={taskLimit}
+                onChange={(e) => setTaskLimit(Number(e.target.value))}
+              >
+                {[1, 2, 3, 4, 5].map((n) => (
+                  <option key={n} value={n}>
+                    {n}
+                  </option>
+                ))}
+              </NativeSelect>
+              <span className="profile-note">
+                Runner capacity also applies. Queued and running tasks keep their original build
+                settings.
+              </span>
+            </label>
+          )}
           {previous && (
             <p className="profile-note">
               Reconnecting with your saved settings. Review them against the latest scan.
             </p>
           )}
           {scan.note && <p className="profile-note">{scan.note}</p>}
-          <div className="profile-pair">
+          {owner ? (
+            <label>
+              Access in {owner.name}
+              <NativeSelect
+                value={readOnly ? 'read' : 'write'}
+                onChange={(e) => setReadOnly(e.target.value === 'read')}
+              >
+                <option value="write">Read &amp; write</option>
+                <option value="read">Read only</option>
+              </NativeSelect>
+            </label>
+          ) : (
             <label>
               Project name
               <Input
@@ -364,45 +466,50 @@ export function ProjectEditor({ state, project, close, saved }: Props) {
                 onChange={(e) => patch({ name: e.target.value })}
               />
             </label>
-            <label>
-              Proof type
-              <NativeSelect value={d.kind} onChange={(e) => mode(e.target.value as Kind)}>
-                {Object.entries(modes).map(([v, n]) => (
-                  <option key={v} value={v}>
-                    {n}
-                  </option>
-                ))}
-              </NativeSelect>
-            </label>
-          </div>
-          <label>
-            Custom instructions
-            <Textarea
-              maxLength={4000}
-              value={d.instructions}
-              onChange={(e) => patch({ instructions: e.target.value })}
-              placeholder="Keep the design minimal. Show a new entry being added on mobile and desktop."
-            />
-          </label>
-          <p className="profile-hint">
-            Shared with the builder on every objective. Use checks for requirements that must pass.
-          </p>
+          )}
+          {manage && (
+            <Button variant="outline" onClick={manage}>
+              Manage repositories · {1 + (project?.linked?.length ?? 0)}
+            </Button>
+          )}
+          {project?.linked?.length && !owner ? (
+            <p>
+              Files and runtime below apply to {project.path.split('/').pop()}. Open Manage
+              repositories for all sources.
+            </p>
+          ) : null}
+          {!state.preview && (
+            <p>
+              Connect only trusted projects. Native builds can run commands without approval and
+              access the runner’s files and network.
+            </p>
+          )}
           <details className="profile-group">
             <summary>
               <ChevronRight />
               Files and permissions{' '}
-              <span>{d.repository ? 'Repository' : d.editable.length + ' editable'}</span>
+              <span>
+                {d.repository
+                  ? 'Repository'
+                  : d.editable.length + (readOnly ? ' readable' : ' editable')}
+              </span>
             </summary>
             <div>
               <label>
                 Entry file
-                <NativeSelect value={d.entry} onChange={(e) => patch({ entry: e.target.value })}>
+                <NativeSelect value={d.entry} onChange={(e) => void inspect(e.target.value)}>
                   {Array.from(new Set([d.entry, ...scan.files])).map((f) => (
                     <option key={f}>{f}</option>
                   ))}
                 </NativeSelect>
               </label>
-              {state.cloud && !state.preview && (
+              {scan.files.length > 1 && (
+                <p>
+                  Switching the entry file updates the suggested runtime. Review any runtime
+                  commands before saving.
+                </p>
+              )}
+              {state.cloud && !state.preview && !owner && !project?.linked?.length && (
                 <>
                   <div className="profile-files">
                     <label>
@@ -416,26 +523,79 @@ export function ProjectEditor({ state, project, close, saved }: Props) {
                           })
                         }
                       />
-                      Full repository access
+                      Full repository access required
                     </label>
                   </div>
                   <p>
-                    Claude Code Cloud can read a tracked snapshot, install dependencies, run project
-                    code and add or delete text files. Use trusted projects only. Known sensitive
-                    paths are excluded, but secrets in source files can still be shared.
+                    Require a repository workspace even for older Claude Code Cloud connections.
+                    Updated native builders already receive the whole repository.
                   </p>
-                  {d.repository && (
-                    <p>
-                      Update the scheduled task instructions in Agents first. Use a dedicated Claude
-                      environment without other credentials.{' '}
-                      {d.kind === 'static' && 'Static sites allow HTML and CSS changes only.'}
-                    </p>
-                  )}
                 </>
               )}
               {!d.repository && (
+                <div className="grid gap-2">
+                  <div className="between wrap">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="h-auto min-h-9 whitespace-normal"
+                      disabled={!eligible.size || allSelected}
+                      onClick={selectAll}
+                    >
+                      {readOnly
+                        ? 'Allow read access to all files'
+                        : 'Allow read & write to all files'}
+                    </Button>
+                    {previousFiles ? (
+                      <Button variant="ghost" size="sm" onClick={() => patch(previousFiles)}>
+                        Undo
+                      </Button>
+                    ) : (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        aria-label="Clear selection"
+                        disabled={!edits.size}
+                        onClick={() => patch({ editable: [] })}
+                      >
+                        Clear
+                      </Button>
+                    )}
+                  </div>
+                  <p aria-live="polite">
+                    {eligibleCount} of {eligible.size} eligible{' '}
+                    {d.kind === 'static' ? 'HTML and CSS ' : 'source '}files selected.
+                    {filter &&
+                      !allSelected &&
+                      ' Selecting all includes files hidden by this filter.'}
+                    {d.contextFiles.some((f) => eligible.has(f)) &&
+                      ' Selecting all makes eligible read-only sources editable.'}
+                    {allSelected && ' Review the list for secrets before saving.'}
+                    {!!d.guidance.length &&
+                      ' File-based adapters receive guidance as read-only context.'}
+                  </p>
+                </div>
+              )}
+              {!state.cloud && !d.repository && (
+                <FindProjectFiles
+                  key={JSON.stringify([base, d.entry, d.kind])}
+                  path={scan.path}
+                  base={base}
+                  entry={d.entry}
+                  staticSite={d.kind === 'static'}
+                  readOnly={d.contextFiles}
+                  apply={(editable, contextFiles) => {
+                    setFilter('')
+                    patch({ editable, contextFiles })
+                  }}
+                />
+              )}
+              {!d.repository && (
                 <>
-                  <p>Only selected files can be edited. The agent receives their contents.</p>
+                  <p>
+                    These selections guide planning and limit file-based adapters. Native builders
+                    can read and change the entire repository.
+                  </p>
                   {scan.files.length > 10 && (
                     <Input
                       placeholder="Filter files"
@@ -449,15 +609,86 @@ export function ProjectEditor({ state, project, close, saved }: Props) {
                       <label key={f}>
                         <input
                           type="checkbox"
-                          checked={d.editable.includes(f)}
-                          disabled={d.editable.length >= 12 && !d.editable.includes(f)}
-                          onChange={() => patch({ editable: selected(d.editable, f) })}
+                          checked={edits.has(f)}
+                          disabled={!edits.has(f) && !eligible.has(f)}
+                          onChange={() =>
+                            patch({
+                              editable: selected(d.editable, f),
+                              contextFiles: d.contextFiles.filter((file) => file !== f),
+                            })
+                          }
                         />
                         {f}
-                        {!scan.files.includes(f) && ' (missing)'}
+                        {!scanned.has(f)
+                          ? ' (missing)'
+                          : !eligible.has(f) && ' (unavailable for static sites)'}
                       </label>
                     ))}
                   </div>
+                </>
+              )}
+              {!state.cloud && (
+                <details>
+                  <summary>Read-only sources · {d.contextFiles.length} selected</summary>
+                  <p>
+                    Share excerpts of dependencies and tests with the builder and prompt assistant.
+                    Up to 64 files, ranked by relevance. Exclude secrets.
+                  </p>
+                  <div className="profile-files">
+                    {files
+                      .filter((f) => !edits.has(f))
+                      .map((f) => (
+                        <label key={f}>
+                          <input
+                            type="checkbox"
+                            checked={d.contextFiles.includes(f)}
+                            disabled={d.contextFiles.length >= 64 && !d.contextFiles.includes(f)}
+                            onChange={() => patch({ contextFiles: selected(d.contextFiles, f) })}
+                          />
+                          {f}
+                          {!scanned.has(f) && ' (missing)'}
+                        </label>
+                      ))}
+                    {!files.some((f) => !edits.has(f)) && <p>No other files in this selection.</p>}
+                  </div>
+                </details>
+              )}
+              {!state.cloud && (
+                <>
+                  {!owner && !project?.linked?.length && (
+                    <>
+                      <div className="profile-files">
+                        <label>
+                          <input
+                            type="checkbox"
+                            checked={d.agentChecks}
+                            onChange={(e) => patch({ agentChecks: e.target.checked })}
+                          />
+                          Allow one agent-proposed offline command
+                        </label>
+                      </div>
+                      <p>
+                        Run it independently in separate copies of the tracked files, without
+                        network access or credentials. The review shows the command, exit code and
+                        output excerpt.
+                      </p>
+                    </>
+                  )}
+                  <div className="profile-files">
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={d.shareRuntime}
+                        onChange={(e) => patch({ shareRuntime: e.target.checked })}
+                      />
+                      Show the running app to the agent
+                    </label>
+                  </div>
+                  <p>
+                    Run project commands and the saved scenario before each refinement and standard
+                    build. Share rendered text and controls or terminal output, which can include
+                    data outside the selected files. Use synthetic data.
+                  </p>
                 </>
               )}
               {!!(scan.guides.length || d.guidance.length) && (
@@ -481,250 +712,222 @@ export function ProjectEditor({ state, project, close, saved }: Props) {
           </details>
           <p className="profile-hint">
             {d.repository
-              ? 'Full repository access · Claude Code Cloud'
-              : d.editable.join(', ') || 'No editable files'}
+              ? 'Repository workspace required'
+              : allSelected
+                ? readOnly
+                  ? 'All eligible files · Read only'
+                  : 'All eligible files · Read & write'
+                : edits.size > 12
+                  ? edits.size + ' editable files'
+                  : d.editable.join(', ') || 'No editable files'}
             {d.guidance.length ? ' · Read-only ' + d.guidance.join(', ') : ''}
           </p>
-          <details
-            className="profile-group"
-            ref={checks}
-            open={
-              d.useServer || !!d.setup || !!d.check || d.kind === 'cli' || suggested || undefined
-            }
-          >
-            <summary>
-              <ChevronRight />
-              Verification checks{' '}
-              <span>
-                {isBrowser
-                  ? d.steps.length + ' steps'
-                  : d.kind === 'cli'
-                    ? 'Terminal'
-                    : 'Screenshots'}
-              </span>
-            </summary>
-            <div>
-              {suggested && (
-                <p className="profile-note">
-                  Agent suggestion · Review the commands and steps before saving.
-                </p>
-              )}
-              {isBrowser && state.backend === 'Sandbox' && (
-                <>
-                  <div className="profile-files">
-                    <label>
-                      <input
-                        type="checkbox"
-                        checked={d.useServer}
-                        onChange={(e) => patch({ useServer: e.target.checked })}
-                      />
-                      Build and serve in Cloudflare
-                    </label>
-                  </div>
-                  {d.useServer && (
-                    <>
-                      <p>
-                        Runs each version in a fresh container. Public npm or pnpm dependencies need
-                        a lockfile. Install scripts are disabled. Use trusted projects only.
-                      </p>
-                      <label>
-                        Build command (optional)
-                        <Input
-                          value={d.build}
-                          placeholder="Auto · run the build script if present"
-                          onChange={(e) => patch({ build: e.target.value })}
-                        />
-                      </label>
-                      <label>
-                        Server command (optional)
-                        <Input
-                          value={d.start}
-                          placeholder="Auto · serve dist, build or out"
-                          onChange={(e) => patch({ start: e.target.value })}
-                        />
-                      </label>
-                      <p>
-                        Leave both blank when migrating from plain HTML to Vite. A custom server
-                        must listen on the port below. Slopworks sets PORT and HOST.
-                      </p>
-                      <div className="grid grid-cols-2 gap-3">
-                        <label>
-                          Server port
-                          <Input
-                            type="number"
-                            min={1024}
-                            max={65535}
-                            value={d.port}
-                            required
-                            onChange={(e) => patch({ port: e.target.value })}
-                          />
-                        </label>
-                        <label>
-                          Page path
-                          <Input
-                            required
-                            value={d.route}
-                            onChange={(e) => patch({ route: e.target.value })}
-                          />
-                        </label>
-                      </div>
-                    </>
-                  )}
-                </>
-              )}
-              {d.kind !== 'cli' && (
-                <label>
-                  Required visible elements
-                  <Textarea
-                    className="short"
-                    value={d.visible}
-                    onChange={(e) => patch({ visible: e.target.value })}
-                    placeholder="One selector per line"
-                  />
-                </label>
-              )}
-              {d.kind === 'game' && (
-                <label>
-                  Game seed
-                  <Input
-                    type="number"
-                    min={0}
-                    required
-                    value={d.seed}
-                    onChange={(e) => patch({ seed: Number(e.target.value) })}
-                  />
-                </label>
-              )}
-              {isBrowser && (
-                <>
-                  <p>
-                    Run these steps on both versions. Use a unique selector for clicks and fills.
-                  </p>
-                  {d.steps.map((row, i) => (
-                    <div className="profile-step" key={i}>
-                      <div className="row">
-                        <strong>{i + 1}</strong>
-                        {d.kind === 'game' && (
-                          <NativeSelect
-                            aria-label={'Player ' + (i + 1)}
-                            value={row.role}
-                            onChange={(e) => step(i, { role: e.target.value as Role })}
-                          >
-                            <option value="host">Host</option>
-                            <option value="guest">Guest</option>
-                          </NativeSelect>
-                        )}
-                        <NativeSelect
-                          aria-label={'Action ' + (i + 1)}
-                          value={row.action}
-                          onChange={(e) => step(i, { action: e.target.value as Action })}
-                        >
-                          {Object.entries(actions).map(([v, n]) => (
-                            <option key={v} value={v}>
-                              {n}
-                            </option>
-                          ))}
-                        </NativeSelect>
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          aria-label={'Remove step ' + (i + 1)}
-                          onClick={() => patch({ steps: d.steps.filter((_, idx) => idx !== i) })}
-                        >
-                          <X />
-                        </Button>
-                      </div>
-                      <Input
-                        aria-label={'Step ' + (i + 1)}
-                        value={row.selector}
-                        placeholder={
-                          row.action === 'text'
-                            ? 'Expected text'
-                            : row.action === 'press'
-                              ? 'Key'
-                              : 'Selector'
-                        }
-                        onChange={(e) => step(i, { selector: e.target.value })}
-                      />
-                      {row.action === 'fill' && (
-                        <Input
-                          aria-label={'Fill value ' + (i + 1)}
-                          value={row.value}
-                          placeholder="Value"
-                          onChange={(e) => step(i, { value: e.target.value })}
-                        />
-                      )}
-                    </div>
-                  ))}
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={d.steps.length >= 32}
-                    onClick={() =>
-                      patch({
-                        steps: [
-                          ...d.steps,
-                          { role: 'host', action: 'click', selector: '', value: '' },
-                        ],
-                      })
-                    }
-                  >
-                    <Plus />
-                    Add step
-                  </Button>
-                </>
-              )}
-              {d.kind !== 'static' && (
-                <>
-                  <p>
-                    {isBrowser && d.useServer
-                      ? 'Setup runs after installation. Checks run after the build, before the server starts.'
-                      : 'Commands run in isolated copies, without network or shell expansion.'}{' '}
-                    Use double quotes around arguments with spaces.
-                  </p>
-                  {(
-                    ['setup', 'check', ...(d.kind === 'cli' ? (['command'] as const) : [])] as const
-                  ).map((key) => (
-                    <label key={key}>
-                      {key === 'command'
-                        ? 'Terminal command'
-                        : key === 'setup'
-                          ? 'Setup command (optional)'
-                          : 'Check command (optional)'}
-                      <Input value={d[key]} onChange={(e) => patch({ [key]: e.target.value })} />
-                    </label>
-                  ))}
-                </>
-              )}
-            </div>
-          </details>
-          {agent && (
-            <>
-              <div className="row wrap">
-                <Button size="sm" variant="outline" onClick={suggest}>
-                  <Sparkles />
-                  Suggest checks
-                </Button>
-                <span className="text-sm">{agent}</span>
-              </div>
-              <p className="profile-hint">
-                Optional. Shares the draft, file names, entry and package excerpts, and selected
-                guidance with your agent. Uses your plan.
-              </p>
-            </>
+          {owner ? (
+            <label>
+              Repository instructions
+              <Textarea
+                maxLength={4000}
+                value={d.instructions}
+                onChange={(e) => patch({ instructions: e.target.value })}
+              />
+            </label>
+          ) : (
+            <ProjectDirection d={d} patch={patch} />
           )}
-          {(project || previous) && (
+          <p className="row gap-2 text-sm">
+            <ListChecks size={17} aria-hidden />
+            <span>
+              {d.kind === 'cli' && !d.command.trim() ? 'Code and command results' : checks[d.kind]}
+            </span>
+          </p>
+          {d.kind === 'browser' && !d.steps.length && (
+            <p>
+              Captures start on the entry page. Describe how to reach a specific screen in your
+              task.
+            </p>
+          )}
+          {d.kind !== 'game' && d.entry.endsWith('.html') && (
+            <div className="profile-files">
+              <label>
+                <input
+                  type="checkbox"
+                  checked={d.kind === 'cli'}
+                  onChange={(e) =>
+                    patch(
+                      e.target.checked
+                        ? { kind: 'cli', command: '', steps: [], visible: [], useServer: false }
+                        : runtime(scan.profile),
+                    )
+                  }
+                />
+                Review code and commands without browser captures
+              </label>
+            </div>
+          )}
+          {d.kind !== 'static' && (
+            <details
+              className="profile-group"
+              open={d.useServer || !!d.setup || !!d.check || d.kind === 'cli' || undefined}
+            >
+              <summary>
+                <ChevronRight />
+                Runtime commands
+              </summary>
+              <div>
+                {d.kind === 'cli' && (
+                  <p>
+                    Leave the terminal command empty for a diff and any configured check results. No
+                    browser is required.
+                  </p>
+                )}
+                {isBrowser && state.backend === 'Sandbox' && (
+                  <>
+                    <div className="profile-files">
+                      <label>
+                        <input
+                          type="checkbox"
+                          checked={d.useServer}
+                          onChange={(e) => patch({ useServer: e.target.checked })}
+                        />
+                        Build and serve in Cloudflare
+                      </label>
+                    </div>
+                    {d.useServer && (
+                      <>
+                        <p>
+                          Runs each version in a fresh container. Public npm or pnpm dependencies
+                          need a lockfile. Install scripts are disabled. Use trusted projects only.
+                        </p>
+                        <label>
+                          Build command (optional)
+                          <Input
+                            value={d.build}
+                            placeholder="Auto · run the build script if present"
+                            onChange={(e) => patch({ build: e.target.value })}
+                          />
+                        </label>
+                        <label>
+                          Server command (optional)
+                          <Input
+                            value={d.start}
+                            placeholder="Auto · serve dist, build or out"
+                            onChange={(e) => patch({ start: e.target.value })}
+                          />
+                        </label>
+                        <p>
+                          Leave both blank when migrating from plain HTML to Vite. A custom server
+                          must listen on the port below. Slopworks sets PORT and HOST.
+                        </p>
+                        <div className="grid grid-cols-2 gap-3">
+                          <label>
+                            Server port
+                            <Input
+                              type="number"
+                              min={1024}
+                              max={65535}
+                              value={d.port}
+                              required
+                              onChange={(e) => patch({ port: e.target.value })}
+                            />
+                          </label>
+                          <label>
+                            Page path
+                            <Input
+                              required
+                              value={d.route}
+                              onChange={(e) => patch({ route: e.target.value })}
+                            />
+                          </label>
+                        </div>
+                      </>
+                    )}
+                  </>
+                )}
+                {
+                  <>
+                    <p>
+                      {isBrowser && d.useServer
+                        ? 'Setup runs after installation. Checks run after the build, before the server starts.'
+                        : 'Commands run in isolated copies, without network or shell expansion.'}{' '}
+                      Use double quotes around arguments with spaces.
+                    </p>
+                    {(
+                      [
+                        'setup',
+                        'check',
+                        ...(d.kind === 'cli' ? (['command'] as const) : []),
+                      ] as const
+                    ).map((key) => (
+                      <label key={key}>
+                        {key === 'command'
+                          ? 'Terminal command (optional)'
+                          : key === 'setup'
+                            ? 'Setup command (optional)'
+                            : 'Check command (optional)'}
+                        <Input value={d[key]} onChange={(e) => patch({ [key]: e.target.value })} />
+                      </label>
+                    ))}
+                  </>
+                }
+              </div>
+            </details>
+          )}
+          {!!project?.regressions?.length && (
+            <div className="profile-files">
+              <strong>Saved regression checks</strong>
+              <p>Clear a check and save to remove it.</p>
+              {project.regressions.map((r) => (
+                <label key={r.source}>
+                  <input
+                    type="checkbox"
+                    checked={keep.includes(r.source)}
+                    onChange={() => {
+                      setKeep(selected(keep, r.source))
+                      setTested(undefined)
+                    }}
+                  />
+                  {r.label}
+                </label>
+              ))}
+            </div>
+          )}
+          {!state.cloud && !state.preview && (
+            <div className="grid gap-2">
+              <Button
+                variant="outline"
+                onClick={() =>
+                  void work('Testing setup', async () => {
+                    setTested(undefined)
+                    const result = await request(
+                      'projects/test',
+                      { path, profile: settings(d), base, keep },
+                      controller.current.signal,
+                    )
+                    setTested({
+                      draft: d,
+                      message: 'Passed on ' + base.slice(0, 8) + ' · ' + result.checks.join(' · '),
+                    })
+                  })
+                }
+              >
+                Test setup
+              </Button>
+              <p>Tests the original commit in isolation. No model calls or repository changes.</p>
+              {tested?.draft === d && <p role="status">{tested.message}</p>}
+            </div>
+          )}
+          {(project || previous) && customized && (
             <Button
               variant="ghost"
               size="sm"
               onClick={() => {
-                setForm({ ...draft(scan.profile), instructions: d.instructions })
-                setSuggested(false)
+                patch(detected)
+                setTested(undefined)
                 setError('')
               }}
             >
               <ScanSearch />
-              Reset draft to detected settings
+              Restore runtime defaults
             </Button>
           )}
         </fieldset>
@@ -736,7 +939,13 @@ export function ProjectEditor({ state, project, close, saved }: Props) {
               Cancel
             </Button>
             <Button disabled={!!busy} type="submit">
-              {project ? 'Save project' : 'Connect project'}
+              {owner
+                ? project
+                  ? 'Save repository'
+                  : 'Add repository'
+                : project
+                  ? 'Save project'
+                  : 'Connect project'}
             </Button>
           </div>
         </div>

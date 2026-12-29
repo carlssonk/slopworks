@@ -82,6 +82,9 @@ export async function identity(req: Request, env: Env) {
   }
 }
 export default {
+  async scheduled(_event: unknown, env: Env) {
+    await application({ source: github(env), authenticate: (r) => identity(r, env) }).tick(env)
+  },
   fetch(req: Request, env: Env) {
     return application({ source: github(env), authenticate: (r) => identity(r, env) }).fetch(
       req,

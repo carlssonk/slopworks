@@ -81,7 +81,7 @@ export class JobSandbox {
         image: container.images.job,
         instance: 'standard-2',
         enableInternet: false,
-        entrypoint: ['node', '--import', 'tsx', 'cloud/runtime.ts'],
+        entrypoint: ['node', 'cloud/runtime.ts'],
         env: {
           RUNTIME_CONFIG: JSON.stringify(config),
           NODE_EXTRA_CA_CERTS: '/etc/cloudflare/certs/cloudflare-containers-ca.crt',

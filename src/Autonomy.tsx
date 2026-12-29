@@ -1,32 +1,28 @@
 import { useState } from 'react'
-import { Clock3, Play, Pause, Square, ArrowUpRight, Plus, Compass } from 'lucide-react'
+import { Clock3, Play, Pause, Square, ArrowUpRight, Plane } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { NativeSelect } from '@/components/ui/native-select'
-import { Textarea } from '@/components/ui/textarea'
-import type { State } from './model'
+import {
+  permitted,
+  repoNames,
+  noBuildReason,
+  autonomyTitle,
+  taskKind,
+  supportsDiscovery,
+  type State,
+  type Project,
+} from './model'
 import type { Plan, Settings } from '../server/autonomy'
-import { labels } from './shared'
+import { labels, IdeaGuidance } from './shared'
 import { request } from './request'
 import './autonomy.css'
 
 const times = { now: 'Start now', available: 'When a slot opens', once: 'Once', daily: 'Daily' }
-const sources = {
-  guidance: 'Repository guidance',
-  preferences: 'Saved preferences',
-  decisions: 'Approvals, redirects and rejection reasons',
-  failures: 'Failed run diagnostics',
-}
-const limits = [
-  ['minutes', 'Minutes', 240, 10],
-  ['calls', 'Provider calls', 50, 5],
-  ['retries', 'Retries', 2, 1],
-  ['objectives', 'Objectives', 10, 1],
-  ['pending', 'Pending reviews', 10, 1],
-] as const
 const stamp = (time: number, zone: string) =>
   new Date(time).toLocaleString(undefined, {
     timeZone: zone,
+    year: new Date(time).getFullYear() !== new Date().getFullYear() ? 'numeric' : undefined,
     month: 'short',
     day: 'numeric',
     hour: '2-digit',
@@ -34,38 +30,215 @@ const stamp = (time: number, zone: string) =>
     timeZoneName: 'short',
   })
 const agent = (connection: Settings['connection']) =>
-  connection === 'External agent' ? 'Configured adapter' : connection + ' · Subscription'
+  connection === 'Cloud agent'
+    ? 'Managed adapter · API charges may apply'
+    : connection === 'External agent'
+      ? 'Configured adapter'
+      : connection === 'Claude Code Cloud'
+        ? 'Claude Code Cloud · Configured routine'
+        : connection + ' · Subscription'
+
+export type Mode = NonNullable<Settings['mode']>
+export type When = Settings['when']
+export const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
+export function TaskModes({
+  mode,
+  change,
+  disabled,
+}: {
+  mode: Mode
+  change: (mode: Mode) => void
+  disabled: boolean
+}) {
+  return (
+    <div className="task-approach">
+      <span id="approach-label">Approach</span>
+      <div
+        className="auto-modes"
+        role="radiogroup"
+        aria-labelledby="approach-label"
+        aria-describedby="approach-summary"
+      >
+        {(['objective', 'standing', 'wildcard'] as const).map((value) => (
+          <label key={value}>
+            <input
+              type="radio"
+              name="mode"
+              value={value}
+              checked={mode === value}
+              onChange={() => change(value)}
+              disabled={disabled}
+            />
+            {taskKind(value)}
+          </label>
+        ))}
+      </div>
+      <p className="auto-meta" id="approach-summary" aria-live="polite">
+        {mode === 'objective'
+          ? 'The agent implements your request and verifies the result.'
+          : mode === 'standing'
+            ? 'The agent finds ways to reach your goal and can implement one improvement per session.'
+            : 'The agent chooses what to improve using project guidance and code. Your prompt is not sent.'}
+      </p>
+    </div>
+  )
+}
+
+export function DiscoveryFields({
+  mode,
+  project,
+  previous,
+}: {
+  mode: Mode
+  project: Project
+  previous?: Plan
+}) {
+  const files = permitted(project)
+  const { principles = [], goals = [] } = project.wildcard ?? {}
+  return (
+    <fieldset className="task-fields" disabled={mode === 'objective'} hidden={mode === 'objective'}>
+      {mode === 'wildcard' && (
+        <div className="auto-stack auto-scope task-guidance">
+          {goals.length + principles.length === 0 ? (
+            <p>
+              No goals or principles saved. The agent will use repository evidence. Add guidance in
+              project settings to steer its choices.
+            </p>
+          ) : (
+            <>
+              {goals.map((goal) => (
+                <p key={goal}>
+                  <b>Project goal</b> · {goal}
+                </p>
+              ))}
+              {principles.map((rule) => (
+                <p key={rule}>
+                  <b>Design principle</b> · {rule}
+                </p>
+              ))}
+            </>
+          )}
+        </div>
+      )}
+      <label>
+        Areas to avoid (optional)
+        <Input
+          name="avoid"
+          maxLength={400}
+          defaultValue={previous?.avoid}
+          placeholder="Keep existing keyboard shortcuts"
+        />
+      </label>
+      <p className="auto-meta">
+        {files.length} approved {files.length === 1 ? 'file' : 'files'}
+        {project.linked?.length ? ' across ' + repoNames(project).length + ' repositories' : ''} ·
+        From project settings
+      </p>
+    </fieldset>
+  )
+}
+
+export function ScheduleFields({
+  state,
+  mode,
+  when,
+  change,
+  previous,
+  busy,
+}: {
+  busy: boolean
+  state: State
+  mode: Mode
+  when: When
+  change: (when: When) => void
+  previous?: Plan
+}) {
+  const discovery = mode !== 'objective'
+  const connection = state.autonomyConnection
+  return (
+    <>
+      <div className={'auto-grid' + (discovery ? '' : ' task-time')}>
+        <label>
+          When
+          <NativeSelect
+            aria-label="When"
+            value={when}
+            onChange={(e) => change(e.target.value as When)}
+          >
+            {Object.entries(times).map(([key, label]) => (
+              <option
+                key={key}
+                value={key}
+                disabled={busy && (key === 'now' || key === 'available')}
+              >
+                {label}
+              </option>
+            ))}
+          </NativeSelect>
+        </label>
+        <label hidden={!discovery}>
+          Minutes
+          <Input
+            disabled={!discovery}
+            name="minutes"
+            type="number"
+            min={1}
+            max={240}
+            required
+            defaultValue={previous?.minutes ?? 30}
+          />
+        </label>
+        {(when === 'daily' || when === 'once') && (
+          <label className="task-date">
+            {when === 'daily' ? 'First start' : 'Start'} · {zone}
+            <Input type="datetime-local" name="at" required />
+          </label>
+        )}
+      </div>
+      {(discovery || when !== 'now') && (
+        <div className="auto-stack auto-meta">
+          <p>
+            {connection && agent(connection)} · Every change waits for your review. A pending review
+            blocks new sessions.
+          </p>
+          <p>
+            {state.cloud
+              ? !state.target || state.target.machine === 'routine'
+                ? 'The hosted scheduler runs with your computer offline.'
+                : 'Keep the selected personal runner online.'
+              : 'Keep the local runner awake.'}{' '}
+            {when !== 'now' &&
+              'Waiting for capacity counts toward the ' +
+                (discovery ? 'session limit' : Math.max(30, state.timeout) + '-minute window') +
+                '. Missed windows expire.'}{' '}
+            {when === 'daily' && 'Repeats daily until paused or stopped. '}
+            {connection === 'External agent' &&
+              when !== 'now' &&
+              'Adapter schedules pause on runner restart.'}
+          </p>
+        </div>
+      )}
+    </>
+  )
+}
 
 type Props = {
+  activeProject?: string
   state: State
   refresh: () => Promise<void>
   open: (id: string) => void
-  agents: () => void
+  reuse: (project: Project, plan: Plan) => void
 }
-export function Autonomy({ state, refresh, open, agents }: Props) {
-  const { plans = [], sessions = [] } = state.autonomy ?? {}
-  const projects = state.projects.filter(
-    (p) => !p.repository && p.runner?.kind === 'browser' && !p.runner.web,
+export function ScheduledTasks({ state, refresh, open, reuse, activeProject }: Props) {
+  const { plans: allPlans = [], sessions = [] } = state.autonomy ?? {}
+  const plans = allPlans.filter(
+    (plan) => !activeProject || plan.projects.some((p) => p.id === activeProject),
   )
-  const connection = state.autonomyConnection
-  const [editing, edit] = useState<Partial<Plan> | null>(
-    plans.length ? null : { id: crypto.randomUUID() },
-  )
-  const [selected, select] = useState<string[]>([])
-  const [when, schedule] = useState<Settings['when']>('now')
   const [sending, setSending] = useState(false)
   const [error, setError] = useState('')
-  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
-  const canCreate = !!connection && projects.length > 0
   const name = (id: string) =>
     [...state.projects, ...(state.disconnected ?? [])].find((p) => p.id === id)?.name ??
     'Disconnected project'
-  function configure(plan?: Plan) {
-    edit({ ...plan, id: crypto.randomUUID() })
-    select(plan?.projects.map((p) => p.id) ?? [])
-    schedule('now')
-    window.scrollTo(0, 0)
-  }
   async function send(body: object) {
     setError('')
     setSending(true)
@@ -82,243 +255,24 @@ export function Autonomy({ state, refresh, open, agents }: Props) {
   }
   return (
     <div className="autonomy">
-      <div className="between wrap">
-        <p>Give Solo a standing goal. Every change waits for your review.</p>
-        {!editing && canCreate && (
-          <Button onClick={() => configure()}>
-            <Plus />
-            New plan
-          </Button>
-        )}
-      </div>
-      {!canCreate && (
+      {!plans.length && (
         <section className="card project">
-          {!connection && (
-            <p>
-              Choose a local subscription in Agents or configure a local adapter. Autonomy keeps the
-              same connection for the whole plan.
-            </p>
-          )}
-          {!projects.length && (
-            <p>Connect a local browser project with editable files to get started.</p>
-          )}
-          <div>
-            <Button variant="outline" onClick={agents}>
-              Open Agents
-            </Button>
-          </div>
+          <h2>No scheduled tasks yet</h2>
+          <p>
+            Choose New task to schedule work. Explore and Autopilot sessions also appear here when
+            you start them immediately.
+          </p>
         </section>
       )}
-      {editing && canCreate && (
-        <form
-          key={editing.id}
-          className="card project"
-          onSubmit={async (e) => {
-            e.preventDefault()
-            const form = new FormData(e.currentTarget)
-            const scopes = projects
-              .filter((p) => selected.includes(p.id))
-              .map((p) => ({
-                id: p.id,
-                version: p.version ?? p.id,
-                files: form.getAll('files-' + p.id).map(String),
-              }))
-            if (!scopes.length || scopes.some((p) => !p.files.length)) {
-              setError('Select at least one editable file for each project.')
-              return
-            }
-            const settings = {
-              id: editing.id ?? crypto.randomUUID(),
-              goal: form.get('goal'),
-              avoid: form.get('avoid'),
-              connection,
-              projects: scopes,
-              inputs: form.getAll('inputs'),
-              when,
-              at: form.get('at') ?? '',
-              zone,
-              ...Object.fromEntries(limits.map(([key]) => [key, Number(form.get(key))])),
-            }
-            if (await send({ action: 'create', settings })) {
-              edit(null)
-              window.scrollTo(0, 0)
-            }
-          }}
-        >
-          <div className="between wrap">
-            <h2 className="row">
-              <Compass />
-              Standing goal
-            </h2>
-            <span className="auto-meta">Solo · {agent(connection!)}</span>
-          </div>
-          <label>
-            What should the agent improve?
-            <Textarea
-              name="goal"
-              defaultValue={editing.goal}
-              required
-              maxLength={400}
-              placeholder="Find and fix small problems that make the controls hard to use. Preserve the visual style."
-            />
-          </label>
-          <label>
-            Areas to avoid (optional)
-            <Input
-              name="avoid"
-              maxLength={400}
-              defaultValue={editing.avoid}
-              placeholder="Keep the layout and keyboard shortcuts intact"
-            />
-          </label>
-          <div className="auto-stack">
-            <strong>Projects and editable files</strong>
-            <p>
-              Only checked files are sent as source and may be changed. Exclusions above guide the
-              agent. Uncheck files to enforce a boundary.
-            </p>
-            {projects.map((p) => {
-              const chosen = selected.includes(p.id)
-              const previous = editing.projects?.find((item) => item.id === p.id)
-              return (
-                <div className="auto-scope" key={p.id}>
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={chosen}
-                      onChange={() =>
-                        select(chosen ? selected.filter((id) => id !== p.id) : [...selected, p.id])
-                      }
-                    />
-                    {p.name}
-                  </label>
-                  {chosen && (
-                    <div className="auto-files">
-                      {p.editable.map((file) => (
-                        <label key={file}>
-                          <input
-                            name={'files-' + p.id}
-                            type="checkbox"
-                            value={file}
-                            defaultChecked={previous ? previous.files.includes(file) : true}
-                          />
-                          {file}
-                        </label>
-                      ))}
-                      {!!p.guidance?.length && <p>Optional guidance · {p.guidance.join(', ')}</p>}
-                      <p>
-                        Checks ·{' '}
-                        {[
-                          p.runner?.setup?.join(' '),
-                          p.runner?.check?.join(' '),
-                          'Desktop and mobile browser demo',
-                        ]
-                          .filter(Boolean)
-                          .join(' · ')}
-                      </p>
-                    </div>
-                  )}
-                </div>
-              )
-            })}
-          </div>
-          <div className="auto-stack">
-            <strong>Optional context</strong>
-            <div className="auto-grid">
-              {Object.entries(sources).map(([key, label]) => (
-                <label key={key}>
-                  <input
-                    name="inputs"
-                    type="checkbox"
-                    value={key}
-                    defaultChecked={editing.inputs?.some((i) => i === key)}
-                  />
-                  {label}
-                </label>
-              ))}
-            </div>
-            <p>
-              Includes the project instructions, check settings, rendered UI and proposed diff. Uses
-              functional verification only. No visual reviewer or automatic publication.
-            </p>
-          </div>
-          <div className="auto-grid">
-            <label>
-              Start
-              <NativeSelect
-                aria-label="Start"
-                value={when}
-                onChange={(e) => schedule(e.target.value as Settings['when'])}
-              >
-                {Object.entries(times).map(([key, label]) => (
-                  <option key={key} value={key}>
-                    {label}
-                  </option>
-                ))}
-              </NativeSelect>
-            </label>
-            {(when === 'daily' || when === 'once') && (
-              <label>
-                First start · {zone}
-                <Input type="datetime-local" name="at" required />
-              </label>
-            )}
-          </div>
-          <div className="auto-stack">
-            <strong>Limits per session</strong>
-            <div className="auto-limits">
-              {limits.map(([key, label, max, initial]) => (
-                <label key={key}>
-                  {label}
-                  <Input
-                    name={key}
-                    type="number"
-                    min={key === 'retries' ? 0 : 1}
-                    max={max}
-                    required
-                    defaultValue={editing[key] ?? initial}
-                  />
-                </label>
-              ))}
-            </div>
-            <p>
-              One candidate per project. The pending limit counts all open reviews. A typical change
-              takes three calls. Retries also count toward the call limit. Cost is unavailable.
-            </p>
-            <p>
-              The local runner must stay awake.{' '}
-              {when === 'now'
-                ? 'If all slots are busy, this session ends.'
-                : 'Waiting for capacity uses the time budget. Missed windows expire.'}{' '}
-              {when === 'daily' && 'Daily sessions repeat until paused or stopped. '}
-              {connection === 'External agent' &&
-                when !== 'now' &&
-                'Adapter plans pause on runner restart.'}
-            </p>
-          </div>
-          {error && <p role="alert">{error}</p>}
-          <div className="end wrap">
-            {plans.length > 0 && (
-              <Button type="button" variant="outline" onClick={() => edit(null)}>
-                Cancel
-              </Button>
-            )}
-            <Button type="submit" disabled={sending || !selected.length}>
-              <Play />
-              {when === 'now'
-                ? 'Start session'
-                : when === 'available'
-                  ? 'Wait for capacity'
-                  : when === 'once'
-                    ? 'Schedule session'
-                    : 'Schedule daily sessions'}
-            </Button>
-          </div>
-        </form>
-      )}
-      {!editing && error && <p role="alert">{error}</p>}
+      {error && <p role="alert">{error}</p>}
       {plans.map((plan) => {
-        const active = sessions.find((s) => s.plan === plan.id && !s.ended)
+        const destinations = state.projects.filter(
+          (p) =>
+            (!activeProject || p.id === activeProject) &&
+            plan.projects.some((item) => item.id === p.id),
+        )
+        const history = sessions.filter((s) => s.plan === plan.id)
+        const active = history.find((s) => !s.ended)
         return (
           <section className="card project" key={plan.id}>
             <div className="between wrap">
@@ -329,7 +283,9 @@ export function Autonomy({ state, refresh, open, agents }: Props) {
                   : plan.stopped
                     ? 'Stopped'
                     : !plan.next
-                      ? 'Finished'
+                      ? history[0]?.objectives === 0
+                        ? 'No build started'
+                        : 'Finished'
                       : plan.enabled
                         ? plan.next <= Date.now()
                           ? 'Waiting for capacity'
@@ -359,17 +315,32 @@ export function Autonomy({ state, refresh, open, agents }: Props) {
                     Stop
                   </Button>
                 )}
-                {canCreate && !active && (
-                  <Button size="sm" variant="outline" onClick={() => configure(plan)}>
-                    Use again
-                  </Button>
-                )}
+                {state.autonomyConnection &&
+                  !active &&
+                  destinations.map(
+                    (project) =>
+                      (plan.mode === 'objective' || supportsDiscovery(project)) && (
+                        <Button
+                          key={project.id}
+                          size="sm"
+                          variant="outline"
+                          onClick={() => reuse(project, plan)}
+                        >
+                          Use again{destinations.length > 1 ? ' in ' + project.name : ''}
+                        </Button>
+                      ),
+                  )}
               </div>
             </div>
-            <h2>{plan.goal}</h2>
+            <h2 className="row">
+              {plan.mode === 'wildcard' && <Plane size={18} />}
+              {autonomyTitle(plan)}
+            </h2>
             <p>
-              {plan.projects.map((p) => name(p.id)).join(' · ')} · Solo · {agent(plan.connection)}
+              {plan.mode !== 'wildcard' && taskKind(plan.mode) + ' · '}
+              {plan.projects.map((p) => name(p.id)).join(' · ')} · {agent(plan.connection)}
             </p>
+            {plan.pauseReason && !plan.enabled && !plan.stopped && <p>{plan.pauseReason}</p>}
             {plan.next && plan.enabled && (
               <p>
                 Next window · {stamp(plan.next, plan.zone)} –{' '}
@@ -381,34 +352,80 @@ export function Autonomy({ state, refresh, open, agents }: Props) {
               <div className="auto-stack mt-2">
                 {plan.projects.map((p) => (
                   <p key={p.id}>
-                    {name(p.id)} · {plan.branches[p.id]} · {p.files.join(', ')}
+                    {name(p.id)} · {plan.branches[p.id]} · {p.files.length} approved files
                   </p>
                 ))}
                 <p>
                   {times[plan.when]} · {plan.zone}
                 </p>
+                {plan.repositories &&
+                  destinations.map((project) => (
+                    <p key={project.id}>
+                      Repositories ·{' '}
+                      {repoNames(project)
+                        .filter((r) => plan.repositories!.includes(r.id))
+                        .map((r) => r.key)
+                        .join(', ')}
+                    </p>
+                  ))}
                 {plan.avoid && <p>Avoid · {plan.avoid}</p>}
-                <p>Extra context · {plan.inputs.map((i) => sources[i]).join(', ') || 'None'}</p>
-                <p>{limits.map(([k, label]) => label + ' ' + plan[k]).join(' · ')}</p>
+                <p>
+                  Up to {plan.minutes} minutes · {plan.calls} calls · {plan.retries} retries
+                </p>
               </div>
             </details>
-            {sessions
-              .filter((s) => s.plan === plan.id)
-              .map((s) => (
-                <div key={s.id} className="auto-session auto-stack">
-                  <strong>{s.reason}</strong>
-                  <p>
-                    {stamp(s.started, plan.zone)} ·{' '}
-                    {Math.max(0, Math.round(((s.ended ?? Date.now()) - s.started) / 1000))}s ·{' '}
-                    {s.calls}/{plan.calls} calls · {s.retries}/{plan.retries} retries ·{' '}
-                    {s.objectives}/{plan.objectives} objectives
-                  </p>
-                  {!s.ended && <p>Stops by {stamp(s.deadline, plan.zone)}</p>}
-                  {s.findings.map((f) => (
+            {history.map((s) => (
+              <div key={s.id} className="auto-session auto-stack">
+                <strong>
+                  {s.reason === 'No eligible changes started.'
+                    ? noBuildReason(s.findings)
+                    : s.reason}
+                </strong>
+                <p>
+                  {stamp(s.started, plan.zone)} ·{' '}
+                  {Math.max(0, Math.round(((s.ended ?? Date.now()) - s.started) / 1000))}s ·{' '}
+                  {s.calls}/{plan.calls} calls · {s.retries}/{plan.retries} retries · {s.objectives}
+                  /{plan.objectives} tasks
+                </p>
+                {!s.ended && <p>Stops by {stamp(s.deadline, plan.zone)}</p>}
+                {plan.mode === 'objective' &&
+                  state.runs
+                    .filter(
+                      (r) =>
+                        r.autonomy === s.id &&
+                        (!activeProject || r.project === activeProject) &&
+                        r.checks?.length,
+                    )
+                    .map((run) => (
+                      <div key={run.id}>
+                        <Button size="sm" variant="outline" onClick={() => open(run.id)}>
+                          View change <ArrowUpRight />
+                        </Button>
+                      </div>
+                    ))}
+                {s.findings
+                  .filter((f) => !activeProject || f.project === activeProject)
+                  .map((f) => (
                     <div key={f.project} className="auto-stack">
                       <p>
-                        <b>{name(f.project)}</b> · {f.note}
+                        <b>{name(f.project)}</b>
+                        {s.reason !== f.note &&
+                          !(
+                            s.reason === 'No eligible changes started.' && s.findings.length === 1
+                          ) && <> · {f.note}</>}
                       </p>
+                      {f.discoverySources && (
+                        <details>
+                          <summary>
+                            Discovery received {f.discoverySources.supplied} of{' '}
+                            {f.discoverySources.total} approved files
+                          </summary>
+                          <p>
+                            {f.discoverySources.paths.join(', ')}
+                            {f.discoverySources.supplied > f.discoverySources.paths.length && ' …'}
+                          </p>
+                        </details>
+                      )}
                       {f.ideas.map((i) => {
                         const run = state.runs.find((r) => r.id === i.run)
                         return (
@@ -447,6 +464,7 @@ export function Autonomy({ state, refresh, open, agents }: Props) {
                             <details>
                               <summary>Evidence and checks</summary>
                               <div className="auto-stack mt-2">
+                                <IdeaGuidance idea={i} />
                                 <p>{i.evidence}</p>
                                 <code>
                                   {i.file} · {i.quote}
@@ -466,8 +484,8 @@ export function Autonomy({ state, refresh, open, agents }: Props) {
                       })}
                     </div>
                   ))}
-                </div>
-              ))}
+              </div>
+            ))}
           </section>
         )
       })}

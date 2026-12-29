@@ -1,5 +1,6 @@
 import type { Page } from 'playwright'
-import { execute } from '../workspace.ts'
+import { commandResult } from '../workspace.ts'
+import type { OwnerProof } from '../proof.ts'
 
 // Replay captured text in an inert terminal so commands cannot inject markup.
 export async function terminal(
@@ -8,6 +9,9 @@ export async function terminal(
   command: string[],
   criteria: string,
   signal: AbortSignal,
+  failure?: Extract<OwnerProof, { kind: 'cli' }>,
+  report?: (code: number, output: string) => void,
+  compareExit = false,
 ) {
   await page.setContent(`<!doctype html><meta charset="utf-8">
   <style>
@@ -22,22 +26,29 @@ export async function terminal(
     el.textContent = '$ ' + command
   }, command.join(' '))
   await page.waitForTimeout(300)
-  const output = await execute(root, command, signal)
-  if (!output.trim()) throw new Error('No terminal output to review.')
+  const { code, output } = await commandResult(root, command, signal)
+  report?.(code, output)
+  if (failure) {
+    if (code !== failure.code || !output.includes(failure.error))
+      throw Error(
+        'Defect not reproduced. Expected exit ' + failure.code + ' with “' + failure.error + '”.',
+      )
+  } else if (code !== 0 && !compareExit)
+    throw Error(command[0] + ' exited with ' + code + ' ' + output.slice(-400))
   if (criteria && !output.includes(criteria))
     throw new Error('Missing required output “' + criteria + '”.')
   await page.locator('#out').evaluate((el, value) => {
     el.textContent = value
   }, output)
-  await page.locator('footer').evaluate((el) => {
-    el.textContent = 'Process exited successfully · 0'
-  })
+  await page.locator('footer').evaluate((el, exit) => {
+    el.textContent = exit ? 'Exit ' + exit : 'Process exited successfully · 0'
+    if (exit) el.style.color = '#ff967e'
+  }, code)
   const screens = await page.evaluate(() =>
     Math.ceil(document.documentElement.scrollHeight / innerHeight),
   )
-  if (screens > 16)
-    throw new Error('Choose a shorter CLI example for the recording (16 screens maximum).')
-  for (let i = 1; i < screens; i++) {
+  // Long logs remain comparable even when only the beginning and end fit on video.
+  for (let i = 1; i < Math.min(16, screens); i++) {
     await page.waitForTimeout(900)
     await page.evaluate(() => window.scrollBy(0, innerHeight - 60))
   }

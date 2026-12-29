@@ -35,7 +35,14 @@ test('Agents pairs an outbound runner and saves a subscription target on desktop
   await page
     .getByLabel('Agent and authentication')
     .selectOption({ label: 'Claude Code · Living room Mac' })
-  await page.getByLabel('Parallel jobs').selectOption('2')
+  for (const name of [
+    'Parallel jobs',
+    'Time limit per run',
+    'Pending reviews per project',
+    'Advanced team settings',
+  ]) {
+    assert.equal(await page.getByText(name, { exact: true }).count(), 0)
+  }
   await click('Save settings')
   await page.getByText('Settings saved').waitFor()
   assert.equal((await h.state()).target?.agent, 'Claude Code')

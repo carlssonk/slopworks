@@ -9,7 +9,7 @@ import { git, inspect } from '../server/git.ts'
 import { Store } from '../server/store.ts'
 import { harness } from './cloud-harness.ts'
 import { post } from '../runner/client.ts'
-import { discover, configure, parseSuggestion } from '../server/profile.ts'
+import { discover, configure } from '../server/profile.ts'
 
 test('local discovery reads committed guidance and keeps edit scope outside the repository', (t) => {
   const dir = mkdtempSync(join(realpathSync(tmpdir()), 'slopworks-profile-'))
@@ -41,8 +41,9 @@ test('local discovery reads committed guidance and keeps edit scope outside the 
   const restored = new Store(store.dir)
   assert.equal(restored.project(p.id).instructions, profile.instructions)
   const r = restored.start(p.id, 'Adjust the colors', '')
-  assert.throws(() => restored.configure(p.id, profile, base), /pending review/)
-  const prompt = instructions(restored.project(p.id), r, base, new AbortController().signal)
+  restored.configure(p.id, { ...profile, instructions: 'New instructions' }, base)
+  assert.equal(restored.project(p.id).instructions, 'New instructions')
+  const prompt = instructions(r.buildProfile!, r, base, new AbortController().signal)
   assert.match(prompt, /Use a restrained palette/)
   assert.match(prompt, /Use semantic markup/)
   assert.match(prompt, /Keep captions short/)
@@ -51,7 +52,36 @@ test('local discovery reads committed guidance and keeps edit scope outside the 
   assert.equal(git(repo, 'rev-parse', 'HEAD'), base)
 })
 
-test('discover package entry, bound file scope and reject suggestions that change permissions', () => {
+test('a different entry detects its own checks without inspecting excluded files', (t) => {
+  const repo = realpathSync(mkdtempSync(join(tmpdir(), 'slopworks-entry-')))
+  t.after(() => rmSync(repo, { recursive: true, force: true }))
+  for (const [file, text] of Object.entries({
+    'index.html': '<h1>Welcome</h1>',
+    'other.html': '<nav>Menu</nav><script>void 0</script>',
+    'cli.js': 'console.log("ready")',
+    'private-key.js': 'do not read',
+  }))
+    writeFileSync(join(repo, file), text)
+  git(repo, 'init', '-b', 'main')
+  git(repo, 'add', '.')
+  git(repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-m', 'Initial')
+  const baseline = inspect(repo)
+  assert.deepEqual(baseline.profile.visible, [])
+  const alternate = inspect(repo, 'other.html')
+  assert.equal(alternate.profile.entry, 'other.html')
+  assert.deepEqual(alternate.profile.visible, [])
+  assert.deepEqual(alternate.profile.runner, { kind: 'browser', steps: [] })
+  const cli = inspect(repo, 'cli.js')
+  assert.deepEqual(cli.profile.runner, {
+    kind: 'cli',
+    command: ['node', 'cli.js'],
+    check: ['node', '--check', 'cli.js'],
+  })
+  assert.deepEqual(inspect(repo, 'private-key.js'), baseline)
+  assert.deepEqual(inspect(repo, 'missing.html'), baseline)
+})
+
+test('detect package entry and bound the initial file scope', () => {
   const pkg = JSON.stringify({ name: 'report', bin: { report: './bin/report.mjs' } })
   const entries = [
     'package.json',
@@ -68,14 +98,9 @@ test('discover package entry, bound file scope and reject suggestions that chang
   assert.ok(scan.profile.editable.every((f) => f.startsWith('bin/')))
   assert.equal(scan.profile.runner?.kind, 'cli')
   assert.throws(() => configure(scan, '1', { ...scan.profile, editable: ['node_modules/lib.js'] }))
-  assert.throws(
-    () =>
-      parseSuggestion({ 'checks.json': JSON.stringify({ visible: [], editable: ['other.mjs'] }) }),
-    /invalid/,
-  )
 })
 
-test('GitHub onboarding and settings use pinned discovery and owner-approved suggestions', async (t) => {
+test('GitHub onboarding and settings use pinned discovery and owner-approved permissions', async (t) => {
   const h = await harness()
   t.after(h.close)
   const path = 'test/trails'
@@ -83,7 +108,7 @@ test('GitHub onboarding and settings use pinned discovery and owner-approved sug
   assert.equal(scan.base, h.head())
   assert.equal(scan.profile.name, 'Trail log')
   assert.deepEqual(scan.files, ['index.html'])
-  assert.match(scan.profile.runner.steps[1].click, /form button/)
+  assert.deepEqual(scan.profile.runner.steps, [])
   assert.ok(!('excerpts' in scan))
   assert.equal((await h.state()).projects.length, 0)
   const profile = { ...scan.profile, instructions: 'Test both color modes' }
@@ -96,23 +121,10 @@ test('GitHub onboarding and settings use pinned discovery and owner-approved sug
   const { code } = await h.api('runners/pair', {})
   const info = { name: 'Mac', slots: 1, agents: ['Codex'] }
   const { secret } = await (await post({ url: h.url, secret: code }, 'connect', info)).json()
-  const connection = { url: h.url, secret }
+  assert.ok(secret)
   const machine = (await h.state()).machines![0].id
   await h.api('settings', { timeout: 5, target: { machine, agent: 'Codex' } })
-  const { id } = await h.api('projects/suggest', body)
-  assert.deepEqual((await (await post(connection, 'poll', info)).json()).waiting, [id])
-  const { packet } = await (await post(connection, 'claim', { id })).json()
-  assert.match(packet.prompt, /Test both color modes/)
-  assert.deepEqual(packet.editable, ['checks.json'])
-  await assert.rejects(
-    post(connection, 'complete', { id, edits: { 'index.html': 'unwanted' } }),
-    /400/,
-  )
-  const checks = { visible: ['form', 'h1'], runner: profile.runner }
-  await post(connection, 'complete', { id, edits: { 'checks.json': JSON.stringify(checks) } })
-  assert.equal((await h.state()).projects.length, 0)
-  assert.deepEqual((await h.api('projects/suggest/' + id)).checks, checks)
-  const p = await h.api('projects', { ...body, profile: { ...profile, ...checks } })
+  const p = await h.api('projects', body)
   const change = {
     profile: { ...profile, instructions: 'Prefer native controls' },
     base: scan.base,
@@ -120,13 +132,27 @@ test('GitHub onboarding and settings use pinned discovery and owner-approved sug
   await h.api('projects/' + p.id + '/settings', change)
   assert.equal((await h.state()).projects[0].instructions, 'Prefer native controls')
   await h.api('runs', { project: p.id, goal: 'Change style', criteria: '' })
-  await assert.rejects(h.api('projects/' + p.id + '/settings', change), /pending review/)
+  await h.api('projects/' + p.id + '/settings', { ...change, taskLimit: 1 })
+  assert.equal((await h.state()).projects[0].taskLimit, 1)
   assert.equal(h.head(), scan.base)
 })
 
 test('reviewing a detected profile in the browser works on mobile and desktop', async (t) => {
   const h = await harness(false, true)
   t.after(h.close)
+  writeFileSync(join(h.repo, 'about.html'), '<nav>About us</nav>')
+  git(h.repo, 'add', 'about.html')
+  git(
+    h.repo,
+    '-c',
+    'user.name=Test',
+    '-c',
+    'user.email=test@example.com',
+    'commit',
+    '-m',
+    'Second page',
+  )
+  git(h.repo, 'push', h.remote, 'main')
   const browser = await chromium.launch()
   t.after(() => browser.close())
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } })
@@ -155,9 +181,11 @@ test('reviewing a detected profile in the browser works on mobile and desktop', 
   await picker.press('Enter')
   assert.equal(await picker.inputValue(), 'test/trails')
   await click('Inspect project')
-  await dialog.getByLabel('Custom instructions').fill('Always test a new entry')
-  await dialog.locator('summary').filter({ hasText: 'Verification checks' }).click()
-  assert.match(await dialog.getByLabel('Step 2', { exact: true }).inputValue(), /form button/)
+  await dialog.getByText(/Desktop and mobile browser checks/).waitFor()
+  await dialog.locator('summary').filter({ hasText: 'Goals and principles' }).click()
+  await dialog.getByLabel('Project constraints').fill('Always test a new entry')
+  assert.equal(await dialog.getByLabel('Step 2', { exact: true }).count(), 0)
+  assert.equal(await dialog.getByLabel('Proof type').count(), 0)
   for (const width of [390, 1250]) {
     await page.setViewportSize({ width, height: 844 })
     assert.equal(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth), true)
@@ -167,20 +195,39 @@ test('reviewing a detected profile in the browser works on mobile and desktop', 
   await dialog.getByRole('button', { name: 'Connect project' }).click()
   await click('Edit settings')
   assert.equal(
-    await dialog.getByLabel('Custom instructions').inputValue(),
+    await dialog.getByLabel('Project constraints').inputValue(),
     'Always test a new entry',
   )
   await dialog.locator('summary').filter({ hasText: 'Files and permissions' }).click()
+  const entry = dialog.getByRole('combobox', { name: 'Entry file' })
+  await entry.selectOption('about.html')
+  await dialog.getByText('Desktop and mobile screenshots').waitFor()
+  assert.equal(await dialog.getByRole('checkbox', { name: 'about.html' }).isChecked(), false)
+  assert.equal(await dialog.getByRole('checkbox', { name: 'index.html' }).isChecked(), true)
+  assert.equal(
+    await dialog.getByLabel('Project constraints').inputValue(),
+    'Always test a new entry',
+  )
+  await entry.selectOption('index.html')
+  await dialog.getByText('Desktop and mobile browser checks').waitFor()
   const repository = dialog.getByRole('checkbox', { name: 'Full repository access' })
+  assert.equal(await repository.isChecked(), false)
+  await click('Clear selection')
+  await click('Allow read & write to all files')
+  assert.ok(await dialog.getByRole('checkbox', { name: 'index.html' }).isChecked())
   assert.equal(await repository.isChecked(), false)
   await repository.check()
   assert.equal(await dialog.getByText('Only selected files', { exact: false }).count(), 0)
-  await dialog.getByLabel('Custom instructions').fill('Use natural colors')
+  await dialog.locator('summary').filter({ hasText: 'Goals and principles' }).click()
+  await dialog.getByLabel('Project constraints').fill('Use natural colors')
   await click('Save project')
   await dialog.waitFor({ state: 'hidden' })
   await page.getByText('Use natural colors').waitFor()
   const [updated] = (await h.state()).projects
   assert.equal(updated.repository, true)
+  assert.ok(
+    updated.runner && updated.runner.kind === 'browser' && updated.runner.steps.length === 0,
+  )
   assert.deepEqual(updated.editable, [])
   await page.reload()
   await click('Projects')
@@ -196,6 +243,7 @@ test('reviewing a detected profile in the browser works on mobile and desktop', 
       await page.screenshot({ path: '/tmp/slop-picker-' + width + '.png' })
   }
   await click('Close')
+  await click('Edit settings')
   await click('Disconnect')
   await click('Disconnect project')
   await page.getByText('Project disconnected').waitFor()
@@ -207,7 +255,7 @@ test('reviewing a detected profile in the browser works on mobile and desktop', 
   assert.equal(await repository.isChecked(), true)
   await repository.uncheck()
   assert.equal(await dialog.getByRole('checkbox', { name: 'index.html' }).isChecked(), true)
-  assert.equal(await dialog.getByLabel('Custom instructions').inputValue(), 'Use natural colors')
+  assert.equal(await dialog.getByLabel('Project constraints').inputValue(), 'Use natural colors')
   await dialog.getByRole('button', { name: 'Connect project' }).click()
   await dialog.waitFor({ state: 'hidden' })
   await page.getByText('Use natural colors').waitFor()
@@ -274,7 +322,7 @@ test('Cloudflare server settings default off and submit reproducible commands on
   await click('Projects')
   await click('Edit settings')
   const dialog = page.getByRole('dialog')
-  await dialog.locator('summary').filter({ hasText: 'Verification checks' }).click()
+  await dialog.locator('summary').filter({ hasText: 'Runtime commands' }).click()
   const box = dialog.getByRole('checkbox', { name: 'Build and serve in Cloudflare' })
   assert.equal(await box.isChecked(), false)
   await box.check()

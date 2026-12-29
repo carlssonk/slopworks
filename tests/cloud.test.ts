@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { harness } from './cloud-harness.ts'
-import { git } from '../server/git.ts'
+import { blob, git } from '../server/git.ts'
 
 test('private Worker reviews and redirects a real candidate, then publishes only the approved SHA', async (t) => {
   const h = await harness()
@@ -89,8 +89,9 @@ test('cancel, lost jobs and branch movement do not grant publication', async (t)
   t.after(h.close)
   await assert.rejects(h.api('projects', { path: 'unauthorized/repo' }))
   const p = await h.api('projects', { path: 'test/trails' })
-  const start = () => h.api('runs', { project: p.id, goal: 'Change style', criteria: '' })
+  const start = () => h.api('runs', { project: p.id, goal: 'Change style' })
   const first = await start()
+  assert.equal((await h.state()).runs[0].criteria, '')
   const path = h.url + '/jobs/' + h.jobs[0].job + '/'
   const headers = { authorization: 'Bearer ' + h.secrets.build }
   assert.equal((await fetch(path + 'claim', { method: 'POST', headers })).status, 200)
@@ -151,4 +152,81 @@ test('cancel, lost jobs and branch movement do not grant publication', async (t)
   await assert.rejects(h.api('runs/' + id, { action: 'approve' }), /Branch changed/)
   await h.api('runs/' + id, { action: 'reject', reason: 'Old base' })
   assert.equal((await h.state()).runs[0].status, 'rejected')
+})
+
+test('A remote approval queues fresh verification on the confirmed branch without calling the second builder again', async (t) => {
+  const h = await harness()
+  t.after(h.close)
+  const first = await h.seed()
+  await h.api('runs', {
+    goal: 'Change main heading',
+    criteria: 'Sample entry',
+    project: first.project,
+  })
+  await h.work(undefined, async (p, _r, base) => ({
+    'index.html': blob(p.path, base, 'index.html')
+      .toString()
+      .replace('color: #193e35;', 'color: #ad1457;'),
+  }))
+  const [other] = (await h.state()).runs
+  await h.api('runs/' + first.id, { action: 'approve' })
+  await h.work()
+  assert.equal(h.head(), first.candidate)
+  assert.equal(h.jobs.length, 4)
+  await assert.rejects(h.api('runs/' + other.id, { action: 'approve' }))
+  await h.work(undefined, async () => {
+    throw Error('Must only replay checked edits')
+  })
+  const [fresh] = (await h.state()).runs
+  assert.equal(fresh.status, 'review', fresh.error)
+  assert.equal(fresh.base, first.candidate)
+  assert.deepEqual(fresh.dependsOn, [first.id])
+  assert.equal(fresh.parent, other.id)
+  assert.equal(h.head(), first.candidate)
+  await h.api('runs/' + fresh.id, { action: 'approve' })
+  await h.work()
+  assert.equal(h.head(), fresh.candidate)
+})
+
+test('hosted code-only review skips media and still publishes only the approved bundle', async (t) => {
+  const h = await harness()
+  t.after(h.close)
+  const path = 'test/trails'
+  const { profile, base } = await h.api('projects/inspect', { path })
+  profile.runner = { kind: 'cli', command: [] }
+  const p = await h.api('projects', { path, profile, base })
+  await h.api('runs', { project: p.id, goal: 'Change markup', criteria: '' })
+  await h.work()
+  const [run] = (await h.state()).runs
+  assert.equal(run.status, 'review', run.error)
+  assert.equal(run.verification?.media, 'none')
+  assert.equal(h.head(), base)
+  assert.equal((await h.request('media/' + run.id + '/desktop-after.png')).status, 404)
+  await h.api('runs/' + run.id, { action: 'approve' })
+  await h.work()
+  assert.equal(h.head(), run.candidate)
+})
+
+test('a hosted visual assessment preserves a manual criterion without requesting a synthetic demo', async (t) => {
+  const h = await harness()
+  t.after(h.close)
+  const project = await h.api('projects', { path: 'test/trails' })
+  await h.api('runs', { project: project.id, goal: 'Update comments', criteria: '' })
+  const goal = 'Review the new explanation'
+  let calls = 0
+  const builder: import('../server/builder.ts').Builder = async (p, _r, base) => ({
+    'index.html': blob(p.path, base, 'index.html').toString() + '<!-- describe page -->',
+  })
+  builder.ask = async () => {
+    calls++
+    return JSON.stringify([{ label: goal, interactive: false, manual: true }])
+  }
+  await h.work(undefined, builder)
+  const [run] = (await h.state()).runs
+  assert.equal(calls, 1)
+  assert.equal(run.status, 'review', run.error)
+  assert.equal(run.verification?.manual, goal)
+  assert.equal(run.feature, undefined)
+  assert.ok(run.verification?.observations.some((o) => o.after?.value === 'Identical'))
+  assert.equal(h.head(), run.base)
 })

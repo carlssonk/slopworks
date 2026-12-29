@@ -2,9 +2,13 @@
 
 Start with **Agents** in the [local app](../docs/guide.md#choose-a-coding-agent) to try a subscription without setting up a server. For a hosted feed, use the steps below. You can clone Slopworks or deploy your own fork. The Cloudflare path needs no GitHub Actions control repository.
 
-A Worker records your objective against a Git commit. A fresh Cloudflare Container reads the project and asks the selected runner for edits. The runner receives the editable sources, objective, instructions, selected guidance, verification settings and optional screenshot or video frame. The container applies the edits, runs checks and records both versions. Approval starts a separate container that can push the exact reviewed commit. It never runs project commands.
+A Worker records your task against a Git commit. A fresh Cloudflare Container reads the project and asks the selected runner for edits. Native builders receive all tracked files in the selected repositories, the request, instructions, verification settings and optional screenshot or video frame. The container applies the edits, runs checks and records both versions. Approval starts a separate container that can push the exact reviewed commit. It never runs project commands.
+
+**Use only trusted projects.** Updated paired Claude Code and Codex CLIs run without command approval prompts and can access files and the network as the runner account. A disposable Git checkout keeps the task diff separate. Approval cannot undo other effects of commands. After updating the Worker and job runner, restart the paired runner with `pnpm runner start`. Existing pairings still work. Older runners and delegated Codex Cloud use the selected-file protocol.
 
 **Deployment status** — Tested with simulated service calls and local Git, Chromium, D1 and R2. Validate the container image, Access and provider integrations on a disposable project before using real work. The build container stays allocated while waiting for the agent. Budget for infrastructure as well as provider usage.
+
+Run the [offline build checks](../docs/milestone-validation.md#earlier-hosted-build-checks) before deployment. Both job and app containers use Node 24 directly. Test Chromium on the intended CPU architecture. CLI scenarios and project setup commands additionally require Bubblewrap and Linux user namespaces. If you see **Command isolation failed**, check the runner configuration. Keep the project isolated and repeat the check on a compatible runner.
 
 ## 1. Prepare the Worker
 
@@ -28,6 +32,12 @@ Use an owner-only Access application for the hostname and a more specific Servic
 Create a private GitHub App, turn off webhooks and grant repository Contents read and write. Install it only on the target repositories. Put its numeric ID as a string in `vars.GITHUB_APP_ID`. Store the generated private key outside the checkout. The picker uses a metadata-only token to list repositories from each active installation. For repository contents the Worker issues [installation tokens](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app) for one repository at a time. Builds receive read access. Only publication requests write access.
 
 To add a repository later, grant access in [GitHub App settings](https://github.com/settings/installations), then choose **Projects → Connect project → Refresh**. Search and inspect the repository before saving. No redeployment is needed. GitHub App deployments ignore the old `PROJECTS` variable. If you previously used it to limit a broad installation, narrow the installation in GitHub before upgrading.
+
+### Projects with several repositories
+
+Grant the installation access to every repository that belongs to the project. In **Projects**, open the repository count to [link and configure them](../docs/guide.md#work-across-repositories). Native builds receive a directory for each selected repository. Keep a repository read-only when only its contents are needed for context.
+
+The Sandbox requests a read token per selected repository during builds. A publication job requests write access only for repositories with a reviewed commit. If you use the Actions runner, ensure its read and publication credentials cover the relevant repositories. Each push checks the expected branch tip. A failure on a later push leaves earlier changes published. Restore the required access or resolve the branch protection issue and retry publication from the review.
 
 ## 3. Deploy
 
@@ -57,29 +67,36 @@ pnpm runner connect
 1. Enter your Worker origin and the machine’s Access client ID and secret. The CLI also accepts `ACCESS_CLIENT_ID` and `ACCESS_CLIENT_SECRET`.
 2. Open **Agents → Pair runner → Generate code** in the hosted feed. Paste the single-use code into the terminal within five minutes.
 3. Close the dialog, choose the machine and agent under **Builder**, then **Save settings**. The first connection starts polling immediately. Keep it running.
-4. Connect a disposable project, run an objective, try Stop and a redirect, then approve. Compare the branch head with the reviewed SHA. Approval directly updates the branch and can trigger workflows. Branch protection can block the push.
+4. Connect a disposable project, run a task, try Stop and a redirect, then approve. Compare the branch head with the reviewed SHA. Approval directly updates the branch and can trigger workflows. Branch protection can block the push.
 
 The CLI stores only the Worker origin, runner credential and Access service token in `~/.config/slopworks/runner.json` with mode 0600. The official CLIs handle provider sign-in. Use a dedicated OS account on shared hosts. No inbound port is required. To restart, use `pnpm runner start` under the same user. Run that command with a process supervisor if you want automatic restarts. To unpair, disconnect from Agents, revoke the Access token and remove the local file.
 
-### Studio for browser projects
+### Hosted schedules
 
-Use matching versions of the Worker, the job runner (Actions or container image) and the paired client. In **Agents**, select a paired Codex or Claude Code builder, or Claude Code Cloud. Filtered repository access requires Claude Code Cloud. Turn visual review off or select the same agent and machine. In **New objective**, select a browser project and choose **Studio**. Solo remains the default.
+Keep the Worker, sandbox or control-repository job code and any paired runners on the same release. A request goes to one builder. Slopworks controls file access, captures evidence and requires a separate approval before publishing.
 
-Under **Studio team**, each role can follow the saved builder setting or use a compatible login on the same runner. A paired runner advertising both Codex and Claude Code can use one for implementation and the other for code review. Switching machines requires reselecting any pinned logins. A Claude Code Cloud team stays on the routine. The visual task keeps its own configured connection. [Customize your team](../docs/guide.md#customize-your-team)
+A managed connection or the configured Claude Code Cloud routine can run while your computer is offline. Paired builds require that machine to stay online. If a scheduled connection is lost, the session stops.
 
-Keep the runner online through review. Studio holds a machine slot and dispatches one task at a time. Budget a separate call for the Atlas brief, Mika's build, demo planning, Scout's code review and any enabled image review. One correction can repeat the build, checks and reviews. Only the builder receives a repository workspace. Briefs and code reviews use the existing virtual `verification.json` array with one object. Image review uses `visual.json` in a separate task.
 
-Approval waits for passing checks and all configured reviews on the same commit. **Retry verification** restores the saved candidate and can use any remaining correction. A timeout after dispatch consumes the allowance. Restore the original connections before retrying.
+The [sandbox template](../wrangler.sandbox.jsonc) and [Actions template](../wrangler.jsonc) include a one-minute Cron Trigger. `pnpm cloud:init` preserves an existing personal file. To upgrade a private config, merge this setting with any existing triggers before deployment.
 
-[Local harness tests](../docs/studio-roadmap.md#hosted-harness-validation--27-december-2026) use scripted providers. Live deployment and existing saved Claude routines still need validation.
+```json
+{
+  "triggers": { "crons": ["* * * * *"] }
+}
+```
+
+The Worker checks due windows, expired work and waiting jobs. Deployment creates no user schedules. In **New task**, confirm the active project and choose **Direct**, **Explore** or **Autopilot** under **Approach**. Set **When** and manage the schedule in **Activity → Scheduled**. Review the project permissions before starting. The Worker snapshots the authorized files, branch and connection. Changed project versions require a new plan. See [Schedule a task](../docs/guide.md#schedule-a-task).
+
+Before relying on a deployment, close the feed, verify one scheduled discovery and inspect its session after reopening. Test an empty session, a revoked connection and a stopped job. A successful build must leave the branch unchanged until you approve. These paths are covered by the [local Worker harness](../docs/milestone-validation.md). Live provider behavior and cost still need measurement.
 
 ### Capacity and cost
 
-Set **Agents → Parallel jobs across projects** to 1–3 (default 1). The personal runner advertises up to three builder slots by default. To cap a particular machine, start it with `SLOPWORKS_SLOTS=2 pnpm runner start`. Restart older one-slot runners once to pick up the new default. Agents shows each machine’s actual capacity. In Solo, verification still occupies a cloud slot after the personal builder is free.
+Capacity follows the paired runner’s advertised slots, up to three. To cap a particular machine, start it with `SLOPWORKS_SLOTS=2 pnpm runner start`. Agents shows the machine’s capacity. The configured Claude Code Cloud routine can run two independent jobs. The managed builder uses one slot.
 
-Each project can have one objective in progress or awaiting review. When capacity is full, other projects queue automatically without starting a sandbox. The queue retains the selected agent, time limit and base commit. A paused or unavailable runner holds its queued work until it returns. Disconnecting it fails that work without switching providers. Approved publications take priority over queued builds. See [parallel execution](../docs/guide.md#parallel-execution).
+Each project runs one task at a time. Manual work can leave up to five independent changes for review. Approval advances the branch and triggers fresh checks on the remaining proposals. Scheduled tasks, Explore and Autopilot skip projects that already have a pending review.
 
-`SLOPWORKS_NAME` overrides the hostname. Time limits are 1–240 minutes for local and Cloudflare jobs, 1–30 for Actions builds. Jobs expire if a runner disappears. A stopped or expired job cannot submit edits.
+`SLOPWORKS_NAME` overrides the hostname. Job deadlines still apply. The session duration bounds all stages of scheduled work, including time spent waiting for capacity. A stopped or expired job cannot submit edits.
 
 For [browser demos](../docs/guide.md#browser-demos), keep the runner online through verification. Each planning step uses a separate task with the same agent. The demo planner receives a diff and a summary of visible content and controls from both viewports. Its only allowed output is a virtual `verification.json` file. Allow two extra agent calls, with up to one more for a plan correction and one for a code repair. Cloud routines use a separate invocation per task.
 
@@ -91,7 +108,7 @@ The runner checks subscription sign-in before each task. A recognized login or u
 
 In **Agents**, select a paired subscription or Claude Code Cloud under **Visual reviewer** and save. For Claude, copy the current **Task instructions** into the scheduled task before enabling it. For a paired runner, keep the selected CLI signed in. No additional key is needed.
 
-In Solo, this adds one independent task after successful verification. It shares a PNG containing screenshots and sampled recording frames, the goal, criteria and feedback. Keep sensitive data out of recorded projects. The reviewer returns only a virtual `visual.json` assessment. Its three-minute deadline is separate from build time. The review stays available if the task fails. **Visual corrections** defaults to **Report only**. Opting into **Repair clear defects once** allows one additional builder task with the flagged screenshot, a fresh verification job and a second visual review. These use your existing agent settings and count toward usage. No new credentials or callback changes are required. [Reading visual findings](../docs/guide.md#visual-review)
+This adds one independent task after successful verification. It shares a PNG containing screenshots and sampled recording frames, the goal, criteria and feedback. Keep sensitive data out of recorded projects. The reviewer returns only a virtual `visual.json` assessment. Its three-minute deadline is separate from build time. The review stays available if the task fails. **Visual corrections** defaults to **Report only**. Opting into **Repair clear defects once** allows one additional builder task with the flagged screenshot, a fresh verification job and a second visual review. These use your existing agent settings and count toward usage. No new credentials or callback changes are required. [Reading visual findings](../docs/guide.md#visual-review)
 
 ### Visual preferences
 
@@ -128,22 +145,19 @@ Operators can alternatively set `CLAUDE_ROUTINE_ID` and the Worker secret `CLAUD
 
 ### Repository access for Claude
 
-Use this only for trusted projects. A build or repair can execute project scripts, install dependencies, start the app and inspect its output inside Claude’s environment. Keep that environment separate from your other work, with no production secrets, unrelated connectors or write access to your project. Allow the Slopworks host and only the dependency registries you need. A filename filter cannot find every secret in source code.
+For a new connection, the current scheduled task instructions and a successful connection test enable whole-repository builds. To upgrade an existing connection, open **Agents → Claude Code Cloud**, copy the current task instructions into your scheduled task, save and test the connection again. Keep the same trigger. The provider environment determines available tools and network access.
 
-1. In **Agents → Claude Code Cloud**, choose **Copy task instructions**. Replace the prompt in the existing scheduled task and save it. Keep the same API trigger, tokens and environment. New connections already use these instructions.
-2. Select **Claude Code Cloud** as the builder. Finish any open review on the project.
-3. In **Projects → Edit settings → Files and permissions**, enable **Full repository access** and save. Leave it off to keep using selected files.
-4. Try an objective that needs a new file. Open **Checks → Claude’s test notes** to see what the builder says it ran. Compare that with Slopworks’ independent checks, recording and full diff before approving.
+The Worker sends an archive of tracked files from the exact starting revision to a compatible Claude task or paired runner. This includes hidden files, project instructions, workflows and any committed secrets. Review the project before connecting. The archive excludes Git history and local untracked files. Only the active build or repair can download it. Planning sessions receive no workspace. Slopworks removes the temporary archive when the handoff ends. Keep the R2 lifecycle rule for interrupted transfers.
 
-Slopworks sends a filtered snapshot of tracked files from the exact starting revision, including earlier edits for a redirect or repair. The archive excludes Git history, known credential paths, GitHub workflows and local untracked files. Only the active build or repair can download it. Planning sessions receive no workspace. Slopworks removes the temporary archive when the task ends. Keep the R2 lifecycle rule for interrupted transfers and other handoffs.
+Each repository can contain up to 5,000 tracked files. The combined native archive can be up to 256 MiB compressed. Large archives transfer in 16 MiB parts. Symlinks and submodules are unsupported. See [native builds](../docs/guide.md#native-builds) for review limits. Open **Checks → Agent test notes** to compare the builder’s report with independent checks and review the diff before approving.
 
-The snapshot limit is 5,000 tracked files, 128 MiB of exported Git data and 64 MiB compressed. Symlinks and submodules are unsupported. A submission can add, edit, rename or delete up to 100 regular UTF-8 files, with four million characters of replacement contents and a 400,000-character review diff. Hidden paths, protected files and mode changes are blocked. The entry file must stay in place. Static sites accept only HTML and CSS.
+The **Full repository access required** project setting requires a workspace on legacy connections. Older compatible Claude routines without a new connection test use a filtered snapshot when that setting is enabled. Current native builders receive the entire tracked tree regardless of that setting.
 
 Dependencies installed in Claude and any servers it starts do not carry over to verification. Only the publisher can push an approved commit.
 
 ### Cloudflare app servers
 
-Enable [Build and serve in Cloudflare](../docs/guide.md#build-and-serve-in-cloudflare) under Verification checks for a project that needs dependencies or a server. Redeploy both the Worker and its container image. The existing Sandbox binding and job image are reused. No new secrets or public routes are needed.
+Enable [Build and serve in Cloudflare](../docs/guide.md#build-and-serve-in-cloudflare) under Runtime commands for a project that needs dependencies or a server. Redeploy both the Worker and its container image. The existing Sandbox binding and job image are reused. No new secrets or public routes are needed.
 
 During verification each active job can run one additional container at a time. Budget for those container minutes and for package downloads. A fresh container receives the filtered snapshot and commands for one revision, with no job, GitHub or Access credentials. The Worker uses [Cloudflare outbound controls](https://developers.cloudflare.com/containers/configuration/outbound-traffic/) to permit HTTPS GET requests for public npm tarballs only. The browser stays with the verifier and sends same-origin HTTP requests over a private relay. Shutdown runs after capture, on cancellation or failure, with a deadline alarm as a fallback.
 

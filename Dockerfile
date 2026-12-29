@@ -15,7 +15,9 @@ RUN pnpm exec playwright install-deps chromium && rm -rf /var/lib/apt/lists/*
 RUN pnpm exec playwright install --only-shell chromium
 
 COPY server ./server
-COPY src/model.ts ./src/model.ts
+# The runner imports shared contracts and review policies at runtime.
+COPY src/*.ts ./src/
 COPY cloud ./cloud
 USER node
-ENTRYPOINT ["node","--import","tsx","cloud/remote.ts"]
+# Node 24 loads the runner directly, including under Linux CPU emulation.
+ENTRYPOINT ["node","cloud/remote.ts"]

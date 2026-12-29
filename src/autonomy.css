@@ -1,8 +1,6 @@
 .autonomy,
 .auto-stack,
-.auto-files,
-.auto-grid,
-.auto-limits {
+.auto-grid {
   display: grid;
   gap: 10px;
   grid-template-columns: 100%;
@@ -27,34 +25,99 @@
   border-left: 3px solid #ff3059;
   padding-left: 12px;
 }
+.task-approach {
+  display: grid;
+  gap: 7px;
+  font-size: 13px;
+}
+.task-approach > span {
+  font-weight: 550;
+}
+.auto-modes {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  border-radius: 12px;
+  padding: 4px;
+  background: var(--soft);
+}
+.task-fields:not([hidden]) {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
+  grid-template-columns: 100%;
+}
+@media (max-height: 780px) {
+  .task-fields textarea[name='goal'] {
+    min-height: 76px;
+  }
+}
+.task-fields .task-guidance {
+  display: grid;
+  max-height: 12rem;
+  overflow: auto;
+}
+.task-fields[hidden],
+.auto-grid label[hidden] {
+  display: none;
+}
+.auto-grid.task-time {
+  grid-template-columns: 100%;
+}
+.task-date {
+  grid-column: 1/-1;
+}
+.auto-modes label {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 42px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.auto-modes input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.auto-modes label:hover {
+  color: var(--text);
+}
+.auto-modes label:has(:checked) {
+  color: var(--text);
+  border-color: var(--line);
+  background: var(--panel);
+  box-shadow: 0 1px 3px #0001;
+}
+.auto-modes label:has(:checked) svg {
+  color: var(--primary);
+}
+.auto-modes label:has(:focus-visible) {
+  outline: 2px solid var(--text);
+  outline-offset: 1px;
+}
 .auto-scope {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  align-items: center;
+  overflow-wrap: anywhere;
   background: var(--soft);
   border-radius: 11px;
   padding: 14px;
 }
-.autonomy label:has(input[type='checkbox']) {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  cursor: pointer;
-}
-.autonomy input[type='checkbox'] {
-  width: 16px;
-  height: 16px;
-  flex-shrink: 0;
-  accent-color: #ff3059;
-}
-.auto-files {
-  margin-top: 12px;
-  padding-left: 26px;
-}
-.auto-grid,
-.auto-limits {
+.auto-grid {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   align-items: start;
-}
-.auto-limits {
-  grid-template-columns: repeat(5, minmax(0, 1fr));
 }
 .auto-session {
   border-top: 1px solid var(--line);
@@ -65,11 +128,16 @@
   font-size: 12px;
 }
 @media (max-width: 760px) {
-  .auto-limits {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+  .auto-modes label {
+    font-size: 12px;
+    text-align: center;
+    line-height: 1.2;
   }
   .auto-grid {
-    grid-template-columns: 100%;
+    grid-template-columns: minmax(0, 1fr) minmax(78px, 32%);
+  }
+  .auto-grid label:has(input[type='datetime-local']) {
+    grid-column: 1/-1;
   }
   .autonomy .auto-scope {
     padding: 10px;

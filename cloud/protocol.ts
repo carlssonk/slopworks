@@ -1,3 +1,4 @@
+import { hasMedia, hasVideo } from '../src/verification.ts'
 import type { Acceptance } from '../server/feature.ts'
 import { viewsFor, type Project, type Run } from '../src/model.ts'
 
@@ -5,18 +6,24 @@ export const repositoryName = /^[a-zA-Z0-9_-]+\/(?!\.{1,2}$)[a-zA-Z0-9_.-]+$/
 
 export type Role = 'build' | 'publish'
 export type Job = {
+  upload?: { key: string; id: string }
+  repositories?: { path: string; write: boolean }[]
+  requests?: number
+  discoveryDigest?: string
+  suppliedFiles?: string[]
+
   id: string
   run: string
   role: Role
   deadline: number
   claimed: boolean
   runtime?: string
+  runtimeRepo?: string
   machine?: string
   routineDigest?: string
   digest?: string
   handoff?: 'waiting' | 'generating' | 'ready'
-  stage?: 'criteria' | 'build' | 'plan' | 'repair' | 'brief' | 'review' | 'visual'
-  studio?: { sha?: string; changed?: string[]; failure?: string; code?: string }
+  stage?: 'discover' | 'criteria' | 'build' | 'plan' | 'repair'
   task?: string
   plans?: number
   repaired?: boolean
@@ -30,17 +37,19 @@ export type Assignment = {
   project: Project
   run: Run
   parent?: Run
+  discovery?: string
 }
 
 export function evidence(run: Run) {
+  if (!hasMedia(run)) return []
   return viewsFor(run.recording?.kind).flatMap((view) =>
     ['before', 'after'].flatMap((side) =>
-      (run.recording ? ['png', 'webm'] : ['png']).map((ext) => view + '-' + side + '.' + ext),
+      (hasVideo(run) ? ['png', 'webm'] : ['png']).map((ext) => view + '-' + side + '.' + ext),
     ),
   )
 }
 export const bundle = 'candidate.bundle'
 
 export function evidenceKey(run: Run, file: string) {
-  return run.id + '/' + (run.studio ? run.candidate + '/' : '') + file
+  return run.id + '/' + (run.evidenceRevision ? run.evidenceRevision + '/' : '') + file
 }

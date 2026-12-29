@@ -1,24 +1,11 @@
 import { serve } from '@hono/node-server'
-import { studioPreview } from './cloud-studio-preview.ts'
 import { harness } from './cloud-harness.ts'
 
 const h = await harness()
 console.log('Recording the local cloud preview…')
-const controller = new AbortController()
-const studio = process.argv.includes('--studio')
-  ? await studioPreview(h, controller.signal)
-  : undefined
-if (studio) {
-  await h.api('runs', {
-    project: studio.project.id,
-    goal: 'Highlight newly logged hikes',
-    criteria: '',
-    mode: 'studio',
-  })
-  await h.work()
-} else await h.seed()
+await h.seed()
 h.test.auto = true
-const port = Number(process.env.PORT ?? (studio ? 4320 : 4319))
+const port = Number(process.env.PORT ?? 4319)
 const origin = 'http://127.0.0.1:' + port
 const server = serve(
   {
@@ -64,8 +51,6 @@ const server = serve(
 for (const signal of ['SIGINT', 'SIGTERM'] as const)
   process.once(signal, async () => {
     server.close()
-    controller.abort()
-    await studio?.listening
     await h.close()
     process.exit()
   })

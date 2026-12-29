@@ -2,12 +2,14 @@
 // no test login, test endpoints, or alternative authorization path.
 import { Miniflare, convertV4MiniflareOptions, Response as Reply } from 'miniflare'
 import { generateKeyPair, exportJWK, exportPKCS8, SignJWT } from 'jose'
-import { cpSync, mkdtempSync, rmSync, readFileSync } from 'node:fs'
+import { cpSync, mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { blob, git } from '../server/git.ts'
 import { examples } from '../server/examples.ts'
 import { read } from '../cloud/database.ts'
+import type { Builder } from '../server/builder.ts'
+import { jobRuns } from '../cloud/schedule.ts'
 import { executeJob } from '../cloud/runner.ts'
 import type { Role } from '../cloud/protocol.ts'
 import type { State } from '../src/model.ts'
@@ -18,6 +20,11 @@ export async function harness(routine = false, app = false) {
   const repo = join(root, 'repo'),
     remote = join(root, 'remote.git')
   cpSync('examples/browser', repo, { recursive: true })
+  const index = join(repo, 'index.html')
+  writeFileSync(
+    index,
+    readFileSync(index, 'utf8').replace('<ul></ul>', '<ul><li>Sample entry</li></ul>'),
+  )
   git(repo, 'init', '-b', 'main')
   git(repo, 'add', '.')
   git(repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-m', 'Initial')
@@ -58,6 +65,7 @@ export async function harness(routine = false, app = false) {
   const mf = new Miniflare(
     convertV4MiniflareOptions({
       host: '127.0.0.1',
+      unsafeTriggerHandlers: true,
       port: 0,
       modules: true,
       scriptPath: '.slopworks-cloud/bundle/worker.js',
@@ -163,7 +171,7 @@ export async function harness(routine = false, app = false) {
               .map((path) => ({
                 path,
                 mode: '100644',
-                size: blob(remote, head(repoName), path).length,
+                size: Number(git(remote, 'cat-file', '-s', head(repoName) + ':' + path)),
               })),
           })
         if (
@@ -196,10 +204,10 @@ export async function harness(routine = false, app = false) {
       .replaceAll(';', ';\n')
       .trim(),
   )
-  async function work(input = jobs.at(-1)!) {
+  async function work(input = jobs.at(-1)!, builder?: Builder) {
     const { state } = await read(db)
     const runId = state.jobs.find((j) => j.id === input.job)?.run
-    const project = state.runs.find((r) => r.id === runId)?.project
+    const project = jobRuns(state).find((r) => r.id === runId)?.project
     const path = state.projects.find((p) => p.id === project)?.path
     return executeJob({
       url,
@@ -207,16 +215,19 @@ export async function harness(routine = false, app = false) {
       jobId: input.job,
       role: input.role,
       remote: path ? remoteFor(path) : remote,
-      builder: async (p, run, start, signal, image) => {
-        signal.throwIfAborted()
-        if (image && readFileSync(image).length) test.images++
-        const { file, addition } = examples.browser
-        return {
-          [file]:
-            blob(p.path, start, file).toString() +
-            (run.parent ? '<style>li:first-child{background:#ffcb98}</style>' : addition),
-        }
-      },
+      remoteFor,
+      builder:
+        builder ??
+        (async (p, run, start, signal, image) => {
+          signal.throwIfAborted()
+          if (image && readFileSync(image).length) test.images++
+          const { file, addition } = examples.browser
+          return {
+            [file]:
+              blob(p.path, start, file).toString() +
+              (run.parent ? '<style>li:first-child{background:#ffcb98}</style>' : addition),
+          }
+        }),
     })
   }
   async function request(path: string, body?: object) {
@@ -257,10 +268,19 @@ export async function harness(routine = false, app = false) {
     head,
     repo,
     remote,
+    remoteFor,
     work,
     jobs,
     fires,
     secrets,
+    async wake() {
+      const response = await mf.dispatchFetch(
+        url + '/cdn-cgi/local/scheduled?cron=' + encodeURIComponent('* * * * *'),
+      )
+      if (!response.ok)
+        throw Error('Wake failed ' + response.status + ' ' + (await response.text()).slice(0, 200))
+      return response.text()
+    },
     url,
     jwt,
     media: await mf.getR2Bucket('MEDIA'),

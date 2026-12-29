@@ -1,4 +1,3 @@
-import { Roster } from './Teammates'
 import { ClaudeCloud } from './ClaudeCloud'
 import { useState, useEffect } from 'react'
 import { Bot, Check, Copy, Laptop, Plus, Server, ShieldCheck } from 'lucide-react'
@@ -115,10 +114,6 @@ export function Agents({ state, send, sending, request, refresh }: Props) {
     cloud ? key(state.reviewer) : (state.localReviewer ?? ''),
   )
   const reviewOption = options.find((o) => key(o) === reviewer)
-  const [limit, setLimit] = useState(state.parallel ?? 1)
-  const selectedMachine = machines.find(
-    (m) => m.id === options.find((o) => key(o) === choice)?.machine,
-  )
   const change = (id: string, action: string) =>
     send(
       'runners/' + id,
@@ -127,7 +122,6 @@ export function Agents({ state, send, sending, request, refresh }: Props) {
     )
   return (
     <>
-      {(!preview || state.studioAvailable) && <Roster state={state} refresh={refresh} />}
       {personal && (
         <section className="card project">
           <div className="between flex-wrap gap-3">
@@ -142,8 +136,9 @@ export function Agents({ state, send, sending, request, refresh }: Props) {
           </div>
           {!machines.length && (
             <p>
-              Use the subscription on your Mac or VPS. Your CLI login stays on that machine.
-              Slopworks sends editable files and feedback, then verifies the edits separately.
+              Use the subscription on your Mac or VPS. Your CLI login stays on that machine. Updated
+              runners receive the tracked project and feedback. Slopworks verifies changes
+              separately.
             </p>
           )}
           {machines.map((m) => {
@@ -197,15 +192,15 @@ export function Agents({ state, send, sending, request, refresh }: Props) {
         <form
           onSubmit={async (e) => {
             e.preventDefault()
-            const data = new FormData(e.currentTarget)
             const option = options.find((o) => key(o) === choice)
             if (personal && choice && !option && choice !== key(target)) return
             await send(
               'settings',
               {
-                timeout: Number(data.get('timeout')),
                 ...(!preview
-                  ? { parallel: limit, autoVisualRepair: !!reviewer && autoRepair }
+                  ? {
+                      autoVisualRepair: !!reviewer && autoRepair,
+                    }
                   : {}),
                 ...(personal
                   ? {
@@ -258,6 +253,12 @@ export function Agents({ state, send, sending, request, refresh }: Props) {
                 ))}
               </NativeSelect>
             </label>
+          )}
+          {!preview && (personal || local) && (
+            <p>
+              Native builds run in a disposable checkout with command approvals disabled. The agent
+              can use the runner’s tools, files and network. Only connect projects you trust.
+            </p>
           )}
           {choice.includes('Cloud') && (
             <p>
@@ -325,7 +326,7 @@ export function Agents({ state, send, sending, request, refresh }: Props) {
                 </label>
               )}
               <p>
-                One extra agent call per verified visual change. Shares the objective, criteria,
+                One extra agent call per verified visual change. Shares the request, criteria,
                 feedback, screenshots and sampled recording frames.{' '}
                 {reviewer && autoRepair
                   ? 'Clear clipping, overlap, overflow or unreadable text can trigger one extra build and visual review. The same checks run again. You still approve publication.'
@@ -338,49 +339,6 @@ export function Agents({ state, send, sending, request, refresh }: Props) {
               )}
               {reviewer === 'adapter' && <p>Provider charges may apply.</p>}
             </>
-          )}
-          <div className={'grid gap-4 ' + (!preview ? 'sm:grid-cols-2' : '')}>
-            <label>
-              Time limit per run (minutes)
-              <Input
-                type="number"
-                name="timeout"
-                defaultValue={state.timeout}
-                min="1"
-                max={cloud && state.backend !== 'Sandbox' ? 30 : 240}
-                required
-              />
-            </label>
-            {!preview && (
-              <label>
-                {cloud ? 'Parallel jobs across projects' : 'Parallel jobs'}
-                <NativeSelect
-                  name="parallel"
-                  value={limit}
-                  onChange={(e) => setLimit(Number(e.target.value))}
-                >
-                  {[1, 2, 3].map((n) => (
-                    <option value={n} key={n}>
-                      {n}
-                    </option>
-                  ))}
-                </NativeSelect>
-              </label>
-            )}
-          </div>
-          {!preview && (
-            <p>
-              One objective per project.{' '}
-              {!cloud && 'Explore and Split can use two slots for one objective. '}
-              Extra jobs wait until a slot opens. Lowering the limit lets current runs finish.
-            </p>
-          )}
-          {selectedMachine && selectedMachine.slots < limit && (
-            <p role="status">
-              {selectedMachine.name} has {selectedMachine.slots} builder{' '}
-              {selectedMachine.slots === 1 ? 'slot' : 'slots'}. To build {limit} projects together,
-              restart it with <code>SLOPWORKS_SLOTS={limit} pnpm runner start</code>.
-            </p>
           )}
           <div className="row">
             <Button

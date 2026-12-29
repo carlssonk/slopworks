@@ -51,6 +51,16 @@ export async function example(store: Store, kind: keyof typeof examples) {
       command: ['node', 'report.mjs', '--region', 'Lofoten'],
       check: ['node', '--check', 'report.mjs'],
     }
+  } else if (kind === 'browser') {
+    profile.visible = ['form', 'li']
+    profile.runner = {
+      kind,
+      steps: [
+        { fill: 'form input', value: 'Sample entry' },
+        { click: 'form button' },
+        { text: 'Sample entry' },
+      ],
+    }
   } else if (kind === 'game') {
     profile.editable = ['style.css']
     profile.visible = ['h1', '#signal', '#board']

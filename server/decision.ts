@@ -1,3 +1,4 @@
+import { objectiveGoal } from './contract.ts'
 import { z } from 'zod'
 import { views } from '../src/model.ts'
 const view = z.enum(['desktop', 'mobile', 'terminal', 'host', 'guest'])
@@ -17,12 +18,12 @@ const regionSchema = z
   )
 
 const retryEdit = z.strictObject({
-  goal: z.string().trim().min(1).max(1200),
+  goal: objectiveGoal,
   criteria: z.string().trim().max(120),
 })
 export type RetryEdit = z.infer<typeof retryEdit>
 export const decision = z
-  .object({
+  .strictObject({
     action: z.enum([
       'approve',
       'reject',
@@ -34,9 +35,10 @@ export const decision = z
       'dismiss',
     ]),
     reason: z.string().trim().max(1200).default(''),
-    option: z.string().uuid().optional(),
+    saveCheck: z.boolean().optional(),
+    reviewMs: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
     region: regionSchema.optional(),
     moment: momentSchema.optional(),
     edit: retryEdit.optional(),
   })
-  .refine((data) => !data.edit || data.action === 'retry', 'Only retries can edit an objective.')
+  .refine((data) => !data.edit || data.action === 'retry', 'Only retries can edit a task.')

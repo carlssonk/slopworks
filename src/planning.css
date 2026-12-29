@@ -1,0 +1,344 @@
+.task-page {
+  --task-gutter: 24px;
+  width: calc(100% - 2 * var(--task-gutter));
+  padding: 24px 0;
+  gap: 20px;
+}
+.task-page h1 {
+  font-size: 23px;
+}
+.task-page form {
+  align-items: start;
+  width: 100%;
+  margin: auto;
+  min-width: 0;
+}
+.task-settings {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 16px;
+  padding: 22px;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: var(--panel);
+  overflow-wrap: anywhere;
+}
+.task-settings textarea[name='goal'] {
+  min-height: 155px;
+}
+.task-settings button[type='submit'] {
+  width: 100%;
+  height: auto;
+  min-height: 44px;
+  white-space: normal;
+}
+.task-page .objective-tools[hidden] {
+  display: none;
+}
+@media (min-width: 761px) {
+  main.task-page {
+    --panel-padding: 24px;
+    height: calc(100dvh - var(--bottom));
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .task-page form {
+    height: 100%;
+    min-height: 0;
+    grid-template-rows: minmax(0, 1fr);
+  }
+  .task-page:has(.objective-tools:not([hidden])) {
+    grid-template-columns: minmax(0, 1fr) clamp(356px, 36%, 620px);
+    column-gap: clamp(24px, 2vw, 40px);
+    padding-block: 0;
+  }
+  .task-page:has(.objective-tools:not([hidden])) > .row {
+    padding-top: var(--panel-padding);
+  }
+  .task-page form:has(.objective-tools:not([hidden])) {
+    display: contents;
+  }
+  .task-page .objective-tools {
+    grid-area: 2 / 1;
+    min-height: 0;
+    min-width: 0;
+    grid-template-rows: minmax(0, 1fr) auto;
+    margin-bottom: var(--panel-padding);
+  }
+  .task-page .objective-tools:not([hidden]) + .task-settings {
+    grid-area: 1 / 2 / -1 / 3;
+    margin-right: calc(-1 * var(--task-gutter));
+    border-block: 0;
+    border-right: 0;
+    border-radius: 0;
+  }
+  .task-settings {
+    align-self: stretch;
+    min-height: 0;
+    overflow: auto;
+    padding: var(--panel-padding);
+    display: flex;
+    flex-direction: column;
+    scroll-padding-bottom: 100px;
+  }
+  .task-settings > * {
+    flex: none;
+  }
+  .task-settings > .task-fields:has(textarea[name='goal']) {
+    flex: 1 0 auto;
+    grid-template-rows: 1fr;
+  }
+  .task-settings textarea[name='goal'] {
+    height: 100%;
+    max-height: none;
+    resize: none;
+  }
+  .task-settings > .task-fields > label:has(textarea[name='goal']) {
+    grid-template-rows: auto 1fr;
+  }
+  .task-settings > .end:last-child {
+    position: sticky;
+    bottom: calc(-1 * var(--panel-padding));
+    margin-top: auto;
+    background: var(--panel);
+    padding-block: 16px var(--panel-padding);
+    margin-bottom: calc(-1 * var(--panel-padding));
+    z-index: 1;
+  }
+}
+.planning-log {
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 12px;
+  overflow-wrap: anywhere;
+}
+.planning-log > * {
+  flex: none;
+}
+.planning-intro {
+  text-align: center;
+  max-width: 414px;
+  margin: auto;
+  padding: 16px;
+}
+.planning-intro h2 {
+  margin: 14px 0 6px;
+  font-size: 27px;
+  letter-spacing: -0.9px;
+}
+.planning-intro svg {
+  width: 37px;
+  height: 37px;
+  margin: auto;
+  color: var(--accent);
+}
+.planning-intro p {
+  font-size: 15px;
+  line-height: 1.55;
+  color: var(--muted);
+}
+.planning-turn,
+.planning-question {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 15px;
+  line-height: 1.65;
+}
+.planning-question {
+  width: fit-content;
+  max-width: 90%;
+  margin: 0 0 18px auto;
+  background: var(--soft);
+  padding: 10px 16px;
+  border-radius: 18px 18px 4px 18px;
+}
+.planning-turn {
+  margin-bottom: 12px;
+}
+.planning-turn strong {
+  display: block;
+  margin-bottom: 5px;
+  font-size: 13px;
+}
+.planning-history {
+  padding: 10px 0;
+  cursor: pointer;
+}
+.planning-history .planning-turn {
+  margin: 16px 0;
+  cursor: text;
+}
+.planning-composer {
+  border-radius: 18px;
+  border: 1px solid var(--input);
+  background: var(--panel);
+  box-shadow: 0 3px 14px #00000008;
+  padding: 14px;
+  display: grid;
+  gap: 10px;
+  grid-template-columns: minmax(0, 1fr);
+  max-height: 50dvh;
+  overflow: auto;
+}
+.planning-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.planning-actions .row:first-child button {
+  padding: 0 6px;
+}
+.planning-actions .row:last-child {
+  color: var(--muted);
+  margin-left: auto;
+}
+.planning-actions .row:last-child button {
+  border-radius: 50%;
+  width: 35px;
+  height: 35px;
+}
+.planning-input textarea[data-slot] {
+  field-sizing: content;
+  min-height: 46px;
+  max-height: 180px;
+  border: 0;
+  box-shadow: none;
+  padding: 4px;
+  resize: none;
+  background: none;
+  font-size: 15px;
+}
+.task-description {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  border-block: 1px solid var(--line);
+  padding-block: 20px;
+  margin: 8px 0;
+  line-height: 1.65;
+}
+.task-description h2 {
+  font-size: 15px;
+  letter-spacing: normal;
+}
+.task-description .between button {
+  color: var(--muted);
+}
+.task-description textarea {
+  min-height: 180px;
+}
+.task-description p {
+  font-size: 14px;
+  color: var(--muted);
+}
+.task-copy {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.planning-tip {
+  width: 100%;
+  color: var(--muted);
+  font-size: 13px;
+  text-align: center;
+  padding: 0 12px 6px;
+}
+.planning-tip button {
+  text-decoration: underline;
+}
+.planning-options,
+.planning-evidence:not([hidden]) {
+  border-top: 1px solid var(--line);
+  padding: 12px 4px 4px;
+  display: grid;
+  grid-template-columns: 100%;
+  gap: 10px;
+}
+.planning-options p {
+  color: var(--muted);
+}
+.planning-composer:focus-within {
+  border-color: var(--muted);
+}
+.planning-evidence input[type='file'] {
+  width: 100%;
+  height: auto;
+}
+@media (min-width: 961px) {
+  .planning-composer {
+    margin: 0 10px 6px;
+  }
+}
+@media (max-width: 400px) {
+  .planning-actions .row:last-child span {
+    display: none;
+  }
+}
+@media (max-width: 960px) {
+  .task-page {
+    padding: 8px 0 20px;
+    --task-gutter: 16px;
+    gap: 14px;
+  }
+  main.task-page {
+    --panel-padding: 16px;
+    height: calc(100dvh - var(--bottom) - var(--top));
+  }
+}
+@media (max-width: 760px) {
+  main.task-page {
+    height: auto;
+  }
+  .task-page form:has(.objective-tools:not([hidden])) {
+    grid-template-columns: 100%;
+    gap: 18px;
+  }
+  .task-page .objective-tools {
+    position: static;
+    height: auto;
+    grid-template-rows: auto auto;
+  }
+  .planning-log {
+    max-height: 42dvh;
+    padding: 4px;
+  }
+  .planning-intro {
+    padding: 8px;
+  }
+  .planning-intro svg {
+    display: none;
+  }
+  .planning-intro h2 {
+    margin-top: 0;
+    font-size: 18px;
+  }
+  .task-settings {
+    padding: 14px;
+    min-height: calc(100dvh - var(--bottom) - 32px);
+    display: flex;
+    flex-direction: column;
+  }
+  .task-settings > .end:last-child {
+    margin-top: auto;
+  }
+
+  .planning-composer {
+    padding: 10px;
+    max-height: none;
+  }
+}
+.task-page .jump-task {
+  display: none;
+  margin-left: auto;
+}
+@media (max-width: 760px) {
+  .task-page:has(.objective-tools:not([hidden])) .jump-task {
+    display: inline-flex;
+  }
+  .task-page .task-settings {
+    scroll-margin-top: 12px;
+  }
+}

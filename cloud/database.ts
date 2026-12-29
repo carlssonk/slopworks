@@ -1,8 +1,8 @@
 import type { StoredTrigger, Probe } from './routine.ts'
 import type { D1Database } from '@cloudflare/workers-types'
-import { queued, type State, type Project, type Run, type Machine } from '../src/model.ts'
+import { busy, queued, type State, type Project, type Run, type Machine } from '../src/model.ts'
 import type { Job } from './protocol.ts'
-
+import { restoreHistory } from '../server/history.ts'
 export type Records = Omit<State, 'machines'> & {
   visualTasks: {
     id: string
@@ -14,18 +14,36 @@ export type Records = Omit<State, 'machines'> & {
     claimed?: boolean
   }[]
   jobs: Job[]
+  // Transaction-local cleanup, never persisted or returned to the browser.
+  discard?: Job[]
   claudeTrigger?: StoredTrigger
   claudeProbe?: Probe
   machines: (Machine & { digest: string })[]
-  suggestion?: {
-    id: string
-    machine: string
-    agent: string
-    deadline: number
-    status: 'waiting' | 'generating' | 'done' | 'failed'
-    checks?: Pick<Project, 'runner' | 'visible'>
-  }
   pair?: { digest: string; expires: number }
+}
+
+// Read one indexed record on quiet minutes. A missing key on an older
+// deployment falls back to the full scheduler until its next state write.
+export async function due(db: D1Database, now = Date.now()) {
+  const row = await db
+    .prepare("SELECT value FROM records WHERE key='wake'")
+    .first<{ value: string }>()
+  return !row || (row.value !== 'null' && Number(row.value) <= now)
+}
+
+function nextWake(state: Records, waiting: boolean) {
+  if (
+    waiting ||
+    state.jobs.length ||
+    state.visualTasks.length ||
+    state.autonomy?.sessions.some((s) => !s.ended) ||
+    state.runs.some((r) => r.status === 'review' && r.refreshPending)
+  )
+    return 0
+  let next = Math.min(state.claudeProbe?.digest ? state.claudeProbe.deadline : Infinity)
+  for (const p of state.autonomy?.plans ?? [])
+    if (p.enabled && !p.stopped && p.next !== undefined) next = Math.min(next, p.next)
+  return Number.isFinite(next) ? next : null
 }
 
 // Only the records touched by a transition are written. A unique version is the
@@ -36,8 +54,8 @@ export async function read(db: D1Database, polling = false) {
     // Idle runners poll frequently. Avoid reading every historical diff.
     db.prepare(
       polling
-        ? "SELECT key,value FROM records WHERE key IN ('machines','job','moreJobs','timeout','parallel','target','pair','suggestion','queued','visualTasks','reviewer')"
-        : 'SELECT key,value FROM records ORDER BY rowid DESC',
+        ? "SELECT key,value FROM records WHERE key IN ('machines','job','moreJobs','timeout','target','pair','queued','visualTasks','reviewer')"
+        : "SELECT key,value FROM records WHERE key NOT LIKE 'archived:%' ORDER BY rowid DESC",
     ),
   ])
   const previous = new Map(rows.results.map((r) => [r.key, r.value]))
@@ -45,7 +63,12 @@ export async function read(db: D1Database, polling = false) {
     rows.results.filter((r) => r.key.startsWith(prefix)).map((r) => JSON.parse(r.value) as T)
   const state: Records = {
     cloud: true,
-    team: JSON.parse(previous.get('team') ?? 'null') ?? undefined,
+    autonomy: polling ? undefined : { plans: items('plan:'), sessions: items('session:') },
+    memory: Object.fromEntries(
+      rows.results
+        .filter((r) => r.key.startsWith('memory:'))
+        .map((r) => [r.key.slice(7), JSON.parse(r.value)]),
+    ),
     autoVisualRepair: previous.get('autoVisualRepair') === 'true',
     visualTasks: JSON.parse(previous.get('visualTasks') ?? '[]'),
     reviewer: JSON.parse(previous.get('reviewer') ?? 'null') ?? undefined,
@@ -65,9 +88,20 @@ export async function read(db: D1Database, polling = false) {
     ].filter(Boolean),
     target: JSON.parse(previous.get('target') ?? 'null') ?? undefined,
     machines: JSON.parse(previous.get('machines') ?? '[]'),
-    suggestion: JSON.parse(previous.get('suggestion') ?? 'null') ?? undefined,
     pair: JSON.parse(previous.get('pair') ?? 'null') ?? undefined,
-    parallel: Number(previous.get('parallel') ?? 1),
+    get parallel() {
+      // Follow changes to the paired runner's advertised slots, including reconnects.
+      return this.target?.machine === 'routine'
+        ? 2
+        : (this.machines.find((m) => m.id === this.target?.machine)?.slots ?? 1)
+    },
+  }
+  const { archived, removed } = polling
+    ? { archived: [], removed: new Set<string>() }
+    : restoreHistory(state, (id) => JSON.parse(previous.get('option:' + id) ?? 'null'))
+  if (removed.size) {
+    state.jobs = state.jobs.filter((job) => !removed.has(job.run))
+    state.visualTasks = state.visualTasks.filter((task) => !removed.has(task.run))
   }
   async function save() {
     const statements = [
@@ -85,12 +119,25 @@ export async function read(db: D1Database, polling = false) {
         )
     }
     for (const [id, book] of Object.entries(state.preferences ?? {})) put('preferences:' + id, book)
+    for (const [id, book] of Object.entries(state.memory ?? {})) put('memory:' + id, book)
     for (const p of state.projects) put('project:' + p.id, p)
-    for (const r of state.runs) put('run:' + r.id, r)
+    for (const r of state.runs) {
+      if (!busy(r)) delete r.buildProfile
+      put('run:' + r.id, r)
+    }
+    for (const id of archived)
+      statements.push(
+        db.prepare('UPDATE records SET key=? WHERE key=?').bind('archived:' + id, 'run:' + id),
+      )
     if (!polling) {
-      put('team', state.team ?? null)
+      for (const plan of state.autonomy?.plans ?? []) put('plan:' + plan.id, plan)
+      for (const session of state.autonomy?.sessions ?? []) put('session:' + session.id, session)
       put('autoVisualRepair', !!state.autoVisualRepair)
-      put('queued', state.runs.some(queued))
+      const waiting =
+        state.runs.some((r) => queued(r) && !r.waitFor) ||
+        !!state.autonomy?.sessions.some((s) => s.discovery && queued(s.discovery))
+      put('queued', waiting)
+      put('wake', nextWake(state, waiting))
       put('claudeTrigger', state.claudeTrigger ?? null)
       put('claudeProbe', state.claudeProbe ?? null)
     }
@@ -102,9 +149,7 @@ export async function read(db: D1Database, polling = false) {
     put('moreJobs', state.jobs.slice(1))
     put('machines', state.machines)
     put('pair', state.pair ?? null)
-    put('suggestion', state.suggestion ?? null)
     put('target', state.target ?? null)
-    put('parallel', state.parallel)
     try {
       await db.batch(statements)
     } catch (error) {

@@ -1,14 +1,38 @@
-import { Autonomy } from './Autonomy'
-import { Approaches } from './Approaches'
-import { connections, defaults } from './team'
-import { Faces, Lineup } from './Teammates'
-import { StudioDetails, stageLabel } from './Studio'
+import { ProjectDropdown } from './ProjectDropdown'
+import { Repositories } from './Repositories'
+import { inbox, bucket } from './ideaGroups'
+import { repoNames, permitted } from './model'
+import {
+  ChevronsUpDown,
+  Layers,
+  Brain,
+  Palette,
+  GitBranch,
+  Check,
+  ChartNoAxesColumn,
+  Settings2,
+} from 'lucide-react'
+import './projects.css'
+import { TaskPage, PlanningHistory, readPlan, savePlan, type Turn } from './Planning'
+import { Objective, GoalLength, TaskDescription } from './Objective'
+import {
+  ScheduledTasks,
+  DiscoveryFields,
+  TaskModes,
+  ScheduleFields,
+  zone,
+  type Mode,
+  type When,
+} from './Autonomy'
+import type { Plan } from '../server/autonomy'
+import { ProjectMemory, Outcome } from './ProjectMemory'
+import { Insights } from './Insights'
+import { Ideas } from './Ideas'
 import { Preferences, AppliedPreferences } from './Preferences'
 import { ClaudeSessions } from './ClaudeCloud'
 import { request } from './request'
 import { ProjectEditor } from './ProjectEditor'
-import { Input } from '@/components/ui/input'
-import { NativeSelect } from '@/components/ui/native-select'
+import { NativeSelect } from './components/ui/native-select'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { useEffect, useRef, useState } from 'react'
@@ -16,18 +40,14 @@ import { createRoot } from 'react-dom/client'
 import {
   Activity,
   ArrowLeft,
-  ArrowUpRight,
   ChevronRight,
   CircleCheck,
   FolderGit2,
   History,
-  Image as ImageIcon,
   Inbox,
-  Monitor,
   Plus,
   House,
   Settings,
-  Smartphone,
   Square,
   Terminal,
   X,
@@ -39,8 +59,15 @@ import {
   Bot,
 } from 'lucide-react'
 import {
+  exploreGoalLimit,
+  goalLimit,
+  taskKind,
+  supportsDiscovery,
   preferenceExamples,
-  projectSuggestions,
+  atReviewLimit,
+  canSubmit,
+  projectFull,
+  awaitingReview,
   busy,
   queued,
   usingBuilder,
@@ -63,30 +90,67 @@ const pages = {
   Projects: FolderGit2,
   Agents: Bot,
 }
-type Page = keyof typeof pages | 'Autonomy'
+type Page = keyof typeof pages | 'Scheduled' | 'Insights' | 'Ideas'
+const ALL_PROJECTS = '*'
+
 function App() {
   const [state, setState] = useState<State>()
   const [page, setPage] = useState<Page>('Review feed')
-  const [actionsBelow, setActionsBelow] = useState(() => {
-    try {
-      return (
-        (localStorage.getItem('slopworks.actions') ?? localStorage.getItem('frame.actions')) ===
-        'below'
-      )
-    } catch {
-      return false
-    }
-  })
   const [reviewed, setReviewed] = useState(false)
   const [selected, setSelected] = useState('')
-  const [project, setProject] = useState('')
-  const [strategy, setStrategy] = useState<'solo' | 'studio' | 'explore' | 'split'>('solo')
+  const switcher = useRef<HTMLButtonElement>(null)
+  const [preferredProject, setProject] = useState(() => {
+    try {
+      return (
+        sessionStorage.getItem('slopworks.project') ??
+        localStorage.getItem('slopworks.project') ??
+        ''
+      )
+    } catch {
+      return ''
+    }
+  })
+  const projects = state?.projects ?? []
+  const canShowAll = projects.length > 1 || !!state?.disconnected?.length
+  const defaultProject = projects.length === 1 ? projects[0] : undefined
+  const selectedProject =
+    canShowAll && preferredProject === ALL_PROJECTS
+      ? undefined
+      : (projects.find((p) => p.id === preferredProject) ?? defaultProject)
+  const project = selectedProject?.id
+  const selection = project ?? (canShowAll ? ALL_PROJECTS : '')
+  const [scope, setScope] = useState<string[]>([])
+  const [targetVersion, setTargetVersion] = useState('')
+  useEffect(() => {
+    if (!state) return
+    if (preferredProject !== selection) setProject(selection)
+    try {
+      sessionStorage.setItem('slopworks.project', selection)
+      localStorage.setItem('slopworks.project', selection)
+    } catch {
+      /* storage unavailable */
+    }
+  }, [selection, preferredProject, !!state])
+  const [mode, setMode] = useState<Mode>('objective')
+  const [when, setWhen] = useState<When>('now')
+  const [previous, setPrevious] = useState<Plan>()
+  const [taskId, setTaskId] = useState('')
+  const [waitFor, setWaitFor] = useState('')
   const [goal, setGoal] = useState('')
-  const [criteria, setCriteria] = useState('')
-  const [planning, setPlanning] = useState(false)
-  const studio = strategy === 'studio'
+  const [descriptionEdit, setDescriptionEdit] = useState<string>()
+  const [refining, setRefining] = useState(false)
   const [target, setTarget] = useState('')
   const [modal, setModal] = useState('')
+  const [draftKey, setDraftKey] = useState('')
+  const [turns, setTurns] = useState<Turn[]>([])
+  const [message, setMessage] = useState('')
+  const [unsaved, setUnsaved] = useState(false)
+  useEffect(() => {
+    if (modal === 'new' && draftKey)
+      setUnsaved(
+        !savePlan(draftKey, goal || message || turns.length ? { goal, message, turns } : null),
+      )
+  }, [modal, draftKey, goal, message, turns])
   const [retryId, setRetryId] = useState('')
   const [sending, setSending] = useState(false)
   const [error, setError] = useState('')
@@ -143,58 +207,68 @@ function App() {
     setSending(true)
     setError('')
     try {
-      await request(path, body)
+      const result = await request(path, body)
+      if (modal === 'new' && (path === 'runs' || path === 'autonomy')) {
+        const archived =
+          !turns.length ||
+          savePlan('slopworks.history.' + (session ? taskId : result.id), {
+            turns,
+            message: '',
+            goal: taskGoal,
+          })
+        if (draftKey && archived && mode !== 'wildcard') savePlan(draftKey, null)
+      }
       await refresh()
       setNotice(success)
       setModal('')
       return true
     } catch (e) {
       setError((e as Error).message)
-      setModal('')
+      if (modal !== 'new') setModal('')
       return false
     } finally {
       setSending(false)
     }
   }
-  useEffect(() => {
-    if (project && state && !state.projects.some((p) => p.id === project)) setProject('')
-  }, [project, state?.projects])
   if (!state) return <p className="initial">{error || 'Opening Slopworks…'}</p>
-  const { projects, runs, cloud, preview } = state
+  const { runs, cloud, preview } = state
+  const nativeBuilder = !state.cloud
+    ? state.agent === 'Claude Code' || state.agent === 'Codex'
+    : !state.target
+      ? true
+      : state.target.agent === 'Claude Code Cloud'
+        ? state.claude?.test?.native && state.claude.test.status === 'passed'
+        : state.target.agent !== 'Codex Cloud' &&
+          state.machines?.find((m) => m.id === state.target?.machine)?.native
   const agent = preview ? 'Sample agent' : (state.agent ?? 'Coding agent')
   const pending = runs.filter(busy)
   const running = pending.filter((r) => !queued(r))
   const waiting = pending.filter(queued).reverse()
-  const inFeed = [...running, ...waiting].filter((r) => !project || r.project === project)
+  const inScope = (id: string) => !project || id === project
+  const activity = project ? runs.filter((r) => r.project === project) : runs
+  const inFeed = [...running, ...waiting].filter((r) => inScope(r.project))
   const machine = state.machines?.find((m) => m.id === state.target?.machine)
   const occupied = state.occupiedSlots ?? running.length
   const full =
     occupied >= (state.parallel ?? 1) ||
     !!(machine && running.filter((r) => usingBuilder(r, machine.id)).length >= machine.slots)
-  const discovering = state.autonomy?.sessions.find((s) => !s.ended)?.findings.at(-1)
-  const inspecting = discovering?.note === 'Looking for ideas' ? discovering.project : undefined
-  const locked = (id: string) => inspecting === id || pending.some((r) => r.project === id)
+  const inspecting = (state.autonomy?.sessions ?? []).flatMap((s) => {
+    const finding = s.findings.at(-1)
+    return !s.ended && finding?.note === 'Looking for ideas' ? [finding.project] : []
+  })
+  const locked = (id: string) =>
+    inspecting.includes(id) || pending.some((r) => r.project === id && !r.waitFor)
   function status(run: Run): string {
-    if (run.explore && (run.status === 'building' || run.status === 'verifying')) {
-      if (run.phase === 'criteria') return 'Explore · Planning shared checks'
+    if (run.status === 'queued' && run.waitFor)
       return (
-        'Explore · ' +
-        run.explore.options
-          .map((o, i) => (i ? 'B ' : 'A ') + (o.status === 'review' ? 'Verified' : status(o)))
-          .join(' · ')
+        'Waiting for approval · ' +
+        (runs.find((r) => r.id === run.waitFor)?.goal ?? 'Previous task')
       )
-    }
-    const tasks = run.studio?.assignments.filter((a) => a.state === 'running')
-    const current = tasks?.find((a) => a.role !== 'Slopworks') ?? tasks?.at(-1)
-    const split = run.studio?.split
-    if (current?.stage === 'build' && split?.plan)
-      return 'Split · ' + split.plan.parts.map((part, i) => i + 1 + ' ' + part.state).join(' · ')
-    if (current?.stage === 'correct' && split?.correctedBy)
-      return 'Split · Builder ' + split.correctedBy + ' is correcting the change'
-    if (current) return stageLabel(run, current)
+    if (run.phase === 'preflight') return 'Checking original'
     if (run.status === 'building' && run.resume === 'verification') return 'Restoring candidate'
     if (run.visualRepair && run.status === 'building') return 'Repairing visuals'
     if (run.visualRepair && run.status === 'verifying') return 'Checking visual repair'
+    if (run.phase === 'challenge') return 'Challenging result'
     if (run.phase === 'criteria') return 'Planning checks'
     if (run.phase === 'plan') return 'Planning demo'
     if (run.phase === 'repair') return 'Repairing feature'
@@ -212,13 +286,18 @@ function App() {
     (r) => r.status === 'review' && !pending.some((a) => r.id === a.parent),
   )
   const available = projects.filter(
-    (p) => !locked(p.id) && !reviews.some((r) => r.project === p.id),
+    (p) => !inspecting.includes(p.id) && canSubmit(state, p) && !atReviewLimit(state, p.id),
   )
   const allProjects = [...projects, ...(state.disconnected ?? [])]
   const choose = (id: string) => allProjects.find((p) => p.id === id)!
+  const settingsLocked = (p: (typeof projects)[number]) =>
+    p.linked?.length
+      ? blocked(p.id)
+      : inspecting.includes(p.id) || pending.some((r) => r.project === p.id && r.autonomy)
   const blocked = (id: string) =>
-    inspecting === id || runs.some((r) => r.project === id && (busy(r) || r.status === 'review'))
-  const current = selected ? runs.find((r) => r.id === selected) : undefined
+    inspecting.includes(id) ||
+    runs.some((r) => r.project === id && (busy(r) || r.status === 'review'))
+  const current = selected ? activity.find((r) => r.id === selected) : undefined
   const recentDecision =
     decision?.action === 'redirect'
       ? runs.find(
@@ -239,64 +318,135 @@ function App() {
   const decisions = runs.filter((r) => r.status === 'approved' || r.status === 'rejected')
   const shown = current
     ? [current]
-    : (reviewed ? decisions : reviews).filter((r) => !project || r.project === project)
+    : (reviewed ? decisions : reviews).filter((r) => inScope(r.project))
   function showReviewed(value: boolean) {
     setReviewed(value)
     window.scrollTo(0, 0)
   }
-  const go = (dest: Page, id = '') => {
+  const go = (dest: Page, showHistory = false) => {
+    if (modal === 'new') setModal('')
     setPage(dest)
-    showReviewed(false)
+    showReviewed(showHistory)
     setSelected('')
-    setProject(id)
     setError('')
   }
-  function newGoal() {
-    setGoal('')
-    setCriteria('')
-    setStrategy('solo')
-    setTarget(project || available[0]?.id || projects[0]?.id || '')
-    setModal(projects.length ? 'new' : 'connect')
+  const taskKinds = new Map(state.autonomy?.plans.map((p) => [p.id, taskKind(p.mode)]))
+  const sessionPlans = new Map(state.autonomy?.sessions.map((s) => [s.id, s.plan]))
+  const sessionKinds = new Map(state.autonomy?.sessions.map((s) => [s.id, taskKinds.get(s.plan)]))
+  const inActivity = page === 'Activity' || page === 'Scheduled' || page === 'Ideas'
+  function newTask(destination = selectedProject, plan?: Plan) {
+    if (!destination) {
+      setModal(projects.length ? 'taskProject' : 'connect')
+      return
+    }
+    setWaitFor('')
+    setPrevious(plan)
+    setError('')
+    setMode(plan ? (plan.mode ?? 'standing') : 'objective')
+    setTaskId(crypto.randomUUID())
+    setWhen('now')
+    const key =
+      !cloud && !preview && !plan
+        ? 'slopworks.draft.' + JSON.stringify([destination.id, destination.version, agent])
+        : ''
+    const saved = key ? readPlan(key) : undefined
+    setDraftKey(key)
+    setDescriptionEdit(undefined)
+    setGoal(plan?.goal ?? saved?.goal ?? '')
+    setTurns(saved?.turns ?? [])
+    setMessage(saved?.message ?? '')
+    window.scrollTo(0, 0)
+    setTarget(destination.id)
+    setTargetVersion(destination.version ?? destination.id)
+    const ids = repoNames(destination).map((repo) => repo.id)
+    setScope(
+      plan?.repositories && !destination.integration
+        ? ids.filter((id) => plan.repositories!.includes(id))
+        : ids,
+    )
+    setModal('new')
   }
-  const selectedProject = projects.find((p) => p.id === project)
+  const ambiguous = (p: (typeof projects)[number]) =>
+    projects.some((x) => x.id !== p.id && x.name === p.name)
+  const projectLabel = (p: (typeof projects)[number]) =>
+    ambiguous(p) ? p.name + ' · ' + p.path : p.name
+  const activeLabel = selectedProject
+    ? projectLabel(selectedProject)
+    : canShowAll
+      ? 'All projects'
+      : 'Choose project'
   const editing = modal === 'editRetry' ? runs.find((r) => r.id === retryId) : undefined
   const publishing = modal === 'retryPublish' ? runs.find((r) => r.id === retryId) : undefined
+  const targetProject = projects.find((p) => p.id === target)
+  const TaskContainer = editing ? Modal : TaskPage
+  const taskModes = !editing && !preview && state.autonomyAvailable
+  const canSchedule = !!(taskModes && state.autonomyConnection)
+  const canDiscover = canSchedule && !!targetProject && supportsDiscovery(targetProject)
+  const objective = !!editing || mode === 'objective'
+  const scheduled = !editing && when !== 'now'
+  const session = !objective || scheduled
+  const invalidTask = (session && !canSchedule) || (!objective && !canDiscover)
+  const waitingReview =
+    session && (when === 'now' || when === 'available') && awaitingReview(state, target)
+  const noSlot = session && when === 'now' && full
+  const prerequisites = runs.filter(
+    (r) =>
+      r.project === target && !r.repositories && !r.waitFor && (busy(r) || r.status === 'review'),
+  )
+  const queueDirect = !!waitFor || full || !!(targetProject && projectFull(state, targetProject))
+  const busyProject = !available.some((p) => p.id === target)
   const actionable = editing
     ? projects.find((p) => p.id === editing.project)
-    : available.find((p) => p.id === target)
-  const studioSupported =
-    !!state.studioAvailable &&
-    actionable?.runner?.kind === 'browser' &&
-    (cloud
-      ? !actionable.repository || state.target?.agent === 'Claude Code Cloud'
-      : !actionable.runner.web && !actionable.repository)
-  const canExplore =
-    state.exploreAvailable !== undefined &&
-    !cloud &&
-    !preview &&
-    !actionable?.repository &&
-    (!actionable?.runner ||
-      (actionable.runner.kind === 'browser' && !actionable.runner.web && state.exploreAvailable))
-  const exploring = !editing && strategy === 'explore'
-  const canSplit = !cloud && !preview && state.splitAvailable && studioSupported
-  const splitting = editing ? !!editing.studio?.split : strategy === 'split'
-  const profiles = state.team ?? defaults
-  const choices = connections(state)
-  const connectionFor = (role: keyof typeof profiles) =>
-    choices.find((c) => c.key === profiles[role].connection)?.label ?? 'Unavailable'
-  const builderChoices =
-    !editing && splitting && state.agent !== 'External agent'
-      ? [
-          { key: 'default', label: profiles.Mika.name + ' · ' + connectionFor('Mika') },
-          ...choices.filter((c) => c.key !== 'default' && c.label !== connectionFor('Mika')),
-        ]
-      : exploring && state.occupiedSlots !== undefined && state.agent !== 'External agent'
-        ? choices.filter((choice) => choice.key !== state.localAgent)
-        : []
-  const team = editing ? !!editing.studio : studio || splitting
+    : (scheduled ? projects : available).find((p) => p.id === target && inScope(target))
+  const multi = !!actionable?.linked?.length
+  const outdated = !editing && actionable && targetVersion !== (actionable.version ?? actionable.id)
+  const validScope =
+    !!editing ||
+    !objective ||
+    !multi ||
+    repoNames(actionable!).some((repo) => scope.includes(repo.id) && !repo.readOnly)
+  const needsPrompt = objective || mode === 'standing'
+  const promptLimit = objective ? goalLimit : exploreGoalLimit
+  const assisted = !editing && !preview && !cloud && !!state.refinementAvailable && !multi
+  const planning = assisted && objective
+  // Before any discussion, the composer doubles as the direct task request.
+  const quick = assisted && !goal && !turns.length
+  const taskGoal = quick ? message : goal
+  const unsent = planning && !quick && !!message.trim()
+  const editingDescription = planning && descriptionEdit !== undefined
+  const invalidInput =
+    unsent ||
+    editingDescription ||
+    (!editing && !session && !!waitFor && !prerequisites.some((r) => r.id === waitFor)) ||
+    !validScope ||
+    (needsPrompt && (!taskGoal.trim() || taskGoal.trim().length > promptLimit))
+  function settings(id: string) {
+    setTarget(id)
+    setModal(choose(id).linked?.length ? 'details' : 'editProject')
+  }
+  function manage(id: string) {
+    setTarget(id)
+    setModal('repositories')
+  }
+  const pendingCount = (id: string) => reviews.filter((r) => r.project === id).length
+  function switchTo(
+    id: string,
+    destination: Page = page === 'Projects' || page === 'Agents' ? 'Review feed' : page,
+  ) {
+    setProject(id)
+    setModal('')
+    go(destination, reviewed && destination === page)
+  }
   async function retry(run: Run, edit?: { goal: string; criteria: string }) {
     if (await send('runs/' + run.id, { action: 'retry', edit }, 'Retry submitted'))
-      go('Review feed', run.project)
+      go('Review feed')
+  }
+  function viewSession() {
+    return (
+      <Button size="sm" variant="outline" onClick={() => go('Scheduled')}>
+        View session
+      </Button>
+    )
   }
   function recovery(run: Run) {
     if (choose(run.project).disconnected) return null
@@ -316,38 +466,17 @@ function App() {
         </div>
       )
     if (run.status !== 'failed') return null
-    if (run.autonomy)
-      return (
-        <Button size="sm" variant="outline" onClick={() => go('Autonomy')}>
-          View session
-        </Button>
-      )
-    if (run.studio && runs.some((r) => r.retryOf === run.id))
-      return <p>See the newer attempt in Activity.</p>
+    if (run.autonomy) return viewSession()
     if (run.parent && !runs.some((r) => r.id === run.parent && r.status === 'review'))
       return <p>The original review is closed.</p>
     const blockedBy = locked(run.project)
       ? 'Wait for the current run to finish.'
-      : reviews.some((r) => r.project === run.project && run.parent !== r.id)
+      : atReviewLimit(state!, run.project, run.parent)
         ? 'Resolve the open review before retrying.'
         : null
     const disabled = sending || !!blockedBy
     return (
       <div className="recovery">
-        {run.studio?.split?.soloReason && (
-          <Button
-            size="sm"
-            disabled={disabled}
-            onClick={() => {
-              newGoal()
-              setTarget(run.project)
-              setGoal(run.goal)
-              setCriteria(run.criteria)
-            }}
-          >
-            Try Solo
-          </Button>
-        )}
         {run.visualRepair && <p>The original review is still available.</p>}
         <Button size="sm" disabled={disabled} onClick={() => void retry(run)}>
           <RotateCcw size={15} />{' '}
@@ -357,11 +486,9 @@ function App() {
               ? 'Retry update'
               : run.rerecord
                 ? 'Retry recording'
-                : run.studio?.split?.plan?.parts.filter((p) => p.state === 'ready').length === 1
-                  ? 'Retry failed part'
-                  : 'Retry'}
+                : 'Retry'}
         </Button>
-        {!run.explore && !run.refresh && !run.rerecord && (
+        {!run.refresh && !run.rerecord && (
           <Button
             size="sm"
             variant="outline"
@@ -369,6 +496,7 @@ function App() {
             onClick={() => {
               setRetryId(run.id)
               setTarget(run.project)
+              setGoal(run.goal)
               setModal('editRetry')
             }}
           >
@@ -380,11 +508,7 @@ function App() {
         ) : run.saved ? (
           <span>Reuses the saved commit</span>
         ) : run.requirements && !run.rerecord ? (
-          <span>
-            {run.studio?.split?.plan?.parts.some((p) => p.state === 'ready')
-              ? 'Keeps completed parts and checks'
-              : 'Reuses acceptance criteria'}
-          </span>
+          <span>Reuses acceptance criteria</span>
         ) : null}
       </div>
     )
@@ -399,14 +523,18 @@ function App() {
         preview={preview}
         agent={agent}
         state={state!}
-        locked={sending || locked(r.project)}
-        act={async (candidate, action, reason, region, moment) => {
-          const comparison = runs.find((group) =>
-            group.explore?.options.some((o) => o.id === candidate.id),
-          )
+        locked={sending || inspecting.includes(r.project)}
+        act={async (candidate, action, reason, region, moment, saveCheck, reviewMs) => {
           const ok = await send(
-            'runs/' + (comparison ?? candidate).id,
-            { action, reason, region, moment, option: comparison ? candidate.id : undefined },
+            'runs/' + candidate.id,
+            {
+              action,
+              reason,
+              region,
+              moment,
+              saveCheck,
+              reviewMs,
+            },
             action === 'approve'
               ? cloud
                 ? 'Approval recorded. Checking the remote branch.'
@@ -423,7 +551,7 @@ function App() {
           )
           if (ok) {
             if (!preview && ['approve', 'redirect', 'reject'].includes(action))
-              setDecision({ run: comparison ?? candidate, action })
+              setDecision({ run: candidate, action })
             go('Review feed')
           }
           return ok
@@ -432,7 +560,7 @@ function App() {
     )
   }
   const failures = projects
-    .filter((p) => !project || project === p.id)
+    .filter((p) => inScope(p.id))
     .map((p) => runs.find((r) => r.project === p.id))
     .filter(
       (r): r is Run =>
@@ -457,53 +585,119 @@ function App() {
           </svg>
           Slopworks
         </div>
+        <ProjectDropdown
+          button={switcher}
+          label={activeLabel}
+          trigger={
+            <>
+              {selectedProject ? (
+                <ProjectIcon project={selectedProject} />
+              ) : canShowAll ? (
+                <span className="project-icon all-projects">
+                  <Layers />
+                </span>
+              ) : (
+                <FolderGit2 size={18} />
+              )}
+              <span>{activeLabel}</span>
+              <ChevronsUpDown size={16} />
+            </>
+          }
+        >
+          {canShowAll && (
+            <button
+              aria-label="All projects"
+              aria-pressed={!project}
+              onClick={() => switchTo(ALL_PROJECTS)}
+            >
+              <span className="project-icon all-projects">
+                <Layers />
+              </span>
+              <strong>All projects</strong>
+              <span>{reviews.length}</span>
+              {!project && <Check size={16} />}
+            </button>
+          )}
+          {projects.map((p) => (
+            <button
+              key={p.id}
+              aria-label={projectLabel(p)}
+              aria-pressed={p.id === project}
+              onClick={() => switchTo(p.id)}
+            >
+              <ProjectIcon project={p} />
+              <strong>{projectLabel(p)}</strong>
+              <span>{pendingCount(p.id)}</span>
+              {project === p.id && <Check size={16} />}
+            </button>
+          ))}
+          <div className="row wrap">
+            <Button
+              variant="outline"
+              onClick={() => {
+                setModal('')
+                go('Projects')
+              }}
+            >
+              <Settings2 /> Manage projects
+            </Button>
+            <Button onClick={() => setModal('connect')}>
+              <Plus />
+              Connect project
+            </Button>
+          </div>
+        </ProjectDropdown>
         <nav>
           {(Object.keys(pages) as (keyof typeof pages)[]).map((name) => {
             const Icon = pages[name]
             return (
               <button
                 key={name}
-                aria-current={page === name && !project ? 'page' : undefined}
+                aria-current={
+                  modal !== 'new' && (page === name || (name === 'Activity' && inActivity))
+                    ? 'page'
+                    : undefined
+                }
                 onClick={() => go(name)}
               >
-                <Icon
-                  fill={
-                    name === 'Review feed' && page === name && !project ? 'currentColor' : 'none'
-                  }
-                />
+                <Icon fill={name === 'Review feed' && page === name ? 'currentColor' : 'none'} />
                 {name}
-                {name === 'Review feed' && <span className="count">{reviews.length}</span>}
+                {name === 'Review feed' && (
+                  <span className="count">{project ? pendingCount(project) : reviews.length}</span>
+                )}
               </button>
             )
           })}
         </nav>
-        <button className="create" aria-label="New objective" onClick={newGoal}>
+        <button
+          className="create"
+          aria-label="New task"
+          disabled={modal === 'new'}
+          onClick={() => newTask()}
+        >
           <Plus />
-          <span>New objective</span>
+          <span>New task</span>
         </button>
-        <div className="sideprojects">
-          <div className="between">
-            <small>Projects</small>
+        <div className="scope-links">
+          {!preview && (
             <button
-              className="icon"
-              aria-label="Connect project"
-              onClick={() => setModal('connect')}
+              aria-current={page === 'Insights' ? 'page' : undefined}
+              aria-label="Open Insights"
+              onClick={() => go('Insights')}
             >
-              <Plus />
+              <ChartNoAxesColumn />
+              Insights
             </button>
-          </div>
-          {projects.map((p) => (
+          )}
+          {selectedProject && (
             <button
-              className="sideproject"
-              key={p.id}
-              aria-current={p.id === project ? 'page' : undefined}
-              onClick={() => go('Review feed', p.id)}
+              onClick={() => settings(selectedProject.id)}
+              disabled={settingsLocked(selectedProject)}
             >
-              <ProjectIcon project={p} />
-              {p.name}
-              {reviews.some((r) => r.project === p.id) && <i />}
+              <Settings2 />
+              Project settings
             </button>
-          ))}
+          )}
         </div>
         <button
           className="settings-button"
@@ -525,424 +719,389 @@ function App() {
           </div>
         </div>
       </aside>
-      <main
-        data-actions={actionsBelow ? 'below' : 'beside'}
-        className={page === 'Review feed' ? 'feed' : ''}
-      >
-        {page === 'Review feed' ? (
-          <div className="feed-heading">
-            {current ? (
-              <button className="plain back" onClick={() => go('Activity')}>
-                <ArrowLeft /> Activity
-              </button>
-            ) : (
-              <>
-                <h1 className="sr-only">Review feed</h1>
-                {selectedProject && (
-                  <button className="project-filter" onClick={() => go('Review feed')}>
-                    <span className="truncate">{selectedProject.name}</span>
-                    <X />
-                  </button>
-                )}
-                <div className="feed-tabs">
-                  <button aria-pressed={!reviewed} onClick={() => showReviewed(false)}>
-                    For review
-                  </button>
-                  <button aria-pressed={reviewed} onClick={() => showReviewed(true)}>
-                    Reviewed
-                  </button>
-                </div>
-              </>
-            )}
-          </div>
-        ) : (
-          <div className="between heading">
-            <h1>{page}</h1>
-            {state.autonomyAvailable && (page === 'Agents' || page === 'Activity') && (
-              <Button variant="outline" onClick={() => go('Autonomy')}>
-                <Clock3 />
-                Autonomy
-              </Button>
-            )}
-            {page === 'Autonomy' && (
-              <Button variant="outline" onClick={() => go('Agents')}>
-                <ArrowLeft />
-                Agents
-              </Button>
-            )}
-            {page === 'Projects' && (
-              <Button onClick={() => setModal('connect')}>
-                <Plus />
-                Connect project
-              </Button>
-            )}
-          </div>
-        )}
-        {error && (
-          <div className="warn between" role="alert">
-            {error}
-            <button aria-label="Dismiss error" className="icon" onClick={() => setError('')}>
-              <X />
-            </button>
-          </div>
-        )}
-        {notice && (
-          <div className="toast row" role="status">
-            <CircleCheck />
-            {notice}
-            {page === 'Review feed' && !shown.length && recentDecision && recentExample && (
-              <button
-                className="remember"
-                onClick={() => preferences(recentDecision.project, recentExample.source)}
-              >
-                Remember…
-              </button>
-            )}
-          </div>
-        )}
-        {page === 'Review feed' && (
-          <>
-            {inspecting && !reviewed && !current && (!project || project === inspecting) && (
-              <section className="card between running">
-                <LoaderCircle className="spin" />
-                <span>Autonomy · Inspecting {choose(inspecting).name}</span>
-                <Button variant="outline" onClick={() => go('Autonomy')}>
-                  View session
+      {modal !== 'new' && (
+        <main className={page === 'Review feed' ? 'feed' : ''}>
+          {page === 'Review feed' ? (
+            <div className="feed-heading">
+              {current ? (
+                <button className="plain back" onClick={() => go('Activity')}>
+                  <ArrowLeft /> Activity
+                </button>
+              ) : (
+                <>
+                  <h1 className="sr-only">Review feed</h1>
+                  <div className="feed-tabs">
+                    <button aria-pressed={!reviewed} onClick={() => showReviewed(false)}>
+                      For review
+                    </button>
+                    <button aria-pressed={reviewed} onClick={() => showReviewed(true)}>
+                      Reviewed
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          ) : (
+            <div className="between heading">
+              <h1>{inActivity ? 'Activity' : page}</h1>
+              {inActivity && !preview && (
+                <Button variant="outline" onClick={() => go('Insights')}>
+                  <ChartNoAxesColumn />
+                  Insights
                 </Button>
-              </section>
-            )}
-            {!reviewed &&
-              !current &&
-              inFeed.map((active) => (
-                <section key={active.id} className="card between running">
-                  {active.studio ? (
-                    <Faces run={active} />
-                  ) : queued(active) ? (
-                    <Clock3 />
-                  ) : (
+              )}
+              {page === 'Insights' && (
+                <Button variant="outline" onClick={() => go('Activity')}>
+                  <ArrowLeft /> Activity
+                </Button>
+              )}
+              {page === 'Projects' && (
+                <Button onClick={() => setModal('connect')}>
+                  <Plus />
+                  Connect project
+                </Button>
+              )}
+            </div>
+          )}
+          {error && modal !== 'new' && (
+            <div className="warn between" role="alert">
+              {error}
+              <button aria-label="Dismiss error" className="icon" onClick={() => setError('')}>
+                <X />
+              </button>
+            </div>
+          )}
+          {notice && (
+            <div className="toast row" role="status">
+              <CircleCheck />
+              {notice}
+              {page === 'Review feed' && !shown.length && recentDecision && recentExample && (
+                <button
+                  className="remember"
+                  onClick={() => preferences(recentDecision.project, recentExample.source)}
+                >
+                  Remember…
+                </button>
+              )}
+            </div>
+          )}
+          {page === 'Review feed' && (
+            <>
+              {!reviewed &&
+                !current &&
+                inspecting.filter(inScope).map((id) => (
+                  <section className="card between running" key={id}>
                     <LoaderCircle className="spin" />
-                  )}
-                  <div>
-                    <strong>
-                      {status(active)} · {choose(active.project).name}
-                    </strong>
-                    <p>{active.goal}</p>
-                    <ClaudeSessions run={active} latest />
-                  </div>
-                  {active.status !== 'publishing' && (
-                    <Button
-                      variant="outline"
-                      disabled={sending}
-                      onClick={() =>
-                        send(
-                          'runs/' + active.id,
-                          { action: 'cancel' },
-                          queued(active) ? 'Removed from queue' : 'Stopping run',
-                        )
-                      }
-                    >
-                      <Square />
-                      {active.studio ? <Faces run={active} /> : queued(active) ? 'Cancel' : 'Stop'}
-                    </Button>
-                  )}
-                </section>
-              ))}
-            {!current &&
-              !reviewed &&
-              failures.map((latest) => (
-                <section key={latest.id} className="card warn failure">
-                  <div className="between">
-                    <div className="row">
-                      <TriangleAlert />
-                      {latest.status === 'review'
-                        ? 'Publication unconfirmed'
-                        : 'Last run failed'} · {choose(latest.project).name}
+                    <span>Inspecting {choose(id).name}</span>
+                    {viewSession()}
+                  </section>
+                ))}
+              {!reviewed &&
+                !current &&
+                inFeed.map((active) => (
+                  <section key={active.id} className="card between running">
+                    {queued(active) ? <Clock3 /> : <LoaderCircle className="spin" />}
+                    <div>
+                      <strong>
+                        {status(active)} · {choose(active.project).name}
+                      </strong>
+                      <p>{active.goal}</p>
+                      <ClaudeSessions run={active} latest />
                     </div>
-                    <button
-                      className="icon"
-                      title="Dismiss"
-                      aria-label="Dismiss warning"
-                      disabled={sending}
-                      onClick={() =>
-                        void send(
-                          'runs/' + latest.id,
-                          { action: 'dismiss' },
-                          'Warning dismissed. History is in Activity.',
-                        )
-                      }
-                    >
-                      <X />
-                    </button>
-                  </div>
-                  <strong>{latest.goal}</strong>
-                  <p>{latest.error}</p>
-                  {latest.studio && <Lineup run={latest} />}
-                  {recovery(latest)}
-                </section>
+                    {active.status !== 'publishing' && (
+                      <Button
+                        variant="outline"
+                        disabled={sending}
+                        onClick={() =>
+                          send(
+                            'runs/' + active.id,
+                            { action: 'cancel' },
+                            queued(active) ? 'Removed from queue' : 'Stopping run',
+                          )
+                        }
+                      >
+                        <Square />
+                        {queued(active) ? 'Cancel' : 'Stop'}
+                      </Button>
+                    )}
+                  </section>
+                ))}
+              {!current &&
+                !reviewed &&
+                failures.map((latest) => (
+                  <section key={latest.id} className="card warn failure">
+                    <div className="between">
+                      <div className="row">
+                        <TriangleAlert />
+                        {latest.status === 'review'
+                          ? 'Publication unconfirmed'
+                          : 'Last run failed'}{' '}
+                        · {choose(latest.project).name}
+                      </div>
+                      <button
+                        className="icon"
+                        title="Dismiss"
+                        aria-label="Dismiss warning"
+                        disabled={sending}
+                        onClick={() =>
+                          void send(
+                            'runs/' + latest.id,
+                            { action: 'dismiss' },
+                            'Warning dismissed. History is in Activity.',
+                          )
+                        }
+                      >
+                        <X />
+                      </button>
+                    </div>
+                    <strong>{latest.goal}</strong>
+                    <p>{latest.error}</p>
+                    {recovery(latest)}
+                  </section>
+                ))}
+              {shown.length > 0 && <Feed>{shown.map(review)}</Feed>}
+              {((!inFeed.length && !failures.length && !inspecting.some(inScope)) || reviewed) &&
+                !shown.length && (
+                  <section className="card empty">
+                    <Inbox />
+                    <h2>
+                      {!projects.length
+                        ? 'Connect your first project'
+                        : reviewed
+                          ? 'No decisions yet'
+                          : 'All caught up'}
+                    </h2>
+                    <p>
+                      {!projects.length
+                        ? 'Connect a repository to start building.'
+                        : reviewed
+                          ? 'Changes you approve or reject will appear here.'
+                          : 'Your next change will appear here.'}
+                    </p>
+                    {!projects.length ? (
+                      <Button onClick={() => setModal('connect')}>
+                        <Plus /> Connect project
+                      </Button>
+                    ) : (
+                      <Button variant="outline" onClick={() => go('Activity')}>
+                        <History />
+                        View activity
+                      </Button>
+                    )}
+                  </section>
+                )}
+            </>
+          )}
+          {inActivity && state.autonomyAvailable && (
+            <div className="feed-tabs mb-4" role="group" aria-label="Activity views">
+              {(['Activity', 'Scheduled', 'Ideas'] as const).map((dest) => (
+                <button key={dest} aria-pressed={page === dest} onClick={() => go(dest)}>
+                  {dest === 'Activity' ? 'Runs' : dest}
+                </button>
               ))}
-            {shown.length > 0 && <Feed>{shown.map(review)}</Feed>}
-            {((!inFeed.length &&
-              !failures.length &&
-              (!inspecting || (!!project && project !== inspecting))) ||
-              reviewed) &&
-              !shown.length && (
-                <section className="card empty">
-                  <Inbox />
-                  <h2>
-                    {!projects.length
-                      ? 'Connect your first project'
-                      : reviewed
-                        ? 'No decisions yet'
-                        : 'All caught up'}
-                  </h2>
-                  <p>
-                    {!projects.length
-                      ? 'Connect a repository to start building.'
-                      : reviewed
-                        ? 'Changes you approve or reject will appear here.'
-                        : 'Your next verified change will appear here.'}
-                  </p>
-                  {!projects.length ? (
-                    <Button onClick={() => setModal('connect')}>
-                      <Plus /> Connect project
-                    </Button>
-                  ) : (
-                    <Button variant="outline" onClick={() => go('Activity')}>
-                      <History />
-                      View activity
-                    </Button>
+            </div>
+          )}
+          {page === 'Ideas' && (
+            <Ideas
+              project={project}
+              key={project}
+              state={state}
+              refresh={refresh}
+              open={(id) => {
+                go('Review feed')
+                setSelected(id ?? '')
+              }}
+            />
+          )}
+          {page === 'Scheduled' && (
+            <ScheduledTasks
+              activeProject={project}
+              key={project}
+              state={state}
+              refresh={refresh}
+              reuse={newTask}
+              open={(id) => {
+                go('Review feed')
+                setSelected(id)
+              }}
+            />
+          )}
+          {page === 'Insights' && (
+            <Insights
+              project={project}
+              state={state}
+              open={(id) => {
+                go('Review feed')
+                setSelected(id)
+              }}
+            />
+          )}
+          {page === 'Activity' && (
+            <section className="card list">
+              {!activity.length && <p>No activity yet.</p>}
+              {activity.map((r) => (
+                <div key={r.id}>
+                  <div className="between">
+                    <strong>{r.goal}</strong>
+                    <span className="row">{status(r)}</span>
+                  </div>
+                  <PlanningHistory
+                    id={r.autonomy ? (sessionPlans.get(r.autonomy) ?? r.id) : r.id}
+                  />
+                  <div className="between">
+                    <p>
+                      {choose(r.project).name} ·{' '}
+                      {r.autonomy
+                        ? (sessionKinds.get(r.autonomy) ?? 'Session')
+                        : r.refresh
+                          ? 'Review update'
+                          : r.provider}{' '}
+                      · v{r.revision}
+                      {r.delivered &&
+                        ' · Ready in ' + Math.round((r.delivered - r.time) / 1000) + 's'}
+                      {r.challenge && ' · Challenge ' + r.challenge.verdict}
+                      {r.reviewMs !== undefined &&
+                        ' · ~' + Math.max(1, Math.round(r.reviewMs / 1000)) + 's active review'}
+                      {r.attempt ? ' · Attempt ' + r.attempt : ''} · {ago(r.time)}
+                    </p>
+                    {r.checks && (
+                      <button
+                        className="plain"
+                        onClick={() => {
+                          go('Review feed')
+                          setSelected(r.id)
+                        }}
+                      >
+                        View change
+                        <ChevronRight />
+                      </button>
+                    )}
+                  </div>
+                  <ClaudeSessions run={r} />
+                  {!preview && r.status === 'approved' && r.provider !== 'Sample' && (
+                    <Outcome run={r} refresh={refresh} />
                   )}
-                </section>
-              )}
-          </>
-        )}
-        {page === 'Autonomy' && (
-          <Autonomy
-            state={state}
-            refresh={refresh}
-            agents={() => go('Agents')}
-            open={(id) => {
-              go('Review feed')
-              setSelected(id)
-            }}
-          />
-        )}
-        {page === 'Activity' && (
-          <section className="card list">
-            {runs.map((r) => (
-              <div key={r.id}>
-                <div className="between">
-                  <strong>{r.goal}</strong>
-                  <span className="row">{status(r)}</span>
-                </div>
-                <div className="between">
-                  <p>
-                    {choose(r.project).name} ·{' '}
-                    {r.autonomy
-                      ? 'Autonomy'
-                      : r.refresh
-                        ? 'Review update'
-                        : r.explore
-                          ? 'Explore'
-                          : r.studio?.split
-                            ? 'Split'
-                            : r.provider}{' '}
-                    · v{r.revision}
-                    {r.attempt ? ' · Attempt ' + r.attempt : ''} · {ago(r.time)}
-                  </p>
-                  {(r.checks || r.explore?.options.some((o) => o.status === 'review')) && (
-                    <button
-                      className="plain"
-                      onClick={() => {
-                        go('Review feed')
-                        setSelected(r.id)
-                      }}
-                    >
-                      View change
-                      <ChevronRight />
-                    </button>
+                  {r.visualRepair && (
+                    <p>
+                      Visual repair · {r.visualRepair.view} · {r.visualRepair.kind}
+                    </p>
                   )}
-                </div>
-                <ClaudeSessions run={r} />
-                <StudioDetails run={r} activity />
-                {r.visualRepair && (
-                  <p>
-                    Visual repair · {r.visualRepair.view} · {r.visualRepair.kind}
-                  </p>
-                )}
-                {(r.error || r.reason || r.feedback) && (
-                  <p className="quote">{r.error || r.reason || r.feedback}</p>
-                )}
-                {!!r.publicationFailures?.length && (
-                  <details className="text-sm mt-2">
-                    <summary>Publication failures ({r.publicationFailures.length})</summary>
-                    {r.publicationFailures.map((failure, i) => (
-                      <p key={i}>
-                        {ago(failure.time)} · {failure.error}
-                      </p>
-                    ))}
-                  </details>
-                )}
-                {!preview &&
-                  !choose(r.project).disconnected &&
-                  choose(r.project).runner?.kind !== 'cli' &&
-                  preferenceExamples(r, state.preferences?.[r.project]).length > 0 && (
-                    <button
-                      className="plain"
-                      onClick={() =>
-                        preferences(
-                          r.project,
-                          preferenceExamples(r, state.preferences?.[r.project])[0].source,
-                        )
-                      }
-                    >
-                      Remember a preference
-                      <ChevronRight />
-                    </button>
+                  {(r.error || r.reason || r.feedback) && (
+                    <p className="quote">{r.error || r.reason || r.feedback}</p>
                   )}
-                {recovery(r)}
-              </div>
-            ))}
-          </section>
-        )}
-        {page === 'Projects' &&
-          projects.map((p) => (
-            <section key={p.id} className="card project">
-              <div className="between">
-                <h2 className="row">
-                  <ProjectIcon project={p} />
-                  {p.name}
-                </h2>
-                <Button variant="outline" onClick={() => go('Review feed', p.id)}>
-                  Open feed
-                  <ArrowUpRight />
-                </Button>
-              </div>
-              <p>{p.github ? p.path + ' · ' + p.github.branch : p.path}</p>
-              <dl>
-                <dt>Runner</dt>
-                <dd>
-                  {p.runner?.kind === 'cli'
-                    ? 'CLI'
-                    : p.runner?.kind === 'game'
-                      ? 'Game · seed ' + p.runner.seed
-                      : p.runner
-                        ? 'Browser app'
-                        : 'Static site'}
-                </dd>
-                <dt>Entry</dt>
-                <dd>{p.entry}</dd>
-                {p.runner && p.runner.kind !== 'cli' && p.runner.web && (
-                  <>
-                    <dt>Cloudflare build</dt>
-                    <dd>{p.runner.web.build?.join(' ') ?? 'Automatic'}</dd>
-                    <dt>App server</dt>
-                    <dd>
-                      {p.runner.web.start?.join(' ') ?? 'Automatic'} · {p.runner.web.port}
-                      {p.runner.web.path}
-                    </dd>
-                  </>
-                )}
-                {p.runner?.setup && (
-                  <>
-                    <dt>Setup</dt>
-                    <dd>
-                      <code>{p.runner.setup.join(' ')}</code>
-                    </dd>
-                  </>
-                )}
-                {p.runner?.check && (
-                  <>
-                    <dt>Check</dt>
-                    <dd>
-                      <code>{p.runner.check.join(' ')}</code>
-                    </dd>
-                  </>
-                )}
-                {p.runner && (
-                  <>
-                    <dt>Scenario</dt>
-                    <dd>
-                      {p.runner.kind === 'cli' ? (
-                        <code>{p.runner.command.join(' ')}</code>
-                      ) : (
-                        <details>
-                          <summary>{p.runner.steps.length} steps</summary>
-                          <ol>
-                            {p.runner.steps.map((step, i) => (
-                              <li key={i}>
-                                {Object.entries(step)
-                                  .map(([k, v]) => (k === 'role' ? v : k + ' ' + v))
-                                  .join(' · ')}
-                              </li>
-                            ))}
-                          </ol>
-                        </details>
-                      )}
-                    </dd>
-                  </>
-                )}
-                <dt>Editable files</dt>
-                <dd>
-                  {p.repository
-                    ? 'Full repository access · Claude Code Cloud'
-                    : p.editable.join(', ')}
-                </dd>
-                {!!p.visible.length && (
-                  <>
-                    <dt>Required elements</dt>
-                    <dd>{p.visible.join(', ')}</dd>
-                  </>
-                )}
-              </dl>
-              {!preview && p.runner?.kind !== 'cli' && (
-                <div className="between wrap">
-                  <p>
-                    {state.preferences?.[p.id]?.rules.length || 0} saved ·{' '}
-                    {projectSuggestions(state, p.id).length} suggested
-                  </p>
-                  <Button variant="outline" onClick={() => preferences(p.id)}>
-                    Visual preferences
-                  </Button>
+                  {!!r.publicationFailures?.length && (
+                    <details className="text-sm mt-2">
+                      <summary>Publication failures ({r.publicationFailures.length})</summary>
+                      {r.publicationFailures.map((failure, i) => (
+                        <p key={i}>
+                          {ago(failure.time)} · {failure.error}
+                        </p>
+                      ))}
+                    </details>
+                  )}
+                  {!preview &&
+                    !choose(r.project).disconnected &&
+                    choose(r.project).runner?.kind !== 'cli' &&
+                    preferenceExamples(r, state.preferences?.[r.project]).length > 0 && (
+                      <button
+                        className="plain"
+                        onClick={() =>
+                          preferences(
+                            r.project,
+                            preferenceExamples(r, state.preferences?.[r.project])[0].source,
+                          )
+                        }
+                      >
+                        Remember a preference
+                        <ChevronRight />
+                      </button>
+                    )}
+                  {recovery(r)}
                 </div>
-              )}
-              {p.instructions && <p className="quote whitespace-pre-wrap">{p.instructions}</p>}
-              <div className="between wrap">
-                <p>
-                  {p.guidance?.length
-                    ? 'Reads ' + p.guidance.join(', ')
-                    : 'Settings saved in Slopworks'}
-                </p>
-                <div className="row wrap">
-                  <Button
-                    variant="ghost"
-                    disabled={sending || blocked(p.id)}
-                    title={
-                      blocked(p.id) ? 'Finish this project’s runs and reviews first.' : undefined
-                    }
-                    onClick={() => {
-                      setTarget(p.id)
-                      setModal('disconnect')
-                    }}
-                  >
-                    Disconnect
-                  </Button>
-                  <Button
-                    variant="outline"
-                    disabled={sending || blocked(p.id)}
-                    onClick={() => {
-                      setTarget(p.id)
-                      setModal('editProject')
-                    }}
-                  >
-                    Edit settings
-                  </Button>
-                </div>
-              </div>
+              ))}
             </section>
-          ))}
-        {page === 'Agents' && (
-          <>
+          )}
+          {page === 'Projects' && (
+            <div className="project-index">
+              {!projects.length && <p>Connect a repository to create your first project.</p>}
+              {projects.map((p) => {
+                const active = pending.find((r) => r.project === p.id)
+                const ideas = inbox(state, p.id).filter(
+                  (g) => bucket(g.first.idea) === 'Open',
+                ).length
+                const n = pendingCount(p.id)
+                const locked = blocked(p.id)
+                return (
+                  <section className="project-line" key={p.id}>
+                    <button
+                      className="project-overview"
+                      onClick={() => switchTo(p.id)}
+                      title="Open feed"
+                    >
+                      <ProjectIcon project={p} />
+                      <span className="project-label">
+                        <strong>{projectLabel(p)}</strong>
+                        <span>
+                          {n ? n + ' awaiting review' : 'All caught up'} · {ideas}{' '}
+                          {ideas === 1 ? 'idea' : 'ideas'}
+                        </span>
+                      </span>
+                      <span className={'health ' + (active ? 'active' : '')}>
+                        {active
+                          ? status(active)
+                          : inspecting.includes(p.id)
+                            ? 'Inspecting'
+                            : 'Idle'}
+                      </span>
+                      <ChevronRight size={16} />
+                    </button>
+                    <div className="project-tools">
+                      <button
+                        title="Manage repositories"
+                        disabled={locked || !!preview}
+                        onClick={() => manage(p.id)}
+                      >
+                        <GitBranch size={15} />
+                        {repoNames(p).length} {p.linked?.length ? 'repositories' : 'repository'}
+                      </button>
+                      <div className="row">
+                        {!preview && (
+                          <>
+                            <button
+                              title="Project memory"
+                              aria-label="Project memory"
+                              onClick={() => {
+                                setTarget(p.id)
+                                setModal('memory')
+                              }}
+                            >
+                              <Brain size={16} />
+                            </button>
+                            {p.runner?.kind !== 'cli' && (
+                              <button
+                                title="Visual preferences"
+                                aria-label="Visual preferences"
+                                onClick={() => preferences(p.id)}
+                              >
+                                <Palette size={16} />
+                              </button>
+                            )}
+                          </>
+                        )}
+                        <button disabled={settingsLocked(p)} onClick={() => settings(p.id)}>
+                          <Settings2 size={16} />
+                          Edit settings
+                        </button>
+                      </div>
+                    </div>
+                    {locked && <p>Finish pending runs and reviews to manage repositories.</p>}
+                    {p.instructions && <p className="project-note">{p.instructions}</p>}
+                  </section>
+                )
+              })}
+            </div>
+          )}
+          {page === 'Agents' && (
             <Agents
               refresh={refresh}
               state={state}
@@ -950,24 +1109,51 @@ function App() {
               sending={sending}
               request={request}
             />
-            <section className="card project">
-              <h2 className="row">
-                <ImageIcon />
-                Evidence and checks
-              </h2>
-              <p>
-                Compares committed versions. Static sites get screenshots. CLI, browser and game
-                runners also capture recordings of the configured scenario.
-              </p>
-              <div className="row">
-                <Monitor />
-                1280 × 580 <Smartphone />
-                390 × 844
-              </div>
-            </section>
-          </>
+          )}
+        </main>
+      )}
+      {modal === 'taskProject' && (
+        <Modal title="Choose a project for this task" close={() => setModal('')}>
+          <div className="project-menu">
+            {projects.map((p) => (
+              <button key={p.id} aria-label={projectLabel(p)} onClick={() => newTask(p)}>
+                <ProjectIcon project={p} />
+                <strong>{projectLabel(p)}</strong>
+                {inspecting.includes(p.id) || !canSubmit(state, p) ? (
+                  <span>Busy</span>
+                ) : atReviewLimit(state, p.id) ? (
+                  <span>Task limit reached</span>
+                ) : null}
+                <ChevronRight size={16} />
+              </button>
+            ))}
+          </div>
+        </Modal>
+      )}
+      {(modal === 'repositories' || modal === 'details') &&
+        projects.some((p) => p.id === target) && (
+          <Repositories
+            settings={modal === 'details'}
+            state={state}
+            project={choose(target)}
+            refresh={refresh}
+            close={() => setModal('')}
+          />
         )}
-      </main>
+      {modal === 'memory' && (
+        <ProjectMemory
+          project={choose(target)}
+          state={state}
+          refresh={refresh}
+          close={() => setModal('')}
+          open={(id) => {
+            if (!inScope(target)) setProject(target)
+            setModal('')
+            go('Review feed')
+            setSelected(id)
+          }}
+        />
+      )}
       {modal === 'preferences' && (
         <Preferences
           state={state}
@@ -1005,26 +1191,6 @@ function App() {
       {modal === 'settings' && (
         <Modal title="Settings" close={() => setModal('')}>
           <ThemeSwitch />
-          <div className="grid gap-5 max-[741px]:hidden">
-            <hr />
-            <label className="gap-2 font-medium">
-              Review actions on desktop
-              <NativeSelect
-                value={actionsBelow ? 'below' : 'beside'}
-                onChange={(e) => {
-                  setActionsBelow(e.target.value === 'below')
-                  try {
-                    localStorage.setItem('slopworks.actions', e.target.value)
-                  } catch {
-                    // The layout still works for this session when storage is disabled.
-                  }
-                }}
-              >
-                <option value="beside">Beside the preview</option>
-                <option value="below">Below the preview</option>
-              </NativeSelect>
-            </label>
-          </div>
         </Modal>
       )}
       {(modal === 'connect' || modal === 'editProject') && (
@@ -1032,22 +1198,53 @@ function App() {
           state={state}
           project={modal === 'editProject' ? choose(target) : undefined}
           close={() => setModal('')}
-          saved={async () => {
+          manage={
+            !preview && modal === 'editProject' && !blocked(target)
+              ? () => manage(target)
+              : undefined
+          }
+          disconnect={
+            modal === 'editProject' && !blocked(target) ? () => setModal('disconnect') : undefined
+          }
+          saved={async (saved) => {
             await refresh()
             setNotice(modal === 'connect' ? 'Project connected' : 'Project settings saved')
             setModal('')
-            go('Projects')
+            if (modal === 'connect') switchTo(saved.id, 'Projects')
           }}
         />
       )}
       {publishing && (
         <Modal title="Retry publication?" close={() => setModal('')}>
-          <p>
-            Slopworks will check <b>{choose(publishing.project).name}</b> on{' '}
-            <b>{publishing.branch}</b> before pushing the reviewed commit{' '}
-            <code>{publishing.candidate?.slice(0, 8)}</code>. If it’s already published, Slopworks
-            will mark it approved. If the branch moved elsewhere, publication will stop.
-          </p>
+          {publishing.repositories ? (
+            <div className="joint-review">
+              <p>
+                Slopworks will check every selected branch in{' '}
+                <b>{choose(publishing.project).name}</b> and apply any remaining commits in order.
+              </p>
+              {publishing.repositories
+                .filter((r) => r.candidate)
+                .map((r) => (
+                  <div key={r.id}>
+                    <strong>
+                      {r.key} · {r.branch}
+                    </strong>
+                    <code>
+                      {r.published ? 'Applied · ' : ''}
+                      {r.base.slice(0, 8)} → {r.candidate!.slice(0, 8)}
+                    </code>
+                  </div>
+                ))}
+            </div>
+          ) : (
+            <p>
+              Slopworks will check <b>{choose(publishing.project).name}</b> on{' '}
+              <b>{publishing.branch}</b> before pushing the reviewed commit{' '}
+              <code>{publishing?.candidate?.slice(0, 8)}</code>. If it’s already published,
+              Slopworks will mark it approved. If the branch moved elsewhere, publication will stop.
+            </p>
+          )}
+          {publishing.saveRegression && <p>Keep the regression check you selected on approval.</p>}
           <div className="end">
             <Button variant="outline" onClick={() => setModal('')}>
               Cancel
@@ -1055,15 +1252,23 @@ function App() {
             <Button
               disabled={
                 sending ||
+                !publishing?.candidate ||
                 locked(publishing.project) ||
                 publishing.status !== 'review' ||
                 !publishing.error
               }
               onClick={async () => {
                 if (
-                  await send('runs/' + publishing.id, { action: 'approve' }, 'Publication checked.')
+                  await send(
+                    'runs/' + publishing.id,
+                    {
+                      action: 'approve',
+                      saveCheck: !!publishing.saveRegression,
+                    },
+                    'Publication checked.',
+                  )
                 )
-                  go('Review feed', publishing.project)
+                  go('Review feed')
               }}
             >
               Check and publish
@@ -1072,20 +1277,65 @@ function App() {
         </Modal>
       )}
       {(modal === 'new' || editing) && (
-        <Modal title={editing ? 'Edit & retry' : 'New objective'} close={() => setModal('')}>
+        <TaskContainer title={editing ? 'Edit & retry' : 'New task'} close={() => setModal('')}>
           <form
-            className={
-              exploring || splitting ? 'explore-brief gap-3' : !preview ? 'gap-3' : undefined
-            }
+            className="gap-3"
             onSubmit={async (e) => {
               e.preventDefault()
-              if (exploring && planning) return
+              if (
+                outdated ||
+                !actionable ||
+                invalidTask ||
+                invalidInput ||
+                waitingReview ||
+                noSlot ||
+                refining ||
+                sending
+              )
+                return
               const data = new FormData(e.currentTarget)
               if (editing) {
                 await retry(editing, {
-                  goal: String(data.get('goal')),
-                  criteria: String(data.get('criteria')),
+                  goal,
+                  criteria: editing.criteria,
                 })
+                return
+              }
+              if (session) {
+                if (objective && data.has('screenshot')) {
+                  setError(
+                    'Screenshots are tied to the current revision. Uncheck sharing or choose Start now.',
+                  )
+                  return
+                }
+                const settings = {
+                  id: taskId,
+                  mode,
+                  connection: state.autonomyConnection,
+                  projects: [{ id: target, version: targetVersion }],
+                  when,
+                  zone,
+                  at: data.get('at') ?? '',
+                  ...(objective
+                    ? {
+                        goal: taskGoal,
+                        evidence: data.get('evidence') || undefined,
+                        repositories: multi ? scope : undefined,
+                      }
+                    : {
+                        goal: mode === 'standing' ? taskGoal : undefined,
+                        avoid: data.get('avoid'),
+                        minutes: Number(data.get('minutes')),
+                      }),
+                }
+                if (
+                  await send(
+                    'autonomy',
+                    { action: 'create', settings },
+                    scheduled ? 'Task scheduled' : 'Session started',
+                  )
+                )
+                  go('Scheduled')
                 return
               }
               if (
@@ -1093,325 +1343,445 @@ function App() {
                   'runs',
                   {
                     project: target,
-                    goal: data.get('goal'),
-                    criteria: data.get('criteria'),
-                    mode: splitting ? 'split' : exploring ? 'explore' : team ? 'studio' : undefined,
-                    builders: builderChoices.length
-                      ? [data.get('firstBuilder'), data.get('secondBuilder')]
-                      : undefined,
-                    directions: exploring ? [data.get('first'), data.get('second')] : undefined,
+                    waitFor: waitFor || undefined,
+                    version: targetVersion,
+                    ...(multi ? { repositories: scope } : {}),
+                    goal: taskGoal,
+                    ...(assisted || (multi && !cloud && !preview)
+                      ? {
+                          evidence: data.get('evidence'),
+                          screenshot: data.get('screenshot') ?? undefined,
+                        }
+                      : {}),
                   },
-                  'Objective submitted',
+                  'Task submitted',
                 )
               )
                 go('Review feed')
             }}
           >
-            <label>
-              Project
-              <NativeSelect
-                disabled={!!editing}
-                value={target}
-                onChange={(e) => {
-                  setStrategy('solo')
-                  setTarget(e.target.value)
+            {actionable && assisted && (
+              <Objective
+                key={[taskId, target, actionable.version, agent].join('/')}
+                project={actionable}
+                guidanceVersion={[
+                  state.memory?.[target]?.version,
+                  state.preferences?.[target]?.version,
+                ].join('/')}
+                agent={agent}
+                active={objective}
+                turns={turns}
+                setTurns={setTurns}
+                message={message}
+                setMessage={setMessage}
+                saved={!!draftKey && !unsaved}
+                goal={taskGoal}
+                quick={quick}
+                locked={!!editingDescription || sending}
+                replace={(text) => {
+                  setGoal(text)
+                  setMessage('')
                 }}
-              >
-                {projects.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </NativeSelect>
-            </label>
-            {actionable ? (
-              <>
-                {(!preview || state.studioAvailable) && !editing && (
-                  <div className="grid gap-1">
-                    <div className="seg w-fit" role="group" aria-label="Build mode">
-                      <button
-                        type="button"
-                        aria-pressed={strategy === 'solo'}
-                        onClick={() => setStrategy('solo')}
-                      >
-                        Solo
-                      </button>
-                      <button
-                        type="button"
-                        disabled={!studioSupported}
-                        aria-pressed={studio}
-                        onClick={() => setStrategy('studio')}
-                      >
-                        Studio
-                      </button>
-                      {canExplore && (
-                        <button
-                          type="button"
-                          aria-pressed={exploring}
-                          onClick={() => setStrategy('explore')}
-                        >
-                          Explore
-                        </button>
-                      )}
-                      {canSplit && (
-                        <button
-                          type="button"
-                          aria-pressed={splitting}
-                          onClick={() => setStrategy('split')}
-                        >
-                          Split
-                        </button>
-                      )}
-                    </div>
-                    {!studioSupported && !exploring && (
-                      <p>
-                        {cloud
-                          ? !state.studioAvailable
-                            ? 'Studio needs a paired Codex or Claude Code runner, or Claude Code Cloud. Use the same connection for visual review or turn it off.'
-                            : 'Studio needs a browser project. Repository access requires Claude Code Cloud.'
-                          : state.studioAvailable
-                            ? 'Studio is available for local browser projects with editable files.'
-                            : 'Studio needs a planning connection. Use the same connection for visual review or turn it off.'}
-                      </p>
+                initialEvidence={previous?.evidence}
+                pending={setRefining}
+              />
+            )}
+            <div className={editing ? 'grid gap-3' : 'task-settings'}>
+              {unsaved && draftKey && (
+                <p role="alert">Browser storage unavailable. This draft won’t be saved.</p>
+              )}
+              {targetProject && (
+                <div className="objective-project">
+                  <ProjectIcon project={targetProject} />
+                  <strong>{projectLabel(targetProject)}</strong>
+                </div>
+              )}
+              {!targetProject ? (
+                <p role="alert">
+                  This project is no longer connected. Close this form and start a new task.
+                </p>
+              ) : actionable ? (
+                <>
+                  {planning ? (
+                    <TaskDescription
+                      text={taskGoal}
+                      discussed={!!turns.length}
+                      edit={descriptionEdit}
+                      setEdit={setDescriptionEdit}
+                      disabled={refining || sending || !!unsent}
+                      save={(text) => {
+                        if (quick) setMessage(text)
+                        else setGoal(text)
+                        setDescriptionEdit(undefined)
+                      }}
+                    />
+                  ) : (
+                    <fieldset className="task-fields" hidden={!needsPrompt} disabled={!needsPrompt}>
+                      <label>
+                        {editing ? 'What should change?' : 'What would you like to accomplish?'}
+                        <Textarea
+                          name="goal"
+                          value={taskGoal}
+                          onChange={(e) =>
+                            quick ? setMessage(e.target.value) : setGoal(e.target.value)
+                          }
+                          autoFocus={!assisted}
+                          required
+                          placeholder="Describe what you want built or improved."
+                        />
+                      </label>
+                      <GoalLength text={taskGoal} limit={promptLimit} />
+                    </fieldset>
+                  )}
+                  {taskModes && (
+                    <TaskModes
+                      mode={mode}
+                      disabled={refining || sending || !!editingDescription || !!unsent}
+                      change={(value) => {
+                        setMode(value)
+                        setError('')
+                      }}
+                    />
+                  )}
+                  {outdated && (
+                    <p role="alert">
+                      Project permissions changed. Reopen this task to review the current scope.
+                    </p>
+                  )}
+                  {invalidTask && (
+                    <p role="alert">
+                      {!canSchedule
+                        ? 'Select a compatible builder in Agents to run task sessions.'
+                        : 'Explore and Autopilot require a linked project or a browser project with selected files and no custom server.'}
+                    </p>
+                  )}
+                  {previous?.projects.some(
+                    (old) =>
+                      old.id === actionable.id &&
+                      permitted(
+                        actionable,
+                        objective ? scope.map((id) => ({ id })) : undefined,
+                      ).some((f) => !old.files.includes(f)),
+                  ) && (
+                    <p role="status">
+                      This task includes files outside the previous selection. Check the scope
+                      before starting.
+                    </p>
+                  )}
+                  <fieldset className="task-fields" hidden={!objective} disabled={!objective}>
+                    {multi && !editing && (
+                      <details className="objective-options">
+                        <summary>
+                          {scope.length} of {repoNames(actionable).length} repositories selected
+                        </summary>
+                        <div className="profile-files">
+                          {repoNames(actionable).map((repo) => (
+                            <label key={repo.id}>
+                              <input
+                                type="checkbox"
+                                disabled={!!actionable.integration}
+                                checked={scope.includes(repo.id)}
+                                onChange={(e) =>
+                                  setScope(
+                                    e.target.checked
+                                      ? [...scope, repo.id]
+                                      : scope.filter((id) => id !== repo.id),
+                                  )
+                                }
+                              />
+                              {repo.key} · {repo.readOnly ? 'Read only' : 'Read & write'}
+                            </label>
+                          ))}
+                          {actionable.integration && (
+                            <p>The integration check requires all repositories.</p>
+                          )}
+                        </div>
+                      </details>
                     )}
-                  </div>
-                )}
-                {team && (
-                  <>
-                    {splitting ? (
-                      <>
+                    {!validScope && <p role="alert">Select at least one writable repository.</p>}
+                    {multi && !editing && !preview && !cloud && (
+                      <details className="objective-options">
+                        <summary>Add evidence</summary>
+                        <label>
+                          Notes or logs
+                          <Textarea
+                            name="evidence"
+                            defaultValue={previous?.evidence}
+                            maxLength={6000}
+                            placeholder="Remove sensitive information before sharing."
+                          />
+                        </label>
+                      </details>
+                    )}
+                    {!preview && actionable.runner?.kind !== 'cli' && (
+                      <AppliedPreferences
+                        upcoming
+                        rules={state.preferences?.[actionable.id]?.rules.map((r) => r.text)}
+                      />
+                    )}
+                    {editing?.feedback && <p className="quote">{editing.feedback}</p>}
+                    <details className="objective-options">
+                      <summary>{agent} · Access, checks and usage</summary>
+                      <div>
                         <p>
-                          {profiles.Atlas.name} divides the work between two builders.{' '}
-                          {profiles.Scout.name} reviews one combined result. The team shares one
-                          correction, including conflicts.
+                          {editing && (
+                            <>
+                              {editing.parent
+                                ? 'This rebuilds the revision with the original feedback and attachments. '
+                                : 'This starts a fresh build on the latest commit. '}
+                              The failed attempt stays in Activity.{' '}
+                            </>
+                          )}
+                          {preview ? (
+                            'This preview applies a scripted edit to the sample repository.'
+                          ) : nativeBuilder ? (
+                            <>
+                              {state.cloud && !state.target ? 'Managed Codex' : agent} can use all
+                              tracked files in{' '}
+                              {multi ? 'the selected repositories' : 'this repository'} and run
+                              commands with the runner’s file and network access. Only use trusted
+                              projects.{' '}
+                              {state.target || state.localAgent
+                                ? 'Uses your subscription login. No API fallback.'
+                                : 'Provider charges may apply.'}
+                            </>
+                          ) : actionable.repository &&
+                            state.target?.agent !== 'Claude Code Cloud' ? (
+                            'Select a native builder or update the paired runner in Agents.'
+                          ) : (
+                            <>
+                              {agent} {assisted ? 'can use' : 'receives'}{' '}
+                              {multi
+                                ? permitted(actionable).length +
+                                  ' approved files across the project, limited to your selected repositories'
+                                : actionable.repository
+                                  ? 'a repository snapshot for local execution'
+                                  : actionable.editable.length > 12
+                                    ? 'relevant files from the ' +
+                                      actionable.editable.length +
+                                      ' editable sources and your approved context'
+                                    : [
+                                        ...actionable.editable,
+                                        ...(actionable.guidance ?? []),
+                                        ...(actionable.contextFiles ?? []),
+                                      ].join(', ')}
+                              , your project settings and this prompt.{' '}
+                              {state.target || state.localAgent
+                                ? 'Uses your subscription login. No API fallback.'
+                                : 'Provider charges may apply.'}
+                            </>
+                          )}
                         </p>
-                        {editing?.studio?.split && (
+                        {!preview && actionable.runner?.kind === 'browser' && (
                           <p>
-                            Builders ·{' '}
-                            {editing.studio.split.builders
-                              .map((b) => (b === 'default' ? connectionFor('Mika') : b))
-                              .join(' and ')}
+                            Browser tasks use a planning call and, for automated demos, a second
+                            call to plan actions. Slopworks can retry the plan once and request one
+                            code repair within the time limit.
                           </p>
                         )}
-                        {!!builderChoices.length && (
-                          <div className="grid gap-3 sm:grid-cols-2">
-                            {['firstBuilder', 'secondBuilder'].map((name, i) => (
-                              <label key={name}>
-                                Builder {i + 1}
-                                <NativeSelect name={name}>
-                                  {builderChoices.map((c) => (
-                                    <option key={c.key} value={c.key}>
-                                      {c.label}
-                                    </option>
-                                  ))}
-                                </NativeSelect>
-                              </label>
-                            ))}
-                          </div>
+                        {assisted && (
+                          <p>
+                            For higher-risk changes, checks that only confirm visibility, or
+                            screenshots you share, Slopworks may use one extra call to review the
+                            result.
+                          </p>
                         )}
-                      </>
-                    ) : (
-                      <p>
-                        Each teammate starts a fresh session. The team can correct the code once.
-                        Expand a teammate to see their instructions and inputs.
-                      </p>
-                    )}
-                    {splitting ? (
-                      <details>
-                        <summary>Team and file access</summary>
-                        <p className="my-2">
-                          Independent parts can use two slots. Dependencies and shared files run in
-                          sequence. Both builders use {profiles.Mika.name}’s instructions in
-                          separate sessions and receive their own files, guidance and any changes
-                          needed from their teammate. If the work cannot be divided safely, you can
-                          switch to Solo.
-                        </p>
-                        <Lineup state={state} />
-                      </details>
-                    ) : (
-                      <Lineup state={state} />
-                    )}
-                  </>
-                )}
-                <label>
-                  What should change?
-                  <Textarea
-                    name="goal"
-                    className={team ? 'min-h-20' : undefined}
-                    value={editing ? undefined : goal}
-                    defaultValue={editing?.goal}
-                    onChange={(e) => setGoal(e.target.value)}
-                    autoFocus
-                    required
-                    maxLength={1200}
-                    placeholder="Make the primary action easier to find…"
-                  />
-                </label>
-                <label>
-                  {actionable.runner?.kind === 'cli'
-                    ? 'Required terminal output (optional)'
-                    : 'Required visible text (optional)'}
-                  <Input
-                    name="criteria"
-                    value={editing ? undefined : criteria}
-                    defaultValue={editing?.criteria}
-                    onChange={(e) => setCriteria(e.target.value)}
-                    maxLength={120}
-                    placeholder="Exact phrase to check"
-                  />
-                </label>
-                {exploring && (
-                  <Approaches
-                    state={state}
-                    project={actionable}
-                    goal={goal}
-                    criteria={criteria}
-                    builders={builderChoices}
-                    planning={planning}
-                    setPlanning={setPlanning}
-                  />
-                )}
-                {!preview && actionable.runner?.kind !== 'cli' && (
-                  <AppliedPreferences
-                    upcoming
-                    rules={state.preferences?.[actionable.id]?.rules.map((r) => r.text)}
-                  />
-                )}
-                {editing?.feedback && <p className="quote">{editing.feedback}</p>}
-                <p>
-                  {editing && (
-                    <>
-                      {editing.parent
-                        ? 'This rebuilds the revision with the original feedback and attachments. '
-                        : 'This starts a fresh build on the latest commit. '}
-                      The failed attempt stays in Activity.{' '}
-                    </>
+                        {!session &&
+                          (state.reviewer || state.localReviewer) &&
+                          actionable.runner?.kind !== 'cli' && (
+                            <p>
+                              {state.reviewer?.agent ??
+                                (state.localReviewer === 'adapter'
+                                  ? 'The local adapter'
+                                  : state.localReviewer)}{' '}
+                              will review the visual evidence in a separate call.{' '}
+                              {!multi &&
+                                state.autoVisualRepair &&
+                                ' A clear defect can trigger one additional build and review.'}
+                            </p>
+                          )}
+                        {actionable.runner && (
+                          <p>
+                            Slopworks checks the original and the proposed change in separate
+                            temporary copies.{' '}
+                            {actionable.runner.kind !== 'cli' &&
+                              actionable.runner.web &&
+                              'Cloudflare installs locked dependencies, builds and serves each version.'}{' '}
+                            Review commands in Projects.
+                          </p>
+                        )}
+                      </div>
+                    </details>
+                  </fieldset>
+                  {canDiscover && (
+                    <DiscoveryFields mode={mode} project={actionable} previous={previous} />
                   )}
-                  {preview ? (
-                    'This preview applies a scripted edit to the sample repository.'
-                  ) : actionable.repository && state.target?.agent !== 'Claude Code Cloud' ? (
-                    'Select Claude Code Cloud in Agents or disable repository access in project settings.'
-                  ) : (
-                    <>
-                      {splitting
-                        ? profiles.Atlas.name + ' (' + connectionFor('Atlas') + ')'
-                        : exploring
-                          ? 'Each builder'
-                          : team
-                            ? 'The Studio builder'
-                            : agent}{' '}
-                      receives{' '}
-                      {actionable.repository
-                        ? 'a repository snapshot for local execution'
-                        : [...actionable.editable, ...(actionable.guidance ?? [])].join(', ')}
-                      , your project settings and this objective.{' '}
-                      {splitting &&
-                        profiles.Scout.name +
-                          ' (' +
-                          connectionFor('Scout') +
-                          ') receives the diff and checks. '}
-                      {exploring || splitting ? 'Shared time limit' : 'Time limit'} of{' '}
-                      {state.timeout} minutes.{' '}
-                      {state.target || state.localAgent
-                        ? 'Uses your subscription login. No API fallback.'
-                        : 'Provider charges may apply.'}
-                    </>
+                  {canSchedule && !invalidTask && (
+                    <ScheduleFields
+                      busy={busyProject}
+                      state={state}
+                      mode={mode}
+                      when={when}
+                      change={(value) => {
+                        setWhen(value)
+                        setError('')
+                      }}
+                      previous={previous}
+                    />
                   )}
-                </p>
-                {exploring && (
+                  {error && !editing && <p role="alert">{error}</p>}
+                  {waitingReview ? (
+                    <p role="status">
+                      This project has a pending review. Finish it first or choose Once or Daily for
+                      a later start.
+                    </p>
+                  ) : noSlot ? (
+                    <p role="status">
+                      All slots are busy. Choose When a slot opens or schedule a later start.
+                    </p>
+                  ) : null}
+                  {!editing &&
+                    !session &&
+                    !preview &&
+                    !multi &&
+                    (prerequisites.length > 0 || waitFor) && (
+                      <label>
+                        Start task
+                        <NativeSelect
+                          aria-label="Task dependency"
+                          value={waitFor}
+                          onChange={(e) => setWaitFor(e.target.value)}
+                        >
+                          <option value="">Independently, as soon as a slot opens</option>
+                          {waitFor && !prerequisites.some((r) => r.id === waitFor) && (
+                            <option value={waitFor} disabled>
+                              Task no longer available
+                            </option>
+                          )}
+                          {prerequisites.map((r) => (
+                            <option key={r.id} value={r.id}>
+                              After approval · {r.goal.slice(0, 100)}
+                              {r.goal.length > 100 ? '…' : ''}
+                            </option>
+                          ))}
+                        </NativeSelect>
+                        {waitFor && (
+                          <span>
+                            If the selected task is rejected, cancelled or fails, this task will be
+                            cancelled.
+                          </span>
+                        )}
+                      </label>
+                    )}
+                  {queueDirect && !waitFor && !preview && !session && (
+                    <p>
+                      This task will start automatically when a project and runner slot are
+                      available.
+                    </p>
+                  )}
+                  {!invalidTask && (
+                    <div className="end">
+                      {planning && (
+                        <div className="planning-tip">
+                          {unsent ? (
+                            <>
+                              Send your follow-up or{' '}
+                              <button
+                                type="button"
+                                className="plain"
+                                onClick={() => setMessage('')}
+                                disabled={refining}
+                              >
+                                discard it
+                              </button>{' '}
+                              before starting.
+                            </>
+                          ) : editingDescription ? (
+                            'Save or cancel your edits before starting.'
+                          ) : quick && !scheduled && !queueDirect ? (
+                            'Press Enter to chat or choose Start task to build directly.'
+                          ) : taskGoal.trim() ? (
+                            'This task will use the description above.'
+                          ) : (
+                            'Describe a change in chat to draft a task.'
+                          )}
+                        </div>
+                      )}
+                      <Button
+                        type="submit"
+                        disabled={
+                          sending ||
+                          outdated ||
+                          waitingReview ||
+                          noSlot ||
+                          invalidInput ||
+                          refining ||
+                          (actionable.repository &&
+                            !nativeBuilder &&
+                            state.target?.agent !== 'Claude Code Cloud')
+                        }
+                      >
+                        <Terminal />
+                        {editing
+                          ? 'Start retry'
+                          : preview
+                            ? 'Run sample'
+                            : scheduled
+                              ? when === 'available'
+                                ? 'Queue task'
+                                : when === 'daily'
+                                  ? 'Schedule daily task'
+                                  : 'Schedule task'
+                              : queueDirect && objective
+                                ? 'Queue task'
+                                : 'Start task'}
+                        {!editing && !preview && projects.length > 1
+                          ? ' in ' + actionable.name
+                          : ''}
+                      </Button>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <>
                   <p>
-                    {actionable.runner
-                      ? agent +
-                        ' plans shared checks. Each builder plans a demo. Both share one automatic repair.'
-                      : 'Compare blind, then approve one, redirect or keep the original.'}
+                    This project is reserved or has five open tasks. Finish a review, cancel a
+                    queued task or choose another project.
                   </p>
-                )}
-                {!exploring && !team && !preview && actionable.runner?.kind === 'browser' && (
-                  <p>
-                    Browser demos use two extra agent calls to plan checks and actions. Slopworks
-                    can retry the plan once and request one code repair within the time limit.
-                  </p>
-                )}
-                {(state.reviewer || state.localReviewer) && actionable.runner?.kind !== 'cli' && (
-                  <p>
-                    {state.reviewer?.agent ??
-                      (state.localReviewer === 'adapter'
-                        ? 'The local adapter'
-                        : state.localReviewer)}{' '}
-                    {exploring
-                      ? 'will review each verified alternative separately. Findings are advisory.'
-                      : 'will review the visual evidence in a separate call.'}
-                    {!team &&
-                      !exploring &&
-                      state.autoVisualRepair &&
-                      ' A clear defect can trigger one additional build and review.'}
-                  </p>
-                )}
-                {actionable.runner && (
-                  <p>
-                    {exploring
-                      ? 'Each version runs in a temporary copy against the original.'
-                      : 'Slopworks runs the configured ' +
-                        actionable.runner.kind +
-                        ' scenario on two temporary copies, including the proposed code.'}{' '}
-                    {actionable.runner.kind !== 'cli' &&
-                      actionable.runner.web &&
-                      'Cloudflare installs locked dependencies, builds and serves each version.'}{' '}
-                    Review commands in Projects.
-                  </p>
-                )}
-                {full && !preview && (
-                  <p>
-                    All slots are busy. This objective will start automatically when a slot opens.
-                  </p>
-                )}
-                <div className="end">
-                  <Button
-                    type="submit"
-                    disabled={
-                      sending ||
-                      (team && !studioSupported) ||
-                      (splitting && !canSplit) ||
-                      (exploring && (!canExplore || planning)) ||
-                      (actionable.repository && state.target?.agent !== 'Claude Code Cloud')
-                    }
-                  >
-                    <Terminal />
-                    {editing
-                      ? 'Start retry'
-                      : preview
-                        ? 'Run sample'
-                        : full
-                          ? 'Queue run'
-                          : exploring
-                            ? 'Build alternatives'
-                            : splitting
-                              ? 'Start split'
-                              : 'Start run'}
-                  </Button>
-                </div>
-              </>
-            ) : (
-              <>
-                <p>This project has an active job or a pending review. Finish it first.</p>
-                <div className="end">
-                  <Button variant="outline" type="button" onClick={() => setModal('connect')}>
-                    Connect another project
-                  </Button>
-                  <Button
-                    type="button"
-                    onClick={() => {
-                      setModal('')
-                      go('Review feed', target)
-                    }}
-                  >
-                    Review change
-                  </Button>
-                </div>
-              </>
-            )}
+                  <div className="end">
+                    {canSchedule && (
+                      <Button variant="outline" type="button" onClick={() => setWhen('once')}>
+                        Schedule for later
+                      </Button>
+                    )}
+                    {projects.length > 1 && (
+                      <Button
+                        variant="outline"
+                        type="button"
+                        onClick={() => {
+                          if (!project) return setModal('taskProject')
+                          switcher.current?.scrollIntoView({ block: 'nearest' })
+                          switcher.current?.click()
+                        }}
+                      >
+                        {project ? 'Switch project' : 'Choose another project'}
+                      </Button>
+                    )}
+                    <Button
+                      type="button"
+                      onClick={() => {
+                        setModal('')
+                        go('Review feed')
+                      }}
+                    >
+                      Review change
+                    </Button>
+                  </div>
+                </>
+              )}
+            </div>
           </form>
-        </Modal>
+        </TaskContainer>
       )}
     </div>
   )

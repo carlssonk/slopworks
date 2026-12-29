@@ -3,6 +3,7 @@
   "main": "cloud/worker.ts",
   "compatibility_date": "2026-10-01",
   "compatibility_flags": ["fetch_redirect_error"],
+  "triggers": { "crons": ["* * * * *"] },
   "workers_dev": false,
   "preview_urls": false,
   "assets": {

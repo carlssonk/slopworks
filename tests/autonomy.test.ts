@@ -1,6 +1,6 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { cpSync, readFileSync, rmSync } from 'node:fs'
+import { cpSync, linkSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { once } from 'node:events'
 import { setTimeout as wait } from 'node:timers/promises'
@@ -8,11 +8,13 @@ import { serve } from '@hono/node-server'
 import { chromium } from 'playwright'
 import { api } from '../server/api.ts'
 import { Store } from '../server/store.ts'
-import { git, blob } from '../server/git.ts'
+import { git, blob, inspect } from '../server/git.ts'
 import { codex } from '../server/builder.ts'
+import { configure, discover } from '../server/profile.ts'
+import { access, control } from '../server/standing.ts'
 import { nextDaily } from '../server/autonomy.ts'
 import { fixture, goal, fix, suggestion } from './autonomy-fixture.ts'
-import { renderer } from './split-fixture.ts'
+import { renderer } from './weather-fixture.ts'
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -24,6 +26,355 @@ function setup(t: TestContext, now?: () => number) {
   t.after(() => rmSync(f.root, { recursive: true, force: true }))
   return f
 }
+test('a standing goal builds and verifies a project larger than 128 MiB', async (t) => {
+  const { store, repo, prompts, create } = setup(t)
+  const asset = join(repo, 'asset.bin')
+  writeFileSync(asset, Buffer.alloc(8 * 1024 * 1024))
+  // A single stored Git object is exported once for each path.
+  for (let n = 1; n < 17; n++) linkSync(asset, join(repo, 'asset' + n + '.bin'))
+  git(repo, 'add', '.')
+  git(
+    repo,
+    '-c',
+    'user.name=Test',
+    '-c',
+    'user.email=test@example.com',
+    'commit',
+    '-m',
+    'Large assets',
+  )
+  create()
+  await store.autonomy.tick()
+  const session = store.autonomy.data.sessions[0]
+  assert.equal(store.state.runs[0]?.status, 'review', store.state.runs[0]?.error ?? session.reason)
+  assert.equal(session.calls, 3)
+  assert.equal(prompts.length, 3)
+})
+
+test('Explore leaves canvas lighting for manual review and still checks the project', async (t) => {
+  const { store, create, builder, repo } = setup(t)
+  const base = git(repo, 'rev-parse', 'HEAD')
+  const visual = {
+    ...fix,
+    goal: 'Light the road ahead.',
+    test: 'Compare the light on the road at night and in daylight.',
+    interactive: false,
+    manual: true,
+    navigation: [{ click: '#rain' }, { visible: '#scene' }],
+  }
+  builder.ask = async (prompt) => {
+    assert.ok(prompt.startsWith('Discover'), 'No DOM demo can prove canvas lighting')
+    assert.match(prompt, /canvas or WebGL/)
+    assert.match(prompt, /"manual":true/)
+    return JSON.stringify([visual])
+  }
+  create({ goal: 'Improve the night ride' })
+  await store.autonomy.tick()
+  const [run] = store.state.runs
+  assert.equal(run.status, 'review', run.error)
+  assert.equal(run.verification?.manual, visual.test)
+  assert.deepEqual(
+    run.verification?.navigation,
+    visual.navigation.map((step) => JSON.stringify(step)),
+  )
+  assert.ok(run.verification?.observations.length)
+  assert.equal(run.feature, undefined)
+  assert.equal(run.repaired, undefined)
+  assert.equal(store.autonomy.data.sessions[0].calls, 2)
+  assert.equal(git(repo, 'rev-parse', 'HEAD'), base)
+})
+
+test('standing goals allow visual improvements and explain why discovery stopped', async (t) => {
+  const { store, create, builder, p } = setup(t)
+  for (const [raw, reason] of [
+    ['[{"skip":"missing_context"}]', /more context/],
+    ['[]', /no ideas and gave no reason/],
+    ['[{"skip":"made_up"}]', /Invalid discovery response/],
+    [JSON.stringify([suggestion]), /Suggestions only/],
+  ] as const) {
+    builder.ask = async (prompt) => {
+      assert.match(prompt, /visual improvements/)
+      assert.match(prompt, /interactive:false/)
+      assert.match(prompt, /more detailed/)
+      return raw
+    }
+    create({ goal: 'Make the opening scene more detailed' })
+    await store.autonomy.tick()
+    const session = store.autonomy.data.sessions[0]
+    assert.match(session.reason, reason)
+    assert.equal(session.calls, 1)
+    assert.equal(session.objectives, 0)
+    if (!raw.includes('made_up')) {
+      const sources = session.findings[0].discoverySources!
+      assert.equal(sources.total, p.editable.length)
+      assert.deepEqual(sources.paths, p.editable)
+    }
+  }
+  assert.equal(store.state.runs.length, 0)
+})
+
+test('Autopilot requires explicit opt-in, respects source evidence and never invents a goal', async (t) => {
+  const { store, settings, create, builder } = setup(t)
+  const submit = (extra: object) =>
+    control.parse({ action: 'create', settings: { ...settings(), ...extra } })
+  assert.throws(() => submit({ goal: '  ' }))
+  assert.throws(() => submit({ mode: 'wildcard' }))
+  assert.throws(() => submit({ mode: 'other', goal: '' }))
+  assert.doesNotThrow(() => submit({ mode: 'wildcard', goal: undefined }))
+  builder.ask = async () => JSON.stringify([{ ...fix, file: 'private.js' }, suggestion])
+  create({ mode: 'wildcard', goal: '' })
+  await store.autonomy.tick()
+  const [session] = store.autonomy.data.sessions
+  assert.equal(session.calls, 1)
+  assert.equal(session.objectives, 0)
+  assert.match(session.findings[0].ideas[0].reason, /Outside permitted/)
+  assert.match(session.findings[0].ideas[1].reason, /owner judgment/)
+  builder.ask = async () => '[]'
+  create({ mode: 'wildcard', goal: '' })
+  await store.autonomy.tick()
+  assert.equal(store.autonomy.data.sessions[0].findings[0].ideas.length, 0)
+  assert.equal(store.state.runs.length, 0)
+})
+
+test('Autopilot will not build on missing guidance references or an untestable fix', async (t) => {
+  const { store, p, repo, builder, create } = setup(t)
+  const { profile, base } = inspect(repo)
+  const wildcard = {
+    principles: ['Honor the user’s selection.'],
+    goals: ['Restore the last choice on reload.'],
+  }
+  store.configure(p.id, { ...profile, wildcard }, base)
+  builder.ask = async () => JSON.stringify([fix, { ...suggestion, principle: 1, projectGoal: 9 }])
+  create({ mode: 'wildcard', goal: '' })
+  await store.autonomy.tick()
+  assert.equal(store.autonomy.data.sessions[0].objectives, 0)
+  for (const item of store.autonomy.data.sessions[0].findings[0].ideas)
+    assert.match(item.reason, /Autopilot guidance/)
+  builder.ask = async () =>
+    JSON.stringify([{ ...fix, principle: 1, projectGoal: 1, kind: 'fix', interactive: false }])
+  create({ mode: 'wildcard', goal: '' })
+  await store.autonomy.tick()
+  assert.match(store.autonomy.data.sessions[0].findings[0].ideas[0].reason, /interactive check/)
+  assert.equal(store.state.runs.length, 0)
+  let request = ''
+  builder.ask = async (text) => {
+    request = text
+    return '[]'
+  }
+  create()
+  await store.autonomy.tick()
+  assert.ok(!request.includes(wildcard.principles[0]))
+})
+
+test('Autopilot can be scheduled, reused and verified without a user objective', async (t) => {
+  const { store, repo, prompts, builder } = setup(t)
+  const principle = 'Keep the user’s weather choice.'
+  const metric = 'Weather — Restore the selected mode on first reload.'
+  const ask = builder.ask!
+  builder.ask = async (...args) => {
+    if (!args[0].startsWith('Discover')) return ask(...args)
+    prompts.push(args[0])
+    return JSON.stringify([{ ...fix, kind: 'fix', principle: 1, projectGoal: 1 }])
+  }
+  const initial = git(repo, 'rev-parse', 'HEAD')
+  let port = 0
+  const server = serve({ hostname: '127.0.0.1', port, fetch: (req) => api(store, port).fetch(req) })
+  await once(server, 'listening')
+  t.after(() => {
+    server.close()
+  })
+  port = (server.address() as { port: number }).port
+  const browser = await chromium.launch()
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 375, height: 812 } })
+  page.setDefaultTimeout(10000)
+  await page.goto('http://127.0.0.1:' + port)
+  const click = (name: string) => page.getByRole('button', { name, exact: true }).first().click()
+  await click('Projects')
+  await click('Edit settings')
+  const dialog = page.getByRole('dialog')
+  await dialog.locator('summary').filter({ hasText: 'Goals and principles' }).click()
+  await dialog.getByLabel('Design principles').fill(principle)
+  await dialog.getByLabel('Project goals').fill(metric)
+  await click('Save project')
+  await dialog.waitFor({ state: 'hidden' })
+  assert.deepEqual(store.state.projects[0].wildcard, { principles: [principle], goals: [metric] })
+  await click('New task')
+  await page.getByRole('radio', { name: 'Explore' }).check()
+  const standing = page.getByRole('radio', { name: 'Explore' })
+  const wildcard = page.getByRole('radio', { name: 'Autopilot' })
+  const field = page.getByLabel('What would you like to accomplish?')
+  assert.ok(await standing.isChecked())
+  await field.fill('Private unsubmitted draft')
+  await page.getByLabel('Areas to avoid').fill('Keep the theme intact.')
+  await wildcard.check()
+  assert.ok(await field.isHidden())
+  await standing.check()
+  assert.equal(await field.inputValue(), 'Private unsubmitted draft')
+  await wildcard.check()
+  await page.locator('.task-fields .auto-meta').waitFor()
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+  await page.getByLabel('When', { exact: true }).selectOption('daily')
+  await page.locator('input[type=datetime-local]').fill('2099-06-15T12:15')
+  await click('Schedule daily task')
+  await page.getByText(/Next window/).waitFor()
+  assert.equal(store.autonomy.data.plans[0].mode, 'wildcard')
+  assert.equal(store.autonomy.data.plans[0].goal, '')
+  await click('Stop')
+  await page.getByText('Stopped', { exact: true }).waitFor()
+  await click('Use again')
+  assert.ok(await wildcard.isChecked())
+  assert.equal(await page.getByLabel('Areas to avoid').inputValue(), 'Keep the theme intact.')
+  await click('Start task')
+  await page.getByRole('button', { name: 'View change' }).waitFor({ timeout: 120000 })
+  const [run] = store.state.runs
+  assert.equal(run.status, 'review')
+  assert.equal(run.goal, fix.goal)
+  assert.equal(run.feature!.requirements[0].label, fix.test)
+  assert.equal(store.autonomy.data.sessions[0].calls, 3)
+  assert.ok(run.defect)
+  assert.ok(run.checks?.includes('Defect reproduced on Before and fixed on After'))
+  const [picked] = store.autonomy.data.sessions[0].findings[0].ideas
+  assert.equal(picked.principleText, principle)
+  assert.equal(picked.goalText, metric)
+  assert.ok(prompts[0].includes(metric))
+  assert.ok(prompts[1].includes(principle))
+  assert.match(prompts[0], /You choose the objective/)
+  assert.match(prompts[1], /Keep the theme intact/)
+  assert.doesNotMatch(prompts.join(' '), /Private unsubmitted draft|Standing goal:/)
+  assert.equal(git(repo, 'rev-parse', 'HEAD'), initial)
+  await click('View change')
+  await page.getByRole('button', { name: 'Approve', exact: true }).waitFor()
+  await click('Autopilot · External agent')
+  await page.getByText('Autopilot · Source evidence', { exact: true }).waitFor()
+  await page.getByText('Design principle · ' + principle, { exact: true }).waitFor()
+  await page.getByText('Project goal · ' + metric, { exact: true }).waitFor()
+  await page.getByText(fix.evidence, { exact: true }).first().waitFor()
+})
+
+test('the project inventory is the permission boundary for large standing goals', (t) => {
+  const { settings } = setup(t)
+  const entries = [
+    'index.html',
+    ...Array.from({ length: 2000 }, (_, i) => 'src/module-' + i + '.js'),
+  ].map((path) => ({ path, size: 30 }))
+  const scan = discover('demo', 'a'.repeat(40), entries, {
+    'index.html': '<main></main><script></script>',
+  })
+  const project = configure(scan, 'large', { ...scan.profile, editable: scan.files })
+  const action = control.parse({
+    action: 'create',
+    settings: settings({
+      projects: [{ id: project.id, version: project.version!, files: project.editable }],
+    }),
+  })
+  assert.equal(action.action, 'create')
+  if (action.action !== 'create') throw Error('Missing plan')
+  const [scope] = action.settings.projects
+  assert.equal(scope.files.length, 2001)
+  access(project, scope)
+  assert.throws(
+    () => access(project, { ...scope, files: [...scope.files, 'other.js'] }),
+    /permissions/,
+  )
+  assert.throws(
+    () => access(project, { ...scope, files: [...scope.files, scope.files[0]] }),
+    /permissions/,
+  )
+})
+
+test('standing goals inherit every approved file from project settings and preserve the permissions on reuse', async (t) => {
+  const { store, repo, p, prompts, another } = setup(t)
+  const other = another()
+  other.name = 'Other project'
+  for (let i = 0; i < 18; i++)
+    writeFileSync(join(repo, 'module-' + i + '.js'), '// ' + 'x'.repeat(6200))
+  git(repo, 'add', '.')
+  git(
+    repo,
+    '-c',
+    'user.name=Test',
+    '-c',
+    'user.email=test@example.com',
+    'commit',
+    '-m',
+    'More files',
+  )
+  const { files, profile, base } = inspect(repo)
+  const approved = files.filter((path) => path !== 'weather.js')
+  store.configure(p.id, { ...profile, editable: approved }, base)
+  let port = 0
+  const server = serve({ hostname: '127.0.0.1', port, fetch: (req) => api(store, port).fetch(req) })
+  await once(server, 'listening')
+  t.after(() => {
+    server.close()
+  })
+  port = (server.address() as { port: number }).port
+  const browser = await chromium.launch()
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 375, height: 812 } })
+  page.setDefaultTimeout(10000)
+  await page.goto('http://127.0.0.1:' + port)
+  const click = (name: string) => page.getByRole('button', { name, exact: true }).first().click()
+  const activeName = store.project(p.id).name
+  await click('Switch project · All projects')
+  await click(activeName)
+  await click('New task')
+  await page.getByRole('radio', { name: 'Explore' }).check()
+  await page
+    .getByLabel('What would you like to accomplish?')
+    .fill('Review module-9.js and index.html')
+  await page.locator('.task-fields .auto-meta').waitFor()
+  const selection = page
+    .getByRole('main')
+    .getByText(approved.length + ' approved files', { exact: false })
+  await selection.waitFor()
+  assert.equal(await page.getByRole('checkbox').count(), 0)
+  assert.equal(await page.getByRole('spinbutton').count(), 1)
+  assert.equal(await page.getByLabel('Minutes').inputValue(), '30')
+  for (const hidden of [
+    'Editable files',
+    'Optional context',
+    'Allowed strategies',
+    'Limits per session',
+  ])
+    assert.equal(await page.getByText(hidden, { exact: true }).count(), 0)
+  await page.getByLabel('When', { exact: true }).selectOption('daily')
+  await page.locator('input[type=datetime-local]').fill('2099-06-15T12:15')
+  await click('Schedule daily task in ' + activeName)
+  await page.getByText(/Next window/).waitFor()
+  assert.deepEqual(store.autonomy.data.plans[0].projects[0].files, approved)
+  assert.deepEqual(
+    store.autonomy.data.plans[0].projects.map((scope) => scope.id),
+    [p.id],
+  )
+  await click('Switch project · ' + activeName)
+  await click('Other project')
+  await page.getByText('No scheduled tasks yet').waitFor()
+  assert.equal(await page.locator('.scope-switch').innerText(), other.name)
+  assert.equal(await page.getByText(/Next window/).count(), 0)
+  await click('Switch project · Other project')
+  await click('All projects')
+  await page.getByText(/Next window/).waitFor()
+  await click('Use again')
+  assert.equal(await page.locator('.objective-project strong').innerText(), activeName)
+  assert.equal(await page.locator('.scope-switch').innerText(), 'All projects')
+  assert.ok(await page.getByRole('radio', { name: 'Explore' }).isChecked())
+  assert.equal(
+    await page.getByLabel('What would you like to accomplish?').inputValue(),
+    'Review module-9.js and index.html',
+  )
+  await selection.waitFor()
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+  await click('Start task in ' + activeName)
+  for (let i = 0; i < 100 && !prompts.length; i++) await wait(50)
+  const data = JSON.parse(prompts[0].split('\n').at(-1)!)
+  assert.ok(data.files['module-9.js'])
+  assert.ok(!data.files['weather.js'])
+  assert.ok(JSON.stringify(data.files).length <= 90000)
+  assert.equal(git(repo, 'rev-parse', 'HEAD'), base)
+})
+
 test('Autonomy starts with a standing goal in the UI, finds a real defect and leaves a single verified change for approval', async (t) => {
   const { store, repo, prompts } = setup(t)
   const initial = git(repo, 'rev-parse', 'HEAD')
@@ -44,16 +395,16 @@ test('Autonomy starts with a standing goal in the UI, finds a real defect and le
   page.on('pageerror', (err) => errors.push(err.message))
   await page.goto('http://127.0.0.1:' + port)
   const click = (name: string) => page.getByRole('button', { name, exact: true }).first().click()
-  await click('Agents')
-  await click('Autonomy')
-  await page.getByLabel('What should the agent improve?').fill(goal)
-  await page.locator('.auto-scope input').first().check()
-  assert.equal(await page.locator('.auto-files input:checked').count(), 2)
+  await click('New task')
+  await page.getByRole('radio', { name: 'Explore' }).check()
+  await page.getByLabel('What would you like to accomplish?').fill(goal)
+  await page.locator('.task-fields .auto-meta').waitFor()
+  await page.getByText('2 approved files', { exact: false }).waitFor()
   await page.setViewportSize({ width: 390, height: 844 })
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
-  await page.getByRole('combobox').selectOption('daily')
+  await page.getByLabel('When', { exact: true }).selectOption('daily')
   await page.locator('input[type=datetime-local]').fill('2099-06-15T12:15')
-  await click('Schedule daily sessions')
+  await click('Schedule daily task')
   await page.getByText(/Next window/).waitFor()
   await click('Pause')
   await click('Resume')
@@ -61,11 +412,12 @@ test('Autonomy starts with a standing goal in the UI, finds a real defect and le
   await page.getByText('Stopped', { exact: true }).waitFor()
   assert.equal(prompts.length, 0)
   await click('Use again')
-  await click('Start session')
+  await click('Start task')
   await page.getByRole('button', { name: 'View change' }).waitFor({ timeout: 120000 })
   const [session] = store.autonomy.data.sessions
   const [run] = store.state.runs
   assert.equal(session.calls, 3)
+  await page.getByText('Discovery received 2 of 2 approved files').waitFor()
   assert.equal(prompts.length, 3)
   assert.ok(prompts[0].includes(goal))
   assert.ok(!prompts[0].includes(fix.goal))
@@ -81,7 +433,7 @@ test('Autonomy starts with a standing goal in the UI, finds a real defect and le
   await click('View change')
   await page.getByRole('button', { name: 'Approve', exact: true }).waitFor()
   assert.equal(await page.locator('article.review').count(), 1)
-  await click('Autonomy · External agent')
+  await click('Explore · External agent')
   await page.getByText(fix.evidence, { exact: true }).first().waitFor()
   assert.deepEqual(errors, [])
   store.decide(run.id, 'approve', '')
@@ -142,6 +494,7 @@ test('Autonomy filters private context, disallows permission changes and remembe
   assert.match(prompts[1], /private preference/)
   assert.match(prompts[1], /Keep the old controls/)
   assert.equal(store.autonomy.data.sessions[0].findings[0].ideas.length, 0)
+  assert.match(store.autonomy.data.sessions[0].reason, /filtering repeated/)
   assert.equal(store.state.runs.length, 1)
 })
 test('Autonomy reserves discovery before dispatch and rejects duplicate wakeups, manual races and replay after a restart', async (t) => {
@@ -265,6 +618,7 @@ test('A malformed browser plan must respect a zero retry budget', async (t) => {
   const run = store.state.runs[0]
   assert.equal(run.status, 'failed')
   assert.match(run.error!, /Retry limit/)
+  assert.equal(run.usage?.calls, 2, 'The blocked retry is not a provider call')
   assert.equal(store.autonomy.data.sessions[0].calls, 3)
   assert.equal(store.autonomy.data.sessions[0].retries, 0)
   assert.equal(prompts.length, 2)

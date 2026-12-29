@@ -5,7 +5,8 @@ import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { examples } from '../server/examples.ts'
-import { git } from '../server/git.ts'
+import { git, blob } from '../server/git.ts'
+import type { Builder } from '../server/builder.ts'
 import { Store } from '../server/store.ts'
 import { harness, proofResponse } from './cloud-harness.ts'
 
@@ -133,7 +134,7 @@ test('Dismiss persists across reloads, Activity edits a failed run and a new fai
   await button('Edit & retry').click()
   const objective = page.getByLabel('What should change?')
   assert.equal(await objective.inputValue(), goal)
-  assert.equal(await page.getByLabel(/Required visible/).inputValue(), criteria)
+  assert.equal(await page.getByLabel(/Required visible/).count(), 0)
   await objective.fill('New objective after failure')
   await button('Start retry').click()
   await page.getByRole('dialog').waitFor({ state: 'detached' })
@@ -141,6 +142,7 @@ test('Dismiss persists across reloads, Activity edits a failed run and a new fai
   assert.equal(first.dismissed, true)
   assert.equal(second.goal, 'New objective after failure')
   assert.equal(second.retryOf, first.id)
+  assert.equal(second.criteria, criteria)
   assert.equal(second.resume, undefined)
   await assert.rejects(h.api('runs/' + first.id, { action: 'retry' }), /current run/)
   await interrupt(h)
@@ -166,6 +168,43 @@ test('Dismiss persists across reloads, Activity edits a failed run and a new fai
   await assert.rejects(h.api('runs/' + third.id, { action: 'retry' }), /Branch changed/)
   await h.api('runs/' + third.id, { action: 'retry', edit: { goal, criteria } })
   assert.equal((await h.state()).runs[0].base, h.head())
+})
+
+test('Retry publication keeps the verified commit and saves its check exactly once on mobile', async (t) => {
+  const h = await harness()
+  t.after(h.close)
+  const p = await h.api('projects', { path: 'test/trails' })
+  const { goal, criteria, file, addition } = examples.browser
+  await h.api('runs', {
+    project: p.id,
+    goal,
+    criteria,
+  })
+  const builder: Builder = async (project, _run, start) => ({
+    [file]: blob(project.path, start, file).toString() + addition,
+  })
+  builder.ask = async (prompt) => proofResponse(prompt)['verification.json']
+  await h.work(undefined, builder)
+  const [chosen] = (await h.state()).runs
+  assert.equal(chosen.status, 'review', chosen.error)
+  await h.api('runs/' + chosen.id, { action: 'approve', saveCheck: true })
+  await interrupt(h)
+  assert.equal(h.head(), chosen.base)
+  const { page, button } = await openFeed(h, t)
+  await button('Retry publication').first().click()
+  const dialog = page.getByRole('dialog')
+  assert.ok((await dialog.innerText()).includes(chosen.candidate!.slice(0, 8)))
+  assert.match(await dialog.innerText(), /regression check/)
+  await button('Check and publish').click()
+  await dialog.waitFor({ state: 'detached' })
+  await h.work()
+  const result = await h.state()
+  assert.equal(h.head(), chosen.candidate)
+  assert.equal(result.runs[0].status, 'approved')
+  assert.deepEqual(
+    result.projects[0].regressions?.map((c) => c.source),
+    [chosen.id],
+  )
 })
 
 test('Retry publication recognizes a completed push without publishing twice', async (t) => {

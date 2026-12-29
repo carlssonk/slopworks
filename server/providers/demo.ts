@@ -3,11 +3,10 @@ import { stepsForView, type DemoStep, type Feature } from '../feature.ts'
 import { armClipboard, copiedText } from './clipboard.ts'
 
 export class DemoError extends Error {
-  constructor(
-    message: string,
-    readonly planFailure = false,
-  ) {
+  readonly planFailure: boolean
+  constructor(message: string, planFailure = false) {
     super(message)
+    this.planFailure = planFailure
   }
 }
 
@@ -114,6 +113,18 @@ async function holds(page: Page, s: Assertion) {
     })
     return s.tone === 'dark' ? brightness < 110 : brightness > 145
   }
+  if ('text' in s && s.within) {
+    // Text elsewhere on the page cannot satisfy a targeted result. Match the
+    // whole rendered label, accepting only whitespace differences.
+    const labels = await page
+      .locator(s.within)
+      .filter({ visible: true })
+      .evaluateAll((nodes) => nodes.map((node) => (node as HTMLElement).innerText))
+    if (labels.length > 1)
+      throw new DemoError('Expected one visible result for ' + s.within + '.', true)
+    const normalize = (text: string) => text.replace(/\s+/gu, ' ').trim()
+    return typeof labels[0] === 'string' && normalize(labels[0]) === normalize(s.text)
+  }
   if ('text' in s || 'absent' in s) {
     const matches = page.getByText('text' in s ? s.text : s.absent, { exact: false })
     const visible = await matches.evaluateAll((nodes) =>
@@ -148,6 +159,7 @@ export async function demonstrate(
   signal: AbortSignal,
   comparison?: { record: Transitions } | { replay: ReadonlyMap<number, string> },
   view = 'desktop',
+  onAction?: () => void,
 ) {
   const { requirements } = feature
   const selected = stepsForView(requirements, feature.steps, view)
@@ -238,6 +250,7 @@ export async function demonstrate(
             before.set(j, matched)
           }
         }
+        onAction?.()
         const started = performance.now()
         if ('click' in s) await gesture(page, s.click, 'click')
         else if ('fill' in s) await gesture(page, s.fill, 'fill', s.value, true)

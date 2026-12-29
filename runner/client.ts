@@ -1,9 +1,10 @@
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { PersonalAgent } from '../src/model.ts'
-import { personalEdits, type Packet } from '../server/builder.ts'
+import { pairedNative, personalEdits, type Packet } from '../server/builder.ts'
+import { reports, trackRequest } from '../server/meter.ts'
 
 export type Connection = { url: string; secret: string; access?: { id: string; secret: string } }
-export type Info = { name: string; agents: PersonalAgent[]; slots: number }
+export type Info = { native?: boolean; name: string; agents: PersonalAgent[]; slots: number }
 export async function post(
   c: Connection,
   step: string,
@@ -23,7 +24,7 @@ export async function post(
     headers,
     body: JSON.stringify(body),
     redirect: 'error',
-    signal: AbortSignal.timeout(15000),
+    signal: AbortSignal.timeout(step === 'workspace' ? 180000 : 15000),
   })
   if (
     response.status === 409 &&
@@ -53,39 +54,48 @@ export async function listen(
       deadline,
       stage,
     }: { stage?: string; agent: PersonalAgent; packet: Packet; deadline: number } = await (
-      await post(c, 'claim', { id })
+      await post(c, 'claim', { id, workspaceVersion: info.native ? 1 : undefined })
     ).json()
     const timer = setTimeout(() => controller.abort(), Math.max(1, deadline - Date.now()))
+    const usage = { calls: 0 }
     try {
       if (!info.agents.includes(agent)) throw new Error('Missing subscription login.')
+      if (packet.workspace) {
+        if (!info.native || (stage !== 'build' && stage !== 'repair'))
+          throw Error('Unexpected repository request.')
+        const archive = Buffer.from(await (await post(c, 'workspace', { id })).arrayBuffer())
+        const { edits, result } = await trackRequest(usage, () =>
+          pairedNative(agent, packet, archive, AbortSignal.any([signal, controller.signal])),
+        )
+        controller.signal.throwIfAborted()
+        signal.throwIfAborted()
+        await post(c, 'complete', { id, edits, report: result, stats: reports(usage) })
+        console.log('Repository changes sent for verification.')
+        return
+      }
       const visual = packet.editable.length === 1 && packet.editable[0] === 'visual.json'
       const proof = packet.editable.length === 1 && packet.editable[0] === 'verification.json'
-      if (((stage === 'brief' || stage === 'review') && !proof) || (stage === 'visual' && !visual))
-        throw Error('Unexpected Studio packet scope.')
+      if (stage === 'visual' && !visual) throw Error('Unexpected image review request.')
       console.log(
-        (stage === 'brief'
-          ? 'Preparing brief with '
-          : stage === 'review'
-            ? 'Reviewing code with '
-            : visual
-              ? 'Reviewing screenshots with '
-              : proof
-                ? 'Planning verification with '
-                : 'Building with ') +
+        (visual
+          ? 'Reviewing screenshots with '
+          : proof
+            ? 'Planning verification with '
+            : 'Building with ') +
           agent +
           '…',
       )
-      const edits = await build(agent, packet, AbortSignal.any([signal, controller.signal]))
+      const edits = await trackRequest(usage, () =>
+        build(agent, packet, AbortSignal.any([signal, controller.signal])),
+      )
       controller.signal.throwIfAborted()
-      await post(c, 'complete', { id, edits })
+      await post(c, 'complete', { id, edits, stats: reports(usage) })
       console.log(
-        stage === 'brief' || stage === 'review'
-          ? 'Studio response sent.'
-          : visual
-            ? 'Visual review sent.'
-            : proof
-              ? 'Verification plan sent.'
-              : 'Edits sent for verification.',
+        visual
+          ? 'Visual review sent.'
+          : proof
+            ? 'Verification plan sent.'
+            : 'Edits sent for verification.',
       )
     } catch (error) {
       const message = (error as Error).message
@@ -97,7 +107,7 @@ export async function listen(
             ? 'stopped'
             : 'failed'
       console.error(agent + ' job ' + reason + '. Check Activity.')
-      await post(c, 'failed', { id, reason }).catch(() => {})
+      await post(c, 'failed', { id, reason, stats: reports(usage) }).catch(() => {})
     } finally {
       clearTimeout(timer)
     }

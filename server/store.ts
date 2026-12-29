@@ -1,41 +1,78 @@
+import { captureAgentScene } from './agent-scene.ts'
+import { hasMedia, hasVideo } from '../src/verification.ts'
+import { branchStatus, retainLinks, pendingPublication } from './links.ts'
+import { localPins, approveAll, produceLinked, preflight } from './multi.ts'
+import { repoNames, atReviewLimit, canSubmit, projectFull, blocksDecision } from '../src/model.ts'
+import { restoreHistory } from './history.ts'
+import { sources, validateChanges } from './git.ts'
+import {
+  afterApproval,
+  checkDependency,
+  resolveDependencies,
+  dependencies,
+  refreshFailure,
+} from './review-queue.ts'
+import { effortRisk, needsChallenge, type EffortMode } from '../src/effort.ts'
+import { visualSheet } from './providers/visual.ts'
+import { Screenshots } from './screenshots.ts'
+import { availableParallelism, tmpdir } from 'node:os'
+import { challenge, refine, refineRequest } from './objective.ts'
+import { rehearseProject, observedProject } from './verify.ts'
+import { secondReviewer, type SecondOpinion } from '../src/model.ts'
 import { Autonomy, type Dispatch } from './autonomy.ts'
-import { splitComplete, splitSettings } from './split.ts'
-import { approachLead, approachRequest, planApproaches } from './approaches.ts'
-import { snapshot } from './team.ts'
+import { promotion as promote, recheckIdea, linkIdea, type Promotion } from './backlog.ts'
 import { pinPreferences } from './preferences.ts'
+import { pinMemory } from './memory.ts'
+import { confirmed } from '../src/memory.ts'
+import { measured } from './meter.ts'
+import { keepRegressions, pinProof, regression, rememberCheck, type OwnerProof } from './proof.ts'
 import type { DemoTimings } from './verify.ts'
 import { localVisual } from './local-visual.ts'
-import { produceStudio } from './studio.ts'
-import { interruptStudio } from './studio-contract.ts'
 import { pinVisualRepair, repairDefect } from './visual.ts'
 import {
   mkdirSync,
+  mkdtempSync,
+  rmSync,
   readFileSync,
   writeFileSync,
   renameSync,
   cpSync,
+  copyFileSync,
+  constants,
   existsSync,
   realpathSync,
 } from 'node:fs'
 import { resolve, join } from 'node:path'
-import { type Run, type State, type Region, type Moment, viewsFor, busy } from '../src/model.ts'
-import { approve, clean, connect, validateProject, git } from './git.ts'
+import {
+  type Run,
+  type Project,
+  type State,
+  type Region,
+  type Moment,
+  viewsFor,
+  busy,
+} from '../src/model.ts'
+import { approve, reviewHead, clean, connect, validateProject, git } from './git.ts'
 import { codex, subscriptionBuilder, type Builder } from './builder.ts'
 import { extractMoment } from './providers/moment.ts'
-import { attach, connected } from './projects.ts'
+import { attach, connected, preserveBuildProfiles } from './projects.ts'
 import { retryContext, dismiss } from './retry.ts'
 import type { RetryEdit } from './decision.ts'
-import {
-  createComparison,
-  finishComparison,
-  optionFor,
-  produceComparison,
-  prepareRetry,
-} from './explore.ts'
 import { produce } from './pipeline.ts'
 
 export function errorText(e: unknown) {
   return (e instanceof Error ? e.message : String(e)).slice(0, 600)
+}
+
+// A runtime preview is optional context. A broken baseline can still be
+// described or fixed from source. Verification remains mandatory for review.
+async function optionalObservation(project: Project, base: string, signal: AbortSignal) {
+  try {
+    return await observedProject(project, base, signal)
+  } catch {
+    signal.throwIfAborted()
+    return project
+  }
 }
 
 export class Store {
@@ -44,59 +81,28 @@ export class Store {
   file: string
   dir: string
   builder: Builder
+  screenshots = new Screenshots()
   active = new Map<string, AbortController>()
   private waiting = new Map<string, () => void>()
-  private extraSlots = 0
   get occupiedSlots() {
-    return this.active.size + this.extraSlots
+    return this.active.size
   }
   drain() {
+    resolveDependencies(this.state)
     for (const [id, admit] of this.waiting) {
-      if (this.occupiedSlots >= (this.state.parallel ?? 1)) break
+      const run = this.run(id)
+      if (
+        run.status === 'queued' &&
+        (run.waitFor ||
+          this.occupiedSlots >= (this.state.parallel ?? 1) ||
+          projectFull(this.state, this.project(run.project)))
+      )
+        continue
       this.waiting.delete(id)
       admit()
     }
   }
 
-  // The objective already owns one slot. Queue the second like any other
-  // job, or reuse the first slot if it finishes before capacity opens.
-  private async runPair(
-    run: Run,
-    signal: AbortSignal,
-    first: () => Promise<void>,
-    second: () => Promise<void>,
-  ) {
-    signal.throwIfAborted()
-    let extra = false
-    let ready!: () => void
-    const slot = new Promise<void>((resolve) => {
-      ready = resolve
-    })
-    const withdraw = () => {
-      if (this.waiting.delete(run.id)) ready()
-    }
-    const release = () => {
-      if (extra) {
-        extra = false
-        this.extraSlots--
-        this.drain()
-      } else withdraw()
-    }
-    this.waiting.set(run.id, () => {
-      extra = true
-      this.extraSlots++
-      ready()
-    })
-    signal.addEventListener('abort', withdraw, { once: true })
-    this.drain()
-    // A stop must await both cleanups before releasing the project lock.
-    const results = await Promise.allSettled([
-      first().finally(release),
-      slot.then(second).finally(release),
-    ])
-    signal.removeEventListener('abort', withdraw)
-    for (const result of results) if (result.status === 'rejected') throw result.reason
-  }
   constructor(dir: string, builder: Builder = codex, now = () => Date.now()) {
     this.dir = dir
     this.builder = builder
@@ -105,6 +111,13 @@ export class Store {
     this.state = existsSync(this.file)
       ? JSON.parse(readFileSync(this.file, 'utf8'))
       : { runs: [], projects: [], timeout: 5 }
+    const { changed } = restoreHistory(this.state)
+    if (changed) {
+      const backup = join(dir, 'history-before-upgrade.json')
+      if (!existsSync(backup)) copyFileSync(this.file, backup, constants.COPYFILE_EXCL)
+    }
+    // External adapters may be single-instance. Built-in runners isolate their work.
+    this.state.parallel = builder === codex ? Math.min(2, availableParallelism()) : 1
     for (const run of this.state.runs)
       if (run.visual?.status === 'pending')
         run.visual = { status: 'unavailable', reason: 'provider' }
@@ -112,95 +125,249 @@ export class Store {
       run.status = 'failed'
       delete run.phase
       delete run.repairReason
-      interruptStudio(run)
       run.error = 'Slopworks stopped before verification completed.'
-      if (run.explore) finishComparison(run, run.error)
+      if (run.status === 'failed') refreshFailure(this.state, run)
     }
     this.autonomy = new Autonomy(this, now)
     this.save()
+    for (const id of new Set(this.state.runs.filter((r) => r.refreshPending).map((r) => r.project)))
+      this.advanceReviews(id)
   }
-  get lead() {
-    return approachLead({ ...this.state, agent: this.agent }, this.builder)
+  private advanceReviews(project: string) {
+    if (this.state.runs.some((r) => r.project === project && busy(r) && !r.waitFor)) return
+    for (const prior of this.state.runs.slice().reverse()) {
+      if (prior.project !== project || prior.status !== 'review' || !prior.refreshPending) continue
+      const { approval, head, version } = prior.refreshPending
+      delete prior.refreshPending
+      try {
+        const p = this.project(project)
+        const branch = clean(p.path)
+        if (
+          branch.branch !== prior.branch ||
+          branch.base !== head ||
+          (version ?? prior.profileVersion) !== (p.version ?? p.id)
+        )
+          throw Error('The branch or project settings changed again. Update this review manually.')
+        const next = this.start(project, prior.goal, prior.criteria, prior.id, undefined, {
+          refresh: true,
+          after: approval,
+        })
+        void this.execute(next)
+        return
+      } catch (error) {
+        prior.refreshIssue = errorText(error)
+        this.save()
+      }
+    }
   }
-
-  async suggestApproaches(project: string, body: unknown, client: AbortSignal) {
-    const input = approachRequest.parse(body)
-    const p = this.project(project)
-    const lead = this.lead
-    if (!lead || input.connection !== lead.connection || input.version !== (p.version ?? p.id))
-      throw Error('Project or lead settings changed. Reopen the objective.')
-    if (p.repository || (p.runner && (p.runner.kind !== 'browser' || p.runner.web)))
-      throw Error('Explore needs a local static site or browser project.')
-    const key = 'approaches/' + project
-    const blocked = () =>
-      this.state.runs.some((r) => r.project === project && (busy(r) || r.status === 'review'))
-    if (this.autonomy.reserved(project) || this.active.has(key) || blocked())
-      throw Error('This project is busy.')
-    if (this.occupiedSlots >= (this.state.parallel ?? 1))
-      throw Error('All slots are busy. Try again when a slot opens or enter your own approaches.')
-    const { base, branch } = clean(p.path)
-    validateProject(p, base)
+  async prepare<T>(key: string, client: AbortSignal, work: (signal: AbortSignal) => Promise<T>) {
+    if (this.active.has(key) || this.occupiedSlots >= (this.state.parallel ?? 1))
+      throw Error('No slot available. Try again when a slot opens.')
     const controller = new AbortController()
     const signal = AbortSignal.any([
       client,
       controller.signal,
       AbortSignal.timeout(Math.min(this.state.timeout * 60000, 120000)),
     ])
-    const book = this.state.preferences?.[project]
-    // Planning occupies one slot without creating a run, a Git ref or a review.
     this.active.set(key, controller)
     try {
-      const ideas = await planApproaches(
-        lead,
-        p,
-        base,
-        input,
-        book?.rules.map((r) => r.text) ?? [],
-        signal,
-      )
-      const current = clean(p.path)
-      if (
-        blocked() ||
-        current.base !== base ||
-        current.branch !== branch ||
-        this.project(project) !== p ||
-        this.lead?.profile !== lead.profile ||
-        this.state.preferences?.[project] !== book
-      )
-        throw Error('The project or lead changed. Request fresh approaches.')
-      return ideas
-    } catch (error) {
-      if (signal.aborted)
-        throw Error('Planning stopped or timed out. You can still enter your own approaches.')
-      throw error
+      signal.throwIfAborted()
+      const result = await work(signal)
+      signal.throwIfAborted()
+      return result
     } finally {
       this.active.delete(key)
       this.drain()
     }
   }
-  get studioAvailable() {
-    const reviewer = this.state.localReviewer
-    return (
-      !!this.builder.ask &&
-      (!reviewer || (reviewer === (this.state.localAgent ?? 'adapter') && !!this.builder.review))
+  async secondOpinion(
+    id: string,
+    input: Pick<SecondOpinion, 'candidate' | 'agent' | 'screenshots'>,
+    client: AbortSignal,
+  ) {
+    const run = this.run(id)
+    const p = this.project(run.project)
+    const { agent, candidate, screenshots } = input
+    if (
+      this.builder !== codex ||
+      secondReviewer(run) !== agent ||
+      !run.diff ||
+      (screenshots && (!hasMedia(run) || (run.recording && run.recording.kind !== 'browser')))
     )
+      throw Error('Choose a different local reviewer for a verified change.')
+    const check = () => {
+      if (
+        run.secondOpinion ||
+        run.candidate !== candidate ||
+        this.project(run.project) !== p ||
+        this.state.runs.some((r) => r.parent === id && busy(r)) ||
+        (run.repositories ? preflight(p, run).applied > 0 : reviewHead(p, run).base !== run.base)
+      )
+        throw Error('This review has changed. Reopen Checks.')
+    }
+    check()
+    return this.prepare('opinion/' + id, client, async (signal) => {
+      // No builder conversation, prior verdict or attached crash report crosses
+      // providers. The reviewer gets only the evidence enumerated in challenge().
+      const ask = measured(subscriptionBuilder(agent), run).ask!
+      const result = await challenge(
+        { ...run, evidence: undefined, screenshots },
+        ask,
+        signal,
+        async () => {
+          const sheet = await visualSheet(
+            join(this.dir, id),
+            run,
+            AbortSignal.any([signal, AbortSignal.timeout(15000)]),
+            undefined,
+            true,
+          )
+          signal.throwIfAborted()
+          check()
+          return sheet
+        },
+      )
+      signal.throwIfAborted()
+      check()
+      if (!result || result.verdict === 'unavailable')
+        throw Error(
+          'No verified response from ' +
+            agent +
+            '. Check your local subscription login and usage limits, then try again.',
+        )
+      run.secondOpinion = {
+        agent,
+        candidate,
+        screenshots,
+        verdict: result.verdict,
+        finding: result.finding,
+        check: result.check,
+      }
+      this.save()
+      return run.secondOpinion
+    })
+  }
+  async rehearse(
+    path: string,
+    profile: unknown,
+    base: string,
+    client: AbortSignal,
+    keep?: string[],
+  ) {
+    const project = connect(path, profile, base)
+    keepRegressions(
+      project,
+      this.state.projects.find((p) => p.path === project.path && !p.disconnected),
+      keep,
+    )
+    return this.prepare('test/' + project.path, client, async (signal) => {
+      const { checks } = await rehearseProject(project, base, signal)
+      if (clean(project.path).base !== base) throw Error('Project changed. Inspect it again.')
+      return { base, checks }
+    })
+  }
+  async previewApp(project: string, version: string, agent: string, client: AbortSignal) {
+    const p = this.project(project)
+    if (p.repository || (p.runner && (p.runner.kind !== 'browser' || p.runner.web)))
+      throw Error('Preview needs a local browser project or static site.')
+    const unavailable = () =>
+      this.project(project) !== p ||
+      version !== (p.version ?? p.id) ||
+      agent !== this.agent ||
+      this.autonomy.reserved(project) ||
+      atReviewLimit(this.state, project) ||
+      !canSubmit(this.state, p)
+    if (unavailable()) throw Error('Project or agent unavailable. Reopen the task.')
+    const { base } = clean(p.path)
+    validateProject(p, base)
+    return this.prepare('preview/' + project, client, async (signal) => {
+      const { image } = await rehearseProject(p, base, signal, 'preview')
+      if (!image || unavailable() || clean(p.path).base !== base)
+        throw Error('Project changed. Preview the app again.')
+      return this.screenshots.keep({ project: p, base, agent, image })
+    })
+  }
+  async refine(project: string, body: unknown, client: AbortSignal) {
+    const input = refineRequest.parse(body)
+    const p = this.project(project)
+    const ask = (
+      this.builder === codex && this.state.localAgent
+        ? subscriptionBuilder(this.state.localAgent)
+        : this.builder
+    ).ask
+    const blocked = () =>
+      this.autonomy.reserved(project) ||
+      atReviewLimit(this.state, project) ||
+      !canSubmit(this.state, p)
+    if (!ask || input.agent !== this.agent || input.version !== (p.version ?? p.id) || blocked())
+      throw Error('Project or agent unavailable. Reopen the task.')
+    const { base, branch } = clean(p.path)
+    if (input.contextBase && input.contextBase !== base)
+      throw Error('Project changed. Refresh the project context.')
+    validateProject(p, base)
+    const book = this.state.preferences?.[project]
+    const memory = this.state.memory?.[project]
+    return this.prepare('refine/' + project, client, async (signal) => {
+      // Rehearsal assumes a successful launch. An owner may be asking for a
+      // draft precisely because the configured program cannot start.
+      const observed =
+        input.proof && input.proof.kind !== 'browser'
+          ? p
+          : await optionalObservation(p, base, signal)
+      if (
+        this.project(project) !== p ||
+        blocked() ||
+        this.state.memory?.[project] !== memory ||
+        this.state.preferences?.[project] !== book ||
+        (input.screenshot && clean(p.path).base !== base)
+      )
+        throw Error('Project changed. Request a fresh draft.')
+      const image = input.screenshot
+        ? this.screenshots.get(input.screenshot, p, this.agent, base)
+        : undefined
+      const result = await refine(
+        observed,
+        base,
+        input,
+        [...(book?.rules.map((r) => r.text) ?? []), ...confirmed(this.state, project)],
+        ask,
+        signal,
+        image,
+      )
+      const now = clean(p.path)
+      if (
+        this.project(project) !== p ||
+        now.base !== base ||
+        now.branch !== branch ||
+        blocked() ||
+        this.state.memory?.[project] !== memory ||
+        this.state.preferences?.[project] !== book
+      )
+        throw Error('Project changed. Request a fresh draft.')
+      return { ...result, base }
+    })
   }
   get agent() {
     return this.builder === codex ? (this.state.localAgent ?? 'Codex') : 'External agent'
   }
   save() {
+    for (const r of this.state.runs) if (!busy(r)) delete r.buildProfile
     writeFileSync(this.file + '.tmp', JSON.stringify(this.state), { mode: 0o600 })
     renameSync(this.file + '.tmp', this.file)
   }
-  configure(id: string, profile: unknown, base: string) {
+  configure(id: string, profile: unknown, base: string, keep?: string[], taskLimit?: number) {
     const current = this.project(id)
     if (
       this.autonomy.reserved(id) ||
-      this.state.runs.some((r) => r.project === id && (busy(r) || r.status === 'review'))
+      this.state.runs.some((r) => r.project === id && busy(r) && r.autonomy)
     )
-      throw new Error('Finish this project’s pending review before editing its settings.')
-    const project = { ...connect(current.path, profile, base), id }
+      throw new Error('Finish this project’s automated session before editing its settings.')
+    const project = retainLinks(current, { ...connect(current.path, profile, base), id })
+    keepRegressions(project, current, keep)
+    project.taskLimit = taskLimit ?? current.taskLimit
+    preserveBuildProfiles(this.state, current)
     this.state.projects[this.state.projects.indexOf(current)] = project
+    this.drain()
     this.save()
     return project
   }
@@ -246,11 +413,7 @@ export class Store {
     return run
   }
   evidence(id: string) {
-    for (const run of this.state.runs) {
-      if (run.id === id && !run.explore) return run
-      if (run.explore?.options.some((option) => option.id === id)) return optionFor(run, id)
-    }
-    throw Error('Unknown revision.')
+    return this.run(id)
   }
   project(id: string) {
     return connected(this.state, id)
@@ -262,11 +425,20 @@ export class Store {
     parent?: string,
     feedback?: string,
     {
-      mode,
+      repositories: scope,
+      waitFor,
+      version,
+      promotion,
+      after,
+      proof,
+      defect,
+      screenshot,
+      evidence,
+      effort,
+      recommendedHigh,
+      contextPin,
       autonomous,
-      directions,
-      builders,
-      fromOption,
+      scheduledSession,
       sample,
       retry,
       region,
@@ -275,15 +447,24 @@ export class Store {
       rerecord,
       visualRepair,
     }: {
+      proof?: OwnerProof
+      waitFor?: string
+      repositories?: string[]
+      version?: string
+      promotion?: Promotion
+      after?: string
+      defect?: boolean
+      screenshot?: string
+      evidence?: string
+      effort?: EffortMode
+      recommendedHigh?: boolean
+      contextPin?: { version: string; base: string }
+      scheduledSession?: string
       autonomous?: {
         session: string
         requirements: NonNullable<Run['requirements']>
         preferences: boolean
       }
-      mode?: 'solo' | 'studio' | 'explore' | 'split'
-      directions?: string[]
-      builders?: string[]
-      fromOption?: string
       visualRepair?: Run['visualRepair']
       rerecord?: boolean
       refresh?: boolean
@@ -295,11 +476,28 @@ export class Store {
   ) {
     if (
       this.autonomy.reserved(project) ||
-      this.state.runs.some((r) => r.project === project && busy(r))
+      !canSubmit(this.state, this.project(project)) ||
+      ((parent || retry || autonomous || scheduledSession) &&
+        this.state.runs.some((r) => r.project === project && busy(r) && !r.waitFor))
     )
       throw new Error('This project is busy.')
     const p = this.project(project)
-    const { base, branch } = clean(p.path)
+    if (version && version !== (p.version ?? p.id))
+      throw Error('Project settings changed. Reopen this task.')
+    const parentRun = parent ? this.run(parent) : undefined
+    const previous = retry?.run ?? parentRun
+    if (
+      previous &&
+      (p.linked?.length || previous.repositories) &&
+      previous.profileVersion !== (p.version ?? p.id)
+    )
+      throw Error('Repository permissions have changed. Start a new task.')
+    const pins = localPins(p, scope ?? previous?.repositories?.map((r) => r.id))
+    if (pins && (rerecord || visualRepair || screenshot || proof))
+      throw Error('This action requires a single repository.')
+    const { base, branch } = pins?.[0] ?? clean(p.path)
+    if (contextPin && (base !== contextPin.base || (p.version ?? p.id) !== contextPin.version))
+      throw Error('Project changed. Refresh the project context.')
     const context = retry
       ? retryContext(this.state.runs, retry.run, p, base, branch, retry.edit)
       : undefined
@@ -312,16 +510,14 @@ export class Store {
       retry.run.provider !== this.agent
     )
       throw new Error('Builder changed. Use Edit & retry with the current builder.')
-    const group = parent ? this.run(parent) : undefined
-    const source = fromOption ?? retry?.run.fromOption
-    const old = group ? optionFor(group, source) : undefined
-    if (group?.explore && group.status !== 'review') throw Error('Comparison is no longer open.')
+    const old = parentRun
+    const status = old && pins ? branchStatus(old, pins) : undefined
+    if (status?.applied) throw Error('Finish publication before changing this review.')
     if (
       refresh &&
       (!old?.checks?.length ||
         !old.candidate ||
-        old.base === base ||
-        base === old.candidate ||
+        (status ? !status.changed.length : old.base === base || base === old.candidate) ||
         region ||
         moment)
     )
@@ -344,22 +540,27 @@ export class Store {
       (!old?.checks?.length ||
         !old.candidate ||
         !feedback ||
+        !hasMedia(old) ||
         !viewsFor(old.recording?.kind).includes(mark.device) ||
-        (moment && (!old.recording || region)))
+        (moment && (!hasVideo(old) || region)))
     )
       throw new Error('Choose a single screenshot or recording on a verified revision.')
     if (
       old &&
       (old.project !== project ||
         old.status !== 'review' ||
-        (!refresh && old.base !== base) ||
+        (!refresh && (status ? status.changed.length > 0 : old.base !== base)) ||
         old.branch !== branch)
     )
-      throw new Error('Review no longer current. Start a fresh objective.')
-    if (this.state.runs.some((r) => r.project === project && r.status === 'review' && r !== group))
-      throw new Error('Finish the open review for this project first.')
-    validateProject(p, base)
+      throw new Error('Review no longer current. Start a fresh task.')
+    if (atReviewLimit(this.state, project, old?.id))
+      throw new Error('Finish an open review for this project first.')
+    if (!pins) validateProject(p, base)
     const run: Run = {
+      waitFor,
+      repositories: pins,
+      afterApproval: after,
+      dependsOn: dependencies(this.state, project, branch, base),
       project,
       id: crypto.randomUUID(),
       base,
@@ -373,8 +574,6 @@ export class Store {
         ? { kind: p.runner.kind, seed: p.runner.kind === 'game' ? p.runner.seed : undefined }
         : undefined,
       parent,
-      fromOption: source,
-      direction: old?.direction,
       revision: old ? old.revision + 1 : 1,
       refresh,
       rerecord,
@@ -387,91 +586,78 @@ export class Store {
       profileVersion: p.version ?? p.id,
       ...context,
       timeout: this.state.timeout,
-      status: this.occupiedSlots < (this.state.parallel ?? 1) ? 'building' : 'queued',
+      status:
+        !waitFor && !projectFull(this.state, p) && this.occupiedSlots < (this.state.parallel ?? 1)
+          ? 'building'
+          : 'queued',
     }
+    if (waitFor && (screenshot || contextPin))
+      throw Error('Screenshots and version-specific context require an independent task.')
+    checkDependency(this.state, run)
+    if (promotion) {
+      if (!this.builder.ask || parent || retry || autonomous || sample)
+        throw Error('Choose a connection with a browser planner.')
+      const proposed = promote(promotion, p, this.agent, branch)
+      if (pins) {
+        const src = proposed.idea.file
+        const rev = pins.find((r) => src.startsWith(r.key + '/') && !r.readOnly)
+        const repo = repoNames(p).find((r) => r.id === rev?.id)
+        if (!rev || !repo) throw Error('Idea source changed.')
+        const file = src.slice(rev.key.length + 1)
+        recheckIdea(proposed.idea, {
+          [src]: sources({ ...repo, editable: [file] }, rev.base)[file],
+        })
+      } else recheckIdea(proposed.idea, sources({ ...p, editable: [proposed.idea.file] }, base))
+      Object.assign(run, proposed)
+    }
+    if (!autonomous || autonomous.preferences)
+      pinMemory(
+        this.state,
+        run,
+        retry && !retry.edit ? retry.run : refresh || rerecord || visualRepair ? old : undefined,
+      )
     if (autonomous) {
       run.autonomy = autonomous.session
       run.requirements = autonomous.requirements
+      if (run.requirements.some((r) => r.interactive)) run.defect = defect
       if (autonomous.preferences) pinPreferences(this.state, run)
       delete run.localReviewer
     } else {
       pinPreferences(this.state, run)
-      pinVisualRepair(this.state, run)
+      if (scheduledSession) {
+        run.autonomy = scheduledSession
+        delete run.localReviewer
+      } else pinVisualRepair(this.state, run)
     }
-    if (mode === 'explore') {
+    if (!autonomous && !sample) {
+      const prior = retry?.edit ? undefined : (retry?.run ?? old)
+      run.evidence = evidence || (prior?.provider === run.provider ? prior?.evidence : undefined)
+      const previous = retry?.run ?? old
+      const policy = effort ?? (previous?.autoEffort ? 'auto' : prior?.effort)
+      if (policy === 'auto' && !run.refresh && !run.rerecord) {
+        const recommended = recommendedHigh ?? prior?.autoEffort?.recommended
+        const risk = effortRisk([run.goal, run.criteria, run.feedback].join('\n'), recommended)
+        run.autoEffort = { risk, recommended }
+        run.effort = risk || run.repaired ? 'high' : 'standard'
+      } else if (policy !== 'auto') run.effort = policy
       if (
-        parent ||
-        sample ||
-        retry ||
-        p.repository ||
-        (p.runner && (p.runner.kind !== 'browser' || p.runner.web || !this.builder.ask))
+        p.runner?.kind === 'browser' &&
+        (this.builder.ask || proof?.kind === 'browser' || prior?.proof?.kind === 'browser')
       )
-        throw Error(
-          'Explore needs a local static site or a browser project with a planning connection.',
-        )
-      run.explore = createComparison(run, directions, this.state.localAgent, builders)
+        run.defect = defect ?? prior?.defect
+      else if (defect) throw Error('Reproduction needs a browser project and a planner.')
+      if ((run.autoEffort || run.effort === 'high') && !this.builder.ask)
+        throw Error('Independent review needs a planning connection.')
     }
-    if (mode === 'split' && (parent || retry)) throw Error('Start Split from a new objective.')
-    if (mode === 'split' || mode === 'studio' || old?.studio || retry?.run.studio) {
-      const prior = retry && !retry.edit ? retry.run : refresh || rerecord ? old : undefined
-      if (
-        p.runner?.kind !== 'browser' ||
-        p.runner.web ||
-        p.repository ||
-        sample ||
-        visualRepair ||
-        !this.builder.ask
-      )
-        throw Error(
-          'Studio needs a local browser project with editable files and a planning connection.',
-        )
-      if (
-        prior?.studio &&
-        (prior.studio.localAgent !== this.state.localAgent ||
-          prior.provider !== this.agent ||
-          prior.localReviewer !== this.state.localReviewer)
-      )
-        throw Error('Studio connection changed. Restore the original agents to retry this review.')
-      if (
-        retry &&
-        !retry.edit &&
-        this.state.runs.some((r) => r.retryOf === retry.run.id && r.studio)
-      )
-        throw Error('Use the latest Studio attempt to retry.')
-      run.localReviewer = this.state.localReviewer
-      if (!this.studioAvailable)
-        throw Error('Studio needs visual review off or on the same connection as the builder.')
-      run.studio = {
-        ...snapshot({ ...this.state, agent: this.agent }, prior?.studio),
-        localAgent: this.state.localAgent,
-        assignments: [],
-        brief: prior?.studio?.brief,
-        correction: prior?.studio?.correction,
-      }
-      if (mode === 'split' || retry?.run.studio?.split || prior?.studio?.split) {
-        const previous = prior?.studio?.split
-        run.studio.split = previous
-          ? structuredClone(previous)
-          : splitSettings(builders ?? retry?.run.studio?.split?.builders, this.builder !== codex)
-        if (previous) {
-          delete run.studio.split.soloReason
-          for (const part of run.studio.split.plan?.parts ?? []) {
-            if (part.state !== 'ready') {
-              part.state = 'waiting'
-              delete part.error
-            }
-          }
-        }
-      }
-      if (prior) {
-        run.preferences = prior.preferences
-        run.feature = prior.feature
-        run.autoVisualRepair = prior.autoVisualRepair
-        run.timeout = prior.timeout
-        if (prior.repaired) run.repaired = true
-      }
+    pinProof(p, run, proof ?? (retry?.edit ? undefined : (retry?.run.proof ?? old?.proof)))
+    if (pins) delete run.autoVisualRepair
+    if (screenshot) {
+      if (autonomous || sample || parent || retry || !this.builder.ask)
+        throw Error('Screenshots require a new Direct task.')
+      this.screenshots.stage(screenshot, run, p)
     }
     if (run.status === 'building') this.active.set(run.id, new AbortController())
+    if (promotion) linkIdea(promotion.group, run.id)
     this.state.runs.unshift(run)
     this.save()
     return run
@@ -481,7 +667,7 @@ export class Store {
     const agent = this.state.localAgent
     const signal = AbortSignal.timeout(180000)
     const adapter = reviewer === 'adapter' ? this.builder : subscriptionBuilder(reviewer)
-    run.visual = await localVisual(run, dir, timings, adapter, signal)
+    run.visual = await localVisual(run, dir, timings, measured(adapter, run), signal)
     const defect = repairDefect(this.state, run)
     if (defect) {
       if (agent !== this.state.localAgent || run.provider !== this.agent)
@@ -502,10 +688,8 @@ export class Store {
   }
   async execute(run: Run, exampleEdits?: Record<string, string>, dispatch?: Dispatch) {
     if (!!run.autonomy !== !!dispatch) throw Error('Missing autonomy reservation.')
-    if (run.explore && (run.explore.started || this.waiting.has(run.id)))
-      throw Error('Comparison already dispatched.')
-    if (run.studio && (run.studio.started || this.waiting.has(run.id)))
-      throw new Error('Studio run already dispatched.')
+    if (run.startedAt || this.waiting.has(run.id)) throw Error('Run already dispatched.')
+    const screenshot = this.screenshots.take(run)
     const waited = run.status === 'queued'
     if (waited) {
       await new Promise<void>((resume) => {
@@ -522,32 +706,42 @@ export class Store {
     }
     const controller = this.active.get(run.id)
     if (!controller) throw new Error('Run not scheduled.')
-    if (run.studio) run.studio.started = Date.now()
-    if (run.explore) run.explore.started = Date.now()
-    const p = dispatch?.project ?? this.project(run.project)
+    run.startedAt ??= Date.now()
+    let p = dispatch?.project ?? run.buildProfile ?? structuredClone(this.project(run.project))
     const signal = dispatch
       ? AbortSignal.any([controller.signal, dispatch.signal])
       : controller.signal
-    const timer = setTimeout(
-      () => controller.abort('Time limit reached.'),
-      (run.timeout ?? this.state.timeout) * 60000,
-    )
+    const budget = (run.timeout ?? this.state.timeout) * 60000
+    const deadline = Date.now() + budget
+    const timer = setTimeout(() => controller.abort('Time limit reached.'), budget)
+    let previewDir: string | undefined
     try {
       signal.throwIfAborted()
-      if (waited) {
+      if (waited && !run.repositories) {
         const { base, branch } = clean(p.path)
         if (base !== run.base || branch !== run.branch)
           throw new Error('The project branch changed while queued. Start again.')
+        validateProject(p, base)
       }
-      const owner = run.parent ? this.run(run.parent) : undefined
-      const parent = owner ? optionFor(owner, run.fromOption) : undefined
+      const parent = run.parent ? this.run(run.parent) : undefined
       const dir = join(this.dir, run.id)
       let image: string | undefined
+      if (run.screenshots) {
+        if (
+          !screenshot ||
+          run.provider !== this.agent ||
+          (p.version ?? p.id) !== run.profileVersion
+        )
+          throw Error('Project or agent changed. Preview the app again.')
+        previewDir = mkdtempSync(join(tmpdir(), 'slopworks-preview-'))
+        image = join(previewDir, 'original.png')
+        writeFileSync(image, Buffer.from(screenshot, 'base64'), { mode: 0o600 })
+      }
       if (parent && run.visualRepair && run.resume !== 'verification')
         image = resolve(this.dir, parent.id, run.visualRepair.view + '-after.png')
       if (parent && run.region)
         image = resolve(this.dir, parent.id, run.region.device + '-after.png')
-      if (parent && run.moment && (run.studio || run.resume !== 'verification')) {
+      if (parent && run.moment && run.resume !== 'verification') {
         mkdirSync(dir, { recursive: true })
         image = await extractMoment(
           resolve(this.dir, parent.id, run.moment.device + '-after.webm'),
@@ -556,9 +750,19 @@ export class Store {
           signal,
         )
       }
-      const snapshot = run.studio ?? run.explore
-      const localAgent = snapshot ? snapshot.localAgent : this.state.localAgent
-      const builder: Builder =
+      if (
+        !dispatch &&
+        parent &&
+        !run.repositories &&
+        !run.rerecord &&
+        !run.refresh &&
+        run.resume !== 'verification' &&
+        run.provider !== 'Sample' &&
+        (!run.proof || run.proof.kind === 'browser')
+      )
+        p = await optionalObservation(p, parent.candidate ?? run.base, signal)
+      const localAgent = this.state.localAgent
+      const rawBuilder: Builder =
         dispatch?.builder ??
         (run.provider === 'Sample' && !run.rerecord
           ? async () =>
@@ -568,56 +772,13 @@ export class Store {
           : this.builder === codex && localAgent
             ? subscriptionBuilder(localAgent)
             : this.builder)
-      const forRole = (role: 'Atlas' | 'Mika' | 'Scout') => {
-        const key = run.studio?.team?.[role].connection
-        return this.builder === codex && (key === 'Codex' || key === 'Claude Code')
-          ? subscriptionBuilder(key)
-          : builder
-      }
-      if (run.explore) {
-        const reviewer = run.localReviewer
-        await produceComparison(
-          p,
-          run,
-          this.dir,
-          signal,
-          builder,
-          reviewer
-            ? reviewer === 'adapter'
-              ? this.builder
-              : subscriptionBuilder(reviewer)
-            : undefined,
-          () => this.save(),
-          (first, second) => this.runPair(run, signal, first, second),
-        )
-        return
-      }
-      const forPart = (index: number) => {
-        const key = run.studio!.split!.builders[index]
-        if (key === 'default') return forRole('Mika')
-        if (this.builder !== codex) throw Error('Split connection unavailable.')
-        return subscriptionBuilder(key)
-      }
-      const timings = run.studio
-        ? await produceStudio(
-            p,
-            run,
-            parent,
-            dir,
-            signal,
-            forRole('Mika'),
-            image,
-            () => this.save(),
-            () => !!this.state.autoVisualRepair && this.state.localReviewer === run.localReviewer,
-            undefined,
-            { lead: forRole('Atlas'), reviewer: forRole('Scout'), visual: builder },
-            run.studio.split
-              ? {
-                  builders: [forPart(0), forPart(1)],
-                  schedule: (first, second) => this.runPair(run, signal, first, second),
-                }
-              : undefined,
-          )
+      const builder = dispatch || run.provider === 'Sample' ? rawBuilder : measured(rawBuilder, run)
+      const timings = run.repositories
+        ? await produceLinked(p, run, parent, dir, signal, builder, image, async (phase) => {
+            if (phase === 'verifying') run.status = 'verifying'
+            run.phase = phase === 'verifying' ? undefined : phase
+            this.save()
+          })
         : await produce(p, run, parent, dir, signal, builder, image, async (phase) => {
             if (phase === 'checkpoint') {
               run.saved = { source: run.id, sha: run.candidate! }
@@ -629,13 +790,34 @@ export class Store {
             this.save()
           })
       signal.throwIfAborted()
-      dispatch?.check()
-      if (owner) {
-        if (owner.explore) owner.explore.chosen = run.fromOption
-        owner.status = 'revised'
+      if (run.sceneModule) {
+        // Leave time for cleanup and any independent challenge. A supplemental
+        // render shouldn't consume the remaining verification budget.
+        const remaining = deadline - Date.now() - (needsChallenge(run) ? 30000 : 5000)
+        if (remaining < 5000)
+          run.checks?.push('Skipped the supplemental scene because the task time limit was near.')
+        else await captureAgentScene(p, run, dir, signal, remaining)
       }
+      signal.throwIfAborted()
+      dispatch?.check()
+      if (builder.ask && hasMedia(run) && needsChallenge(run)) {
+        run.phase = 'challenge'
+        this.save()
+        run.challenge = await challenge(run, builder.ask, signal, () =>
+          visualSheet(
+            dir,
+            run,
+            AbortSignal.any([signal, AbortSignal.timeout(15000)]),
+            undefined,
+            true,
+          ),
+        )
+        signal.throwIfAborted()
+      }
+      run.delivered = Date.now()
+      if (parent) parent.status = 'revised'
       run.status = 'review'
-      if (run.localReviewer && !run.studio) {
+      if (hasMedia(run) && run.localReviewer) {
         run.visual = { status: 'pending' }
         void this.reviewVisuals(run, dir, timings).catch(() =>
           console.warn('Could not save visual review.'),
@@ -645,17 +827,20 @@ export class Store {
       run.error = signal.aborted ? String(signal.reason) : errorText(e)
       const cancelled = signal.reason === 'Stopped by you.'
       run.status = 'failed'
-      if (run.explore) finishComparison(run, run.error)
       if (cancelled && run.status === 'failed') run.status = 'cancelled'
     } finally {
+      if (previewDir) rmSync(previewDir, { force: true, recursive: true })
       delete run.phase
-      if (run.status !== 'failed' && !run.explore) delete run.requirements
+      if (run.status !== 'failed' && !run.requirements?.[0]?.manual) delete run.requirements
       delete run.repairReason
-      if (run.studio) run.studio.ended = Date.now()
+      run.endedAt = Date.now()
+      if (run.status === 'review') run.delivered ??= run.endedAt
       clearTimeout(timer)
       this.active.delete(run.id)
+      if (run.status === 'failed' || run.status === 'cancelled') refreshFailure(this.state, run)
       this.drain()
       this.save()
+      this.advanceReviews(run.project)
     }
   }
   decide(
@@ -666,32 +851,19 @@ export class Store {
     region?: Region,
     moment?: Moment,
     edit?: RetryEdit,
-    option?: string,
+    saveCheck?: boolean,
+    reviewMs?: number,
   ) {
     if ((region || moment) && action !== 'redirect')
       throw new Error('Only redirects can include a selection.')
     const run = this.run(id)
-    if (option && !run.explore) throw Error('Unexpected alternative.')
     if (action === 'dismiss') {
       dismiss(run)
       this.save()
       return
     }
     if (action === 'retry') {
-      if (run.autonomy) throw Error('Start a new session or create a manual objective.')
-      if (run.explore) {
-        if (
-          edit ||
-          this.state.runs.some(
-            (r) => r !== run && r.project === run.project && (busy(r) || r.status === 'review'),
-          )
-        )
-          throw Error('This comparison cannot be retried.')
-        prepareRetry(run, this.project(run.project), this.agent, this.state, option)
-        void this.execute(run)
-        this.save()
-        return
-      }
+      if (run.autonomy) throw Error('Start a new session or create a Direct task.')
       const next = this.start(run.project, run.goal, run.criteria, run.parent, run.feedback, {
         refresh: run.refresh,
         rerecord: run.rerecord,
@@ -707,54 +879,70 @@ export class Store {
       if (run.autonomy) this.autonomy.stopRun(run)
       if (run.status === 'queued') {
         run.status = 'cancelled'
-        if (run.explore?.options.some((o) => o.status === 'review'))
-          finishComparison(run, 'Retry cancelled.')
-        interruptStudio(run)
         this.waiting.get(id)?.()
         this.waiting.delete(id)
+        this.drain()
+        refreshFailure(this.state, run)
         this.save()
+        this.advanceReviews(run.project)
       } else this.active.get(id)?.abort('Stopped by you.')
       return
     }
-    if (run.status !== 'review' || this.state.runs.some((r) => r.parent === id && busy(r)))
+    if (
+      run.status !== 'review' ||
+      this.autonomy.reserved(run.project) ||
+      this.state.runs.some((r) => r.project === run.project && blocksDecision(r, action))
+    )
       throw new Error('This review is not available.')
-    const selected = action === 'reject' ? run : optionFor(run, option)
+    const selected = run
+    if (pendingPublication(run) && action !== 'approve')
+      throw Error('Finish publishing this partially applied change first.')
     if (action === 'approve') {
-      if (run.studio?.split && (!splitComplete(run) || run.studio.review?.verdict !== 'pass'))
-        throw Error('Only a verified integrated result can be approved.')
-      if (
-        run.studio &&
-        (run.studio.reviewedSha !== run.candidate ||
-          !run.studio.review ||
-          run.studio.review.verdict === 'incomplete')
-      )
-        throw Error('Studio review is incomplete.')
-      approve(this.project(run.project), selected)
-      if (run.explore) run.explore.chosen = selected.id
+      const target = this.project(run.project)
+      const saved = saveCheck ? regression(target, selected) : undefined
+      if (run.repositories) {
+        if (saveCheck) throw Error('Save a regression on a single repository.')
+        approveAll(target, run, () => this.save())
+      } else {
+        if (
+          selected.profileVersion &&
+          selected.profileVersion !== (target.version ?? target.id) &&
+          selected.candidate
+        )
+          validateChanges(target, selected, selected.candidate)
+        approve(target, selected)
+      }
+      if (saved) rememberCheck(this.state, target, saved)
+      run.decided = Date.now()
       run.status = 'approved'
+      afterApproval(this.state, run)
     } else if (action === 'reject' && reason) {
       run.reason = reason
       run.status = 'rejected'
+      run.decided = Date.now()
     } else if (action === 'rerecord') {
       const next = this.start(run.project, run.goal, run.criteria, id, run.feedback, {
         rerecord: true,
-        fromOption: option,
       })
       void this.execute(next)
     } else if (action === 'refresh') {
       const next = this.start(run.project, run.goal, run.criteria, id, undefined, {
         refresh: true,
-        fromOption: option,
       })
       void this.execute(next)
     } else if (action === 'redirect' && reason) {
       const next = this.start(run.project, run.goal, run.criteria, id, reason, {
         region,
         moment,
-        fromOption: option,
       })
       void this.execute(next)
     } else throw new Error('A reason is required.')
+    // A decision supersedes any advisory request, including in another tab.
+    this.active.get('opinion/' + id)?.abort()
+    if (reviewMs && ['approve', 'reject', 'redirect', 'refresh', 'rerecord'].includes(action))
+      run.reviewMs = (run.reviewMs ?? 0) + reviewMs
+    this.drain()
     this.save()
+    if (action === 'approve') this.advanceReviews(run.project)
   }
 }

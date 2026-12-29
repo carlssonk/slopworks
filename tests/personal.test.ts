@@ -9,7 +9,9 @@ import { application } from '../cloud/app.ts'
 import type { Job } from '../cloud/protocol.ts'
 import { harness, proofResponse } from './cloud-harness.ts'
 import { listen, post, type Info } from '../runner/client.ts'
+import { git } from '../server/git.ts'
 import { personalEdits } from '../server/builder.ts'
+import { trackRequest, reports } from '../server/meter.ts'
 import { detectAgents } from '../server/subscriptions.ts'
 import { examples } from '../server/examples.ts'
 
@@ -32,7 +34,7 @@ test('personal runner gets scoped instructions, verifier builds evidence, only p
   const { machine, connection } = await pair(h)
   const second = await pair(h)
   const target = { machine: machine.id, agent: 'Claude Code' }
-  await h.api('settings', { timeout: 10, parallel: 2, target })
+  await h.api('settings', { timeout: 10, target })
   const controller = new AbortController()
   let calls = 0
   const loop = listen(
@@ -107,6 +109,65 @@ test('personal runner gets scoped instructions, verifier builds evidence, only p
   )
 })
 
+test('hosted all-file settings bound each builder reply to the sources actually supplied', async (t) => {
+  const h = await harness()
+  t.after(h.close)
+  const { machine, connection } = await pair(h)
+  await h.api('settings', { timeout: 5, target: { machine: machine.id, agent: 'Codex' } })
+  writeFileSync(
+    join(h.repo, 'index.html'),
+    '<link rel="stylesheet" href="theme-9.css"><main>Hiking</main>',
+  )
+  for (let i = 0; i < 16; i++)
+    writeFileSync(join(h.repo, 'theme-' + i + '.css'), '/*' + 'x'.repeat(8000) + '*/')
+  git(h.repo, 'add', '.')
+  git(h.repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-m', 'Themes')
+  git(h.repo, 'push', h.remote, 'main')
+  const path = 'test/trails'
+  const { files, profile, base } = await h.api('projects/inspect', { path })
+  const p = await h.api('projects', { path, base, profile: { ...profile, editable: files } })
+  assert.equal(p.editable.length, 17)
+  const target = 'theme-9.css'
+  const run = await h.api('runs', {
+    project: p.id,
+    goal: 'Use orange text in ' + target,
+    criteria: '',
+  })
+  const id = h.jobs.at(-1)!.job
+  const working = h.work().catch((e: Error) => e)
+  try {
+    for (let i = 0; i < 120; i++) {
+      const poll = await (await post(connection, 'poll', info)).json()
+      if (poll.waiting.includes(id)) break
+      await sleep(100)
+    }
+    const { packet } = await (await post(connection, 'claim', { id })).json()
+    const sources = JSON.parse(packet.prompt.split('\n').at(-1))
+    assert.deepEqual(packet.editable, Object.keys(sources))
+    assert.ok(packet.editable.includes(target))
+    const omitted = files.find((file: string) => !packet.editable.includes(file))
+    assert.ok(omitted)
+    await assert.rejects(
+      post(connection, 'complete', { id, edits: { [omitted]: 'invalid' } }),
+      /400/,
+    )
+    await post(connection, 'complete', {
+      id,
+      edits: { [target]: 'body { background: navy; color: orange; }' },
+    })
+    const result = await working
+    if (result instanceof Error) throw result
+    const [review] = (await h.state()).runs
+    assert.equal(review.status, 'review')
+    assert.ok(review.diff?.includes(target))
+    assert.equal(h.head(), base)
+  } finally {
+    if ((await h.state()).runs[0].status === 'building')
+      await h.api('runs/' + run.id, { action: 'cancel' })
+    await working
+  }
+})
+
 test('personal job isolation, cancellation, slot limits and quota pause', async (t) => {
   const h = await harness()
   t.after(h.close)
@@ -116,12 +177,13 @@ test('personal job isolation, cancellation, slot limits and quota pause', async 
   await h.api('settings', {
     timeout: 5,
     target: { machine: machine.id, agent: 'Codex' },
-    parallel: 2,
   })
   const start = () => h.api('runs', { project, goal: 'Improve', criteria: '' })
   const run = await start()
-  await assert.rejects(start(), /already has a job/)
   const id = h.jobs.at(-1)!.job
+  const extra = await start()
+  assert.equal(extra.status, 'building')
+  await h.api('runs/' + extra.id, { action: 'cancel' })
   const request = (step: string, data?: object) =>
     fetch(h.url + '/jobs/' + id + '/' + step, {
       method: 'POST',
@@ -193,7 +255,12 @@ test('CLI probes, visual inputs and login refusal use isolated environments', as
       assert.equal(args[0],'exec')
       assert.ok(args.includes('--skip-git-repo-check'))
       if(args.includes('--cloud'))assert.equal(args[args.indexOf('--env')+1],'example')
-      else assert.ok(args.includes('--ignore-user-config'))
+      else {
+        assert.ok(args.includes('--ignore-user-config'))
+        assert.ok(args.includes('--json'))
+        console.log('ignored')
+        console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:17,cached_input_tokens:10,output_tokens:3}}))
+      }
       assert.equal(fs.readFileSync(args[args.indexOf('--image')+1],'utf8'),'png')
       fs.writeFileSync('result.json',JSON.stringify(response))
     }
@@ -211,17 +278,25 @@ test('CLI probes, visual inputs and login refusal use isolated environments', as
       assert.equal(args[args.indexOf('--output-format')+1],'stream-json')
       assert.ok(args.includes('--verbose'))
       console.log(JSON.stringify({type:'assistant',message:'ignore'}))
-      console.log(JSON.stringify({type:'result',structured_output:response}))
+      console.log(JSON.stringify({type:'result',structured_output:response,usage:{input_tokens:4,output_tokens:2,cache_read_input_tokens:8},total_cost_usd:0}))
     }
   `,
   )
   const agents = detectAgents()
   assert.deepEqual(agents, ['Codex', 'Codex Cloud', 'Claude Code'])
   const packet = { prompt: 'test', editable: ['index.html'], image: 'cG5n' }
-  for (const a of agents)
-    assert.deepEqual(await personalEdits(a, packet, new AbortController().signal), {
-      'index.html': 'updated',
-    })
+  for (const a of agents) {
+    const usage = { calls: 0 }
+    assert.deepEqual(
+      await trackRequest(usage, () => personalEdits(a, packet, new AbortController().signal)),
+      {
+        'index.html': 'updated',
+      },
+    )
+    assert.equal(usage.calls, 1)
+    assert.equal(reports(usage)?.tokens, a === 'Codex' ? 20 : a === 'Claude Code' ? 14 : undefined)
+    assert.equal(reports(usage)?.estimateUsd, a === 'Claude Code' ? 0 : undefined)
+  }
   stub('codex', `console.error('Logged in using an API key')`)
   stub('claude', `console.log(JSON.stringify({loggedIn:true,authMethod:'api_key'}))`)
   assert.deepEqual(detectAgents(), [])
@@ -237,7 +312,6 @@ test('two projects run concurrently with independent Cloud callbacks and cancell
   t.after(h.close)
   await h.api('settings', {
     timeout: 10,
-    parallel: 2,
     target: { agent: 'Claude Code Cloud', machine: 'routine' },
   })
   const runs: { id: string }[] = []
@@ -395,7 +469,7 @@ test('Checks re-records a legacy review with verifier-only packets and the exact
     await route.fulfill({ response: await route.fetch({ headers }) })
   })
   await page.goto(h.url)
-  const checks = page.getByRole('button', { name: /checks passed/ })
+  const checks = page.getByRole('button', { name: /Review evidence/ })
   await checks.click()
   await page.getByRole('button', { name: 'Record feature demo' }).click()
   await page.getByText('Feature demo requested').waitFor()
@@ -409,8 +483,8 @@ test('Checks re-records a legacy review with verifier-only packets and the exact
   assert.equal(h.head(), original.base)
   await page.reload()
   await checks.click()
-  await page.getByText('Feature checks · After').waitFor()
-  await page.getByText('Regression checks · Before and After').waitFor()
+  await page.getByText('Demo goals · After').waitFor()
+  await page.getByText('Observed by Slopworks').waitFor()
   assert.ok(await page.locator('.details').evaluate((el) => el.scrollWidth <= el.clientWidth))
   await h.api('runs/' + next.id, { action: 'approve' })
   await h.work()

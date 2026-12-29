@@ -14,6 +14,24 @@ export const labels = {
   revised: 'Revised',
   failed: 'Failed',
 }
+export function IdeaGuidance({ idea }: { idea: import('../server/standing').Idea }) {
+  if (!idea.principleText && !idea.goalText) return null
+  return (
+    <div className="grid gap-1">
+      {idea.principleText && (
+        <p>
+          <strong>Design principle</strong> · {idea.principleText}
+        </p>
+      )}
+      {idea.goalText && (
+        <p>
+          <strong>Project goal</strong> · {idea.goalText}
+        </p>
+      )}
+    </div>
+  )
+}
+
 export function ago(time: number) {
   const min = Math.floor((Date.now() - time) / 60000)
   if (min < 1) return 'Just now'

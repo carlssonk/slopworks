@@ -19,7 +19,12 @@ async function main() {
     throw new Error('Use pnpm runner status, connect or start.')
   const slots = Number(process.env.SLOPWORKS_SLOTS ?? 3)
   if (![1, 2, 3].includes(slots)) throw new Error('Choose 1–3 slots with SLOPWORKS_SLOTS.')
-  const info = { agents, slots, name: (process.env.SLOPWORKS_NAME || hostname()).slice(0, 64) }
+  const info = {
+    agents,
+    slots,
+    native: true,
+    name: (process.env.SLOPWORKS_NAME || hostname()).slice(0, 64),
+  }
   let connection: Connection
   if (command === 'connect') {
     if (!agents.length)

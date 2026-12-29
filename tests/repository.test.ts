@@ -71,128 +71,166 @@ test('repository access enforces file boundaries and preserves upstream edits on
   assert.throws(() => reapply(p, prior, commit(dir)), /Could not combine/)
 })
 
-test('Claude repository builder receives a filtered runnable snapshot and publishes only the reviewed delta', async (t) => {
-  const h = await harness(true)
-  t.after(h.close)
-  const tmp = scratch()
-  t.after(() => rmSync(tmp, { recursive: true, force: true }))
-  mkdirSync(join(h.repo, '.github'))
-  for (const file of ['.env', '.github/ci.yml', 'old.txt', 'secret.pem'])
-    writeFileSync(join(h.repo, file), 'fixture')
-  writeFileSync(join(h.repo, 'check.js'), 'console.log("ready")')
-  commit(h.repo)
-  git(h.repo, 'push', h.remote, 'main')
-  const scan = await h.api('projects/inspect', { path })
-  const p = await h.api('projects', {
-    path,
-    profile: { ...scan.profile, repository: true, editable: [] },
-    base: scan.base,
-  })
-  const objective = { project: p.id, goal: 'Highlight newly logged hikes', criteria: '' }
-  await assert.rejects(h.api('runs', objective), /Select Claude/)
-  await h.api('settings', { timeout: 10, target })
-  await h.api('runs', objective)
-  let stopped = false
-  const worker = h
-    .work()
-    .catch((e: Error) => e)
-    .finally(() => {
-      stopped = true
-    })
-  for (const i of [0, 1, 2]) {
-    for (let n = 0; n < 240 && !stopped && !h.fires[i]; n++) await sleep(100)
-    if (!h.fires[i]) assert.fail((await h.state()).runs[0].error ?? 'Expected a Claude task ' + i)
-    const { id, secret } = h.fires[i]
-    const send = async (step: string, body: object = {}, status = 200) => {
-      const response = await fetch(h.url + '/jobs/personal/' + step, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Slopworks-Task': secret },
-        body: JSON.stringify({ id, ...body }),
+for (const native of [true, false])
+  test(
+    native
+      ? 'Tested Claude routines receive the whole repository by default and publish after review'
+      : 'Legacy Claude repository builder receives a filtered runnable snapshot and publishes only the reviewed delta',
+    async (t) => {
+      const h = await harness(true)
+      t.after(h.close)
+      const tmp = scratch()
+      t.after(() => rmSync(tmp, { recursive: true, force: true }))
+      mkdirSync(join(h.repo, '.github'))
+      for (const file of ['.env', '.github/ci.yml', 'old.txt', 'secret.pem'])
+        writeFileSync(join(h.repo, file), 'fixture')
+      writeFileSync(join(h.repo, 'check.js'), 'console.log("ready")')
+      commit(h.repo)
+      git(h.repo, 'push', h.remote, 'main')
+      const scan = await h.api('projects/inspect', { path })
+      if (native) {
+        await h.api('claude', { action: 'test' })
+        const { id, secret } = h.fires.shift()!
+        for (const step of ['claim', 'complete']) {
+          const response = await fetch(h.url + '/jobs/personal/' + step, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-Slopworks-Task': secret },
+            body: JSON.stringify(
+              step === 'claim'
+                ? { id, workspaceVersion: 1 }
+                : { id, edits: { 'connection.txt': 'connected' } },
+            ),
+          })
+          assert.equal(response.status, 200)
+        }
+        assert.equal((await h.state()).claude?.test?.native, true)
+      }
+      const p = await h.api('projects', {
+        path,
+        profile: native ? scan.profile : { ...scan.profile, repository: true, editable: [] },
+        base: scan.base,
       })
-      if (response.status !== status)
-        assert.fail(step + ' ' + response.status + ' ' + (await response.text()).slice(0, 200))
-      return response
-    }
-    const { packet } = await (await send('claim', { workspaceVersion: 1 })).json()
-    if (i !== 1) {
-      assert.equal(packet.workspace, undefined)
-      await send('workspace', {}, 400)
-      await send('complete', { edits: proofResponse(packet.prompt) })
-      continue
-    }
-    assert.equal(packet.workspace, true)
-    assert.match(packet.prompt, /Highlight newly logged hikes/)
-    const archive = await send('workspace')
-    execFileSync('tar', ['-xzf', '-', '-C', tmp], {
-      input: Buffer.from(await archive.arrayBuffer()),
-    })
-    for (const name of ['.git', '.github', '.env', 'secret.pem'])
-      assert.equal(existsSync(join(tmp, name)), false)
-    assert.equal(
-      execFileSync(process.execPath, ['check.js'], { cwd: tmp }).toString().trim(),
-      'ready',
-    )
-    const edits = {
-      'index.html':
-        readFileSync(join(tmp, 'index.html'), 'utf8') +
-        '\n<link rel="stylesheet" href="theme/style.css">',
-      'theme/style.css': 'li:first-child{background:#d6edca;padding:20px}',
-      'old.txt': null,
-      'new.txt': readFileSync(join(tmp, 'old.txt'), 'utf8'),
-    }
-    mkdirSync(join(tmp, 'theme'))
-    writeFileSync(join(tmp, 'theme/style.css'), edits['theme/style.css'])
-    writeFileSync(join(tmp, 'index.html'), edits['index.html'])
-    const browser = await chromium.launch()
-    try {
-      const page = await browser.newPage()
-      await page.goto(pathToFileURL(join(tmp, 'index.html')).href)
-      await page.locator('input').fill('Test')
-      await page.locator('button').click()
-      assert.equal(
-        await page.locator('li').evaluate((el) => getComputedStyle(el).backgroundColor),
-        'rgb(214, 237, 202)',
-      )
-      assert.ok((await page.screenshot()).length > 1000)
-    } finally {
-      await browser.close()
-    }
-    const report = {
-      commands: ['node check.js → ready'],
-      observation: 'New hike highlighted in browser.',
-    }
-    await send('complete', { edits }, 400)
-    await send('complete', { edits: { '.github/deploy.yml': 'bad' }, report }, 400)
-    await send('complete', { edits, report })
-    await send('workspace', {}, 403)
-    assert.equal(await h.media.head('handoffs/' + h.jobs[0].job + '/workspace-build.tar.gz'), null)
-  }
-  assert.equal(await worker, undefined)
-  const [run] = (await h.state()).runs
-  assert.equal(run.status, 'review', run.error)
-  assert.equal(run.builderReport?.observation, 'New hike highlighted in browser.')
-  assert.ok(run.feature?.requirements.length)
-  assert.match(run.diff!, /deleted file mode/)
-  assert.equal(h.head(), run.base)
-  await h.api('runs/' + run.id, { action: 'approve' })
-  await h.work()
-  assert.equal(h.head(), run.candidate)
-  assert.equal(blob(h.remote, h.head(), 'new.txt').toString(), 'fixture')
-  assert.equal(blob(h.remote, h.head(), '.env').toString(), 'fixture')
-  assert.throws(() => blob(h.remote, h.head(), 'old.txt'))
-})
+      const objective = { project: p.id, goal: 'Highlight newly logged hikes', criteria: '' }
+      await h.api('settings', { timeout: 10, target })
+      await h.api('runs', objective)
+      let stopped = false
+      const worker = h
+        .work()
+        .catch((e: Error) => e)
+        .finally(() => {
+          stopped = true
+        })
+      for (const i of [0, 1, 2]) {
+        for (let n = 0; n < 240 && !stopped && !h.fires[i]; n++) await sleep(100)
+        if (!h.fires[i])
+          assert.fail((await h.state()).runs[0].error ?? 'Expected a Claude task ' + i)
+        const { id, secret } = h.fires[i]
+        const send = async (step: string, body: object = {}, status = 200) => {
+          const response = await fetch(h.url + '/jobs/personal/' + step, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-Slopworks-Task': secret },
+            body: JSON.stringify({ id, ...body }),
+          })
+          if (response.status !== status)
+            assert.fail(step + ' ' + response.status + ' ' + (await response.text()).slice(0, 200))
+          return response
+        }
+        const { packet } = await (await send('claim', { workspaceVersion: 1 })).json()
+        if (i !== 1) {
+          assert.equal(packet.workspace, undefined)
+          await send('workspace', {}, 400)
+          await send('complete', { edits: proofResponse(packet.prompt) })
+          continue
+        }
+        assert.equal(packet.workspace, true)
+        assert.match(packet.prompt, /Highlight newly logged hikes/)
+        const archive = await send('workspace')
+        execFileSync('tar', ['-xzf', '-', '-C', tmp], {
+          input: Buffer.from(await archive.arrayBuffer()),
+        })
+        assert.equal(existsSync(join(tmp, '.git')), false)
+        for (const name of ['.github', '.env', 'secret.pem'])
+          assert.equal(existsSync(join(tmp, name)), native)
+        assert.equal(
+          execFileSync(process.execPath, ['check.js'], { cwd: tmp }).toString().trim(),
+          'ready',
+        )
+        const edits = {
+          'index.html':
+            readFileSync(join(tmp, 'index.html'), 'utf8') +
+            '\n<link rel="stylesheet" href="theme/style.css">',
+          'theme/style.css': 'li:first-child{background:#d6edca;padding:20px}',
+          'old.txt': null,
+          'new.txt': readFileSync(join(tmp, 'old.txt'), 'utf8'),
+        }
+        mkdirSync(join(tmp, 'theme'))
+        writeFileSync(join(tmp, 'theme/style.css'), edits['theme/style.css'])
+        writeFileSync(join(tmp, 'index.html'), edits['index.html'])
+        const browser = await chromium.launch()
+        try {
+          const page = await browser.newPage()
+          await page.goto(pathToFileURL(join(tmp, 'index.html')).href)
+          await page.locator('input').fill('Test')
+          await page.locator('button').click()
+          assert.equal(
+            await page
+              .locator('li:first-child')
+              .evaluate((el) => getComputedStyle(el).backgroundColor),
+            'rgb(214, 237, 202)',
+          )
+          assert.ok((await page.screenshot()).length > 1000)
+        } finally {
+          await browser.close()
+        }
+        const report = {
+          commands: ['node check.js → ready'],
+          observation: 'New hike highlighted in browser.',
+        }
+        await send('complete', { edits }, 400)
+        if (!native) await send('complete', { edits: { '.github/deploy.yml': 'bad' }, report }, 400)
+        else await send('complete', { edits: { '../invalid': 'bad' }, report }, 400)
+        await send('complete', { edits, report })
+        await send('workspace', {}, 403)
+        assert.equal(
+          await h.media.head('handoffs/' + h.jobs[0].job + '/workspace-build.tar.gz'),
+          null,
+        )
+      }
+      assert.equal(await worker, undefined)
+      const [run] = (await h.state()).runs
+      assert.equal(run.status, 'review', run.error)
+      assert.equal(run.builderReport?.observation, 'New hike highlighted in browser.')
+      assert.ok(run.feature?.requirements.length)
+      assert.match(run.diff!, /deleted file mode/)
+      assert.equal(h.head(), run.base)
+      await h.api('runs/' + run.id, { action: 'approve' })
+      await h.work()
+      assert.equal(h.head(), run.candidate)
+      assert.equal(blob(h.remote, h.head(), 'new.txt').toString(), 'fixture')
+      assert.equal(blob(h.remote, h.head(), '.env').toString(), 'fixture')
+      assert.throws(() => blob(h.remote, h.head(), 'old.txt'))
+    },
+  )
 
 test('older Claude prompts and cancellation revoke repository downloads and clear temporary archives', async (t) => {
   const h = await harness(true)
   t.after(h.close)
   const scan = await h.api('projects/inspect', { path })
-  const profile = { ...scan.profile, repository: true, editable: [], runner: undefined }
+  // Static verification cannot require the list item that only the JS form creates.
+  const profile = {
+    ...scan.profile,
+    repository: true,
+    editable: [],
+    runner: undefined,
+    visible: ['h1', 'form'],
+  }
   const { id: project } = await h.api('projects', { path, profile, base: scan.base })
   await h.api('settings', { timeout: 10, target })
   for (const i of [0, 1]) {
     const run = await h.api('runs', { project, goal: 'Change CSS', criteria: '' })
     const worker = h.work().catch((e: Error) => e)
     for (let n = 0; n < 100 && !h.fires[i]; n++) await sleep(100)
+    if (!h.fires[i]) assert.fail((await h.state()).runs[0].error ?? 'Expected a Claude task ' + i)
     const { id, secret } = h.fires[i]
     const send = async (step: string, version?: number) =>
       (

@@ -4,7 +4,7 @@ import type { VisualReview } from '../server/visual'
 
 const priority = { concern: 0, uncertain: 1, pass: 2 }
 const categories = {
-  objective: 'Objective',
+  objective: 'Requested outcome',
   regressions: 'Regressions',
   design: 'Design',
   evidence: 'Evidence',
@@ -51,7 +51,7 @@ export function VisualBadge({ review }: { review: VisualReview }) {
   return (
     <span className="row green">
       <Eye />
-      Visuals passed
+      Visual review · Clear
     </span>
   )
 }

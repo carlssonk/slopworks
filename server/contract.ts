@@ -1,4 +1,6 @@
 import { z } from 'zod'
+import { goalLimit } from '../src/model.ts'
+export const objectiveGoal = z.string().trim().min(1).max(goalLimit)
 export const pathRule = z
   .string()
   .max(320)
@@ -8,7 +10,7 @@ const arg = z
   .string()
   .max(512)
   .regex(/^[^\0]*$/)
-const argv = z
+export const argv = z
   .array(arg)
   .min(1)
   .max(32)
@@ -18,7 +20,7 @@ const argv = z
   )
 const selector = z.string().trim().min(1).max(150)
 const role = z.enum(['host', 'guest']).optional()
-const steps = z
+export const steps = z
   .array(
     z.union([
       z.strictObject({ role, click: selector }),
@@ -28,7 +30,6 @@ const steps = z
       z.strictObject({ role, text: selector }),
     ]),
   )
-  .min(1)
   .max(32)
 const web = z
   .strictObject({
@@ -48,7 +49,7 @@ const web = z
   .optional()
 const hooks = { setup: argv.optional(), check: argv.optional() }
 const runner = z.discriminatedUnion('kind', [
-  z.strictObject({ ...hooks, kind: z.literal('cli'), command: argv }),
+  z.strictObject({ ...hooks, kind: z.literal('cli'), command: z.union([z.tuple([]), argv]) }),
   z.strictObject({ ...hooks, web, kind: z.literal('browser'), steps }),
   z.strictObject({
     ...hooks,
@@ -58,8 +59,22 @@ const runner = z.discriminatedUnion('kind', [
     steps,
   }),
 ])
+export const direction = z
+  .array(
+    z
+      .string()
+      .trim()
+      .min(1)
+      .max(400)
+      .regex(/^[^\p{Cc}]+$/u),
+  )
+  .refine((items) => items.join('\n').length <= 2000, 'Use up to 2,000 characters per list.')
 const shape = z
   .object({
+    wildcard: z.strictObject({ principles: direction, goals: direction }).optional(),
+    agentChecks: z.boolean().optional(),
+    shareRuntime: z.boolean().optional(),
+    contextFiles: z.array(pathRule).max(64).optional(),
     repository: z.boolean().optional(),
     name: z.string().trim().min(1).max(64),
     instructions: z.string().trim().max(4000).default(''),
@@ -67,13 +82,11 @@ const shape = z
     entry: pathRule,
     editable: z
       .array(pathRule)
-      .max(12)
       .refine((files) => new Set(files).size === files.length, 'Choose distinct files.'),
     visible: z.array(selector).max(12).default([]),
     runner: runner.optional(),
   })
   .strict()
-export const checks = shape.pick({ visible: true, runner: true })
 export const contract = shape
   .refine(
     (p) => (p.repository ? p.editable.length === 0 : p.editable.length > 0),
@@ -84,10 +97,8 @@ export const contract = shape
     'Static sites only allow HTML and CSS edits.',
   )
   .refine(
-    (p) =>
-      p.runner?.kind === 'cli' ||
-      ((p.entry.endsWith('.html') || p.runner?.web) && p.visible.length),
-    'Choose visible elements and an HTML entry or app server.',
+    (p) => p.runner?.kind === 'cli' || p.entry.endsWith('.html') || !!p.runner?.web,
+    'Choose an HTML entry or app server.',
   )
   .refine(
     (p) => p.runner?.kind !== 'browser' || p.runner.steps.every((step) => !step.role),
@@ -111,5 +122,8 @@ export const connection = z.strictObject({
     .regex(/^[a-f0-9]{40}$/)
     .optional(),
 })
-export const settings = connection.required({ profile: true, base: true }).omit({ path: true })
-export const suggestionRequest = connection.required().extend({ profile: shape })
+export const inspection = connection.pick({ path: true }).extend({ entry: pathRule.optional() })
+export const settings = connection
+  .required({ profile: true, base: true })
+  .omit({ path: true })
+  .extend({ taskLimit: z.number().int().min(1).max(5).optional() })

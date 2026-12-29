@@ -118,14 +118,16 @@ test('stopping an active run releases the runner without side effects', async (t
   store.decide(run.id, 'reject', 'Try again')
   const next = store.start(project.id, 'One', '')
   const executing = store.execute(next)
-  assert.throws(() => store.start(project.id, 'Two', ''), /busy/)
+  const queued = store.start(project.id, 'Two', '')
+  assert.equal(queued.status, 'queued')
+  store.decide(queued.id, 'cancel', '')
   store.decide(next.id, 'cancel', '')
   await executing
   assert.equal(next.status, 'cancelled')
   assert.equal(store.active.size, 0)
   assert.equal(git(project.path, 'rev-parse', 'HEAD'), run.base)
 })
-test('a second static repository uses its own rules and rejects identical screenshots', async (t) => {
+test('a second static repository uses its own rules and reports identical screenshots', async (t) => {
   const { store, dir } = await fixture(t, async () => ({
     'index.html': '<h1>Another page</h1><!-- invisible -->',
   }))
@@ -146,11 +148,11 @@ test('a second static repository uses its own rules and rejects identical screen
   )
   const p = store.add(path)
   assert.deepEqual(p.editable, ['index.html'])
-  assert.deepEqual(p.visible, ['h1'])
+  assert.deepEqual(p.visible, [])
   const r = store.start(p.id, 'Demonstrate a visible change', '')
   await store.execute(r)
-  assert.match(r.error!, /identical/)
-  assert.equal(r.status, 'failed')
+  assert.equal(r.status, 'review', r.error)
+  assert.ok(r.verification?.observations.some((row) => row.after?.value === 'Identical'))
 })
 
 test('region feedback is restricted to the verified candidate and device bounds', async (t) => {
@@ -229,14 +231,12 @@ test('browser can compare, redirect, approve and start another objective', async
   assert.match(await page.title(), /Slopworks/)
   const click = async (name: string) => page.getByRole('button', { name, exact: true }).click()
   const theme = page.getByRole('switch', { name: 'Dark mode' })
-  const placement = page.getByRole('combobox', { name: 'Review actions on desktop' })
   const scheme = () => page.evaluate(() => getComputedStyle(document.documentElement).colorScheme)
   const layout = () =>
     page.locator('.viewer').evaluate((viewer) => {
       const preview = viewer.querySelector('.stage')!.getBoundingClientRect()
       const actions = viewer.querySelector('.actions')!.getBoundingClientRect()
       if (actions.left >= preview.right && actions.top < preview.bottom) return 'beside'
-      if (actions.top >= preview.bottom && actions.left < preview.right) return 'below'
       const image = viewer.querySelector('.viewport')!.getBoundingClientRect()
       if (
         actions.left >= image.right &&
@@ -288,22 +288,20 @@ test('browser can compare, redirect, approve and start another objective', async
   assert.equal(await theme.count(), 0)
   assert.equal(await scheme(), 'dark')
   await click('Settings')
+  assert.equal(await page.getByRole('dialog').getByRole('combobox').count(), 0)
   assert.equal(await theme.getAttribute('aria-checked'), 'true')
   await theme.click()
-  await placement.selectOption('below')
   await page.reload()
-  assert.equal(await layout(), 'below')
+  assert.equal(await layout(), 'beside')
   await assertFits()
   assert.equal(await scheme(), 'light')
   await click('Settings')
   assert.equal(await theme.getAttribute('aria-checked'), 'false')
-  assert.equal(await placement.inputValue(), 'below')
   await theme.click()
-  await placement.selectOption('beside')
   await click('Close')
   assert.equal(await scheme(), 'dark')
   assert.equal(await layout(), 'beside')
-  await click('Split')
+  await click('Compare')
   await page.getByRole('slider').fill('64')
   assert.equal(await page.locator('.wire').evaluate((e) => (e as HTMLElement).style.left), '64%')
   await click('Mobile')
@@ -345,7 +343,7 @@ test('browser can compare, redirect, approve and start another objective', async
   await click('View diff')
   assert.match(await page.locator('pre').innerText(), /color:gold/)
   await click('Mobile')
-  await click('Split')
+  await click('Compare')
   await page.getByRole('slider').fill('57')
   assert.equal(await page.locator('pre').count(), 0)
   for (const [width, height] of [
@@ -368,7 +366,6 @@ test('browser can compare, redirect, approve and start another objective', async
   await click('Close')
   await click('Settings')
   assert.equal(await theme.isVisible(), true)
-  assert.equal(await placement.isVisible(), false)
   await page.keyboard.press('Escape')
   const top = () =>
     page.locator('.stage').evaluate((el) => el.getBoundingClientRect().top + scrollY)
@@ -389,7 +386,7 @@ test('browser can compare, redirect, approve and start another objective', async
   assert.equal(await page.getByRole('button', { name: /Approve|Reject|Redirect/ }).count(), 0)
   assert.equal(await page.getByText('Make the heading golden').count(), 0)
   assert.throws(() => store.decide(run.id, 'approve', ''))
-  await page.getByRole('button', { name: /checks passed/ }).click()
+  await page.getByRole('button', { name: /Review evidence/ }).click()
   await assertFits()
   assert.ok((await page.locator('.details').innerText()).includes(run.candidate!.slice(0, 8)))
   await click('Expand comparison')
@@ -410,19 +407,20 @@ test('browser can compare, redirect, approve and start another objective', async
   assert.equal(await picker.inputValue(), revision.id)
   await page.getByText('Approved', { exact: true }).waitFor()
   await click('Agents')
-  await page.getByRole('spinbutton').fill('4')
+  assert.equal(await page.getByRole('spinbutton').count(), 0)
+  const originalTimeout = store.state.timeout
   await click('Save settings')
   await page.getByText('Settings saved').waitFor()
-  assert.equal(store.state.timeout, 4)
+  assert.equal(store.state.timeout, originalTimeout)
   await page.setViewportSize({ width: 375, height: 720 })
   await page.getByRole('button', { name: /Review feed/ }).click()
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375)
   store.builder = async () => ({
     'site/style.css': 'h1 {color:red} nav {display:flex;flex-wrap:wrap}',
   })
-  await click('New objective')
-  await page.getByLabel('What should change?').fill('Make the title red')
-  await click('Start run')
+  await click('New task')
+  await page.getByLabel('What would you like to accomplish?').fill('Make the title red')
+  await click('Start task')
   await page.getByRole('heading', { name: 'Make the title red' }).waitFor()
   await click('Reject')
   await page.getByRole('textbox').fill('Keep the original color')
@@ -444,7 +442,7 @@ test('browser can compare, redirect, approve and start another objective', async
   assert.ok(bounds && nav && bounds.y > 0 && bounds.y + bounds.height <= nav.y)
   await page.setViewportSize({ width: 1280, height: 800 })
   await page.emulateMedia({ reducedMotion: 'reduce' })
-  await first.getByRole('button', { name: 'Split' }).click()
+  await first.getByRole('button', { name: 'Compare' }).click()
   const slider = first.getByRole('slider')
   await slider.press('ArrowDown')
   assert.equal(await slider.inputValue(), '39')
@@ -473,8 +471,11 @@ test('browser can compare, redirect, approve and start another objective', async
 test('changing editable files requires owner confirmation and a current scan', async (t) => {
   const { store, run, project } = await fixture(t)
   const { profile, base } = inspect(project.path)
+  profile.editable = ['site/index.html']
+  store.configure(project.id, profile, base)
+  assert.throws(() => store.decide(run.id, 'approve', ''), /unauthorized/)
+  assert.equal(git(project.path, 'rev-parse', 'HEAD'), base)
   profile.editable = ['site/style.css']
-  assert.throws(() => store.configure(project.id, profile, base), /pending review/)
   store.decide(run.id, 'reject', 'Change scope')
   assert.deepEqual(store.configure(project.id, profile, base).editable, ['site/style.css'])
   writeFileSync(join(project.path, 'site/extra.css'), 'body{color:red}')

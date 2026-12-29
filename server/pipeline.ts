@@ -1,8 +1,16 @@
 import { git, propose, reapply, validateChanges } from './git.ts'
 import type { Builder } from './builder.ts'
 import type { Project, Run } from '../src/model.ts'
-import { planAcceptance } from './feature.ts'
-import { verify, type Planning, type DemoTimings } from './verify.ts'
+import { planAcceptance, setAcceptance } from './feature.ts'
+import {
+  checkBaseline,
+  baselineProof,
+  runtimeProfile,
+  withNavigation,
+  verify,
+  type Planning,
+  type DemoTimings,
+} from './verify.ts'
 import type { WebHost } from './providers/browser.ts'
 import { DemoError } from './providers/demo.ts'
 
@@ -17,6 +25,7 @@ export async function produce(
   phase?: (value: Run['phase'] | 'verifying' | 'checkpoint') => Promise<void>,
   host?: WebHost,
 ) {
+  p = runtimeProfile(p)
   const resume = run.resume === 'verification'
   const rehearse = run.rerecord || run.refresh || resume
   const ask = builder.ask
@@ -25,21 +34,67 @@ export async function produce(
     (!parent?.candidate || parent.base !== run.base || parent.project !== run.project)
   )
     throw new Error('The original visual review is unavailable.')
-  if (run.requirements && !ask && !run.visualRepair)
+  if (run.requirements && !run.requirements[0]?.manual && !ask && !run.visualRepair && !run.proof)
     throw new Error('This retry requires the original verification planner.')
-  if (run.refresh || run.visualRepair) run.feature = parent?.feature
+  if (run.refresh || run.rerecord) {
+    run.proposal = parent?.proposal
+    run.native = parent?.native
+    run.sceneModule = parent?.sceneModule
+  }
+  if (run.refresh || run.visualRepair) {
+    run.feature = parent?.feature
+    if (parent?.requirements?.[0]?.manual) run.requirements = parent.requirements
+  }
+  if (p.runner?.kind === 'cli' && !p.runner.command.length && run.criteria)
+    throw Error(
+      'A required output needs a terminal command. Configure one or clear the required output.',
+    )
+  const initialProof = baselineProof(run)
+
+  if (!rehearse) {
+    await phase?.('preflight')
+    const observe =
+      !!p.shareRuntime &&
+      !host &&
+      !run.autonomy &&
+      !parent &&
+      run.provider !== 'Sample' &&
+      (!run.proof || run.proof.kind === 'browser')
+    p = await checkBaseline(p, run.base, signal, host, initialProof, observe)
+    await phase?.(undefined)
+  }
   let planning: Planning | undefined
-  if (p.runner?.kind === 'browser' && !run.refresh && !run.visualRepair && ask) {
-    const query = (prompt: string) => ask(prompt, signal)
+  if (p.runner?.kind === 'browser' && !run.refresh && !run.visualRepair && !run.proof && ask) {
+    const query = (prompt: string, retry?: boolean) =>
+      ask(
+        prompt,
+        signal,
+        run.autoEffort && (run.defect || run.autoEffort.replanned) ? 'high' : run.effort,
+        undefined,
+        undefined,
+        retry,
+      )
+    let planned = false
     if (!run.requirements) await phase?.('criteria')
     const requirements = run.requirements ?? (await planAcceptance(query, p, run))
-    run.requirements = requirements
+    setAcceptance(run, requirements)
+    const proof = baselineProof(run)
+    if (((proof && !initialProof) || requirements[0]?.navigation?.length) && !rehearse)
+      await checkBaseline(
+        withNavigation({ ...p, regressions: undefined }, requirements),
+        run.base,
+        signal,
+        host,
+        proof,
+      )
     planning = {
       requirements,
-      ask: async (prompt: string) => {
+      ask: async (prompt: string, retry?: boolean) => {
+        if (planned && run.autoEffort) run.autoEffort.replanned = true
+        planned = true
         await phase?.('plan')
         try {
-          return await query(prompt)
+          return await query(prompt, retry)
         } finally {
           await phase?.(undefined)
         }
@@ -50,7 +105,18 @@ export async function produce(
   let start = run.refresh ? run.base : (parent?.candidate ?? run.base)
   for (let attempt = 0; ; attempt++) {
     signal.throwIfAborted()
-    await candidate(p, run, parent, start, signal, builder, image)
+    try {
+      await candidate(p, run, parent, start, signal, builder, image)
+    } catch (error) {
+      if (
+        attempt &&
+        run.repairReason &&
+        error instanceof Error &&
+        error.message === 'No new changes were produced.'
+      )
+        throw Error('Repair left the failure unchanged. ' + run.repairReason)
+      throw error
+    }
     if (attempt) await phase?.(undefined)
     if (attempt === 0) await phase?.('verifying')
     if (!rehearse) await phase?.('checkpoint')
@@ -59,14 +125,14 @@ export async function produce(
       const checks = await verify(p, run, dir, signal, planning, host, timings)
       signal.throwIfAborted()
       delete run.repairReason
-      delete run.requirements
+      if (!run.requirements?.[0]?.manual) delete run.requirements
       run.checks = checks
       return timings
     } catch (error) {
       signal.throwIfAborted()
       const message = (error as Error).message
       if (
-        !planning ||
+        (!planning && run.proof?.kind !== 'browser') ||
         rehearse ||
         attempt ||
         !(error instanceof DemoError || message.startsWith('after verification failed.')) ||
@@ -75,9 +141,10 @@ export async function produce(
         throw error
       // Only code gets a repair. Keep the approved regression steps and the
       // original acceptance criteria fixed, including failed assertions.
+      if (run.autoEffort) run.effort = 'high'
+      run.repaired = true
       await phase?.('repair')
       start = run.candidate!
-      run.repaired = true
       run.repairReason = message.slice(0, 600)
     }
   }

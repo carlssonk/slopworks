@@ -1,26 +1,59 @@
-import { editTeam } from '../server/team.ts'
-import { memberName } from '../src/team.ts'
-import { interruptStudio } from '../server/studio-contract.ts'
+import { verification } from '../server/evidence-schema.ts'
+import { hasMedia, hasVideo } from '../src/verification.ts'
+import { permitted } from '../src/model.ts'
+import { remoteHead, remotePins, remoteStatus } from './links.ts'
 import {
-  available,
-  assignmentTarget,
-  enableStudio,
-  measure,
-  prepareStudio,
-  ready,
-  studioCheckpoint,
-  studioReply,
-  studioVisualPacket,
-} from './studio.ts'
+  branchStatus,
+  membership,
+  modify,
+  retainLinks,
+  selection,
+  pinned,
+  combinedDiff,
+  pendingPublication,
+} from '../server/links.ts'
+import {
+  advanceSessions,
+  authorizedProject,
+  charge,
+  checkSession,
+  changePlan,
+  discovered,
+  discoveryPrompt,
+  reserved,
+} from './autonomy.ts'
+import { changeIdeas, linkIdea, promotion, recheckIdea } from '../server/backlog.ts'
+import { addReport } from './usage.ts'
+import { atReviewLimit, canSubmit, blocksDecision } from '../src/model.ts'
+import {
+  afterApproval,
+  checkDependency,
+  resolveDependencies,
+  refreshFailure,
+} from '../server/review-queue.ts'
+import { followup, updateMemory } from '../server/memory.ts'
+import {
+  keepRegressions,
+  ownerProof,
+  pinProof,
+  regression,
+  rememberCheck,
+} from '../server/proof.ts'
 import { updatePreferences } from '../server/preferences.ts'
 import { prepareVisual, finishVisual } from './visual.ts'
 import { assessVisual, repairDefect } from '../server/visual.ts'
-import { checkedChanges, reportSchema } from '../server/repository.ts'
+import {
+  workspacePartBytes,
+  workspaceMaxParts,
+  checkedChanges,
+  reportSchema,
+} from '../server/repository.ts'
 import { savedRoutine, sealTrigger, type Probe } from './routine.ts'
 import {
   acceptance,
   featureSchema,
   parseAcceptance,
+  setAcceptance,
   PlanError,
   proofFile,
 } from '../server/feature.ts'
@@ -34,18 +67,18 @@ import type {
   ReadableStream as WorkerStream,
 } from '@cloudflare/workers-types'
 import { busy, queued, viewsFor, type Run, type Project } from '../src/model.ts'
-import { connection, settings, suggestionRequest } from '../server/contract.ts'
+import { connection, inspection, settings, objectiveGoal } from '../server/contract.ts'
+import { configure, preview } from '../server/profile.ts'
 import {
-  configure,
-  preview,
-  suggestionPacket,
-  parseSuggestion,
-  suggestionFile,
-} from '../server/profile.ts'
-import { attach, connected, disconnect, projectLists } from '../server/projects.ts'
+  attach,
+  connected,
+  disconnect,
+  projectLists,
+  preserveBuildProfiles,
+} from '../server/projects.ts'
 import { retryContext, dismiss } from '../server/retry.ts'
 import { decision } from '../server/decision.ts'
-import { read, type Records } from './database.ts'
+import { due, read, type Records } from './database.ts'
 import { bundle, evidence, evidenceKey, type Job, type Role } from './protocol.ts'
 import {
   taskHeader,
@@ -58,7 +91,7 @@ import {
   randomToken,
   target,
 } from './personal.ts'
-import { enqueue, reserve } from './schedule.ts'
+import { enqueue, reserve, advanceReviews, jobRuns, parentRun } from './schedule.ts'
 import type { Source } from './github.ts'
 
 export type Bindings = {
@@ -72,21 +105,39 @@ type User = 'owner' | 'sandbox' | 'personal' | 'claude' | Role
 type Services = { source: Source; authenticate(req: Request): Promise<User | undefined> }
 const taskId = (job: Job) => job.task ?? job.id
 function scope(job: Job, editable: string[]) {
-  return taskScope(job.stage, editable)
+  return taskScope(job.stage, job.suppliedFiles ?? editable)
 }
 function workspaceKey(job: Job, run: Run, stage = job.stage) {
   if (
     job.role === 'build' &&
-    run.repository &&
-    run.target?.agent === 'Claude Code Cloud' &&
+    (run.repository || run.native) &&
+    run.target &&
     (stage === 'build' || stage === 'repair')
   )
     return 'handoffs/' + job.id + '/workspace-' + stage + '.tar.gz'
 }
 // Only clean up after the D1 write commits. Another callback can still win
 // a version conflict and need this archive.
+async function clearHandoffs(media: R2Bucket, jobs: Job[]) {
+  const keys = jobs.flatMap((job) => [
+    'handoffs/' + taskId(job) + '/input',
+    ...(job.response ? [job.response] : []),
+  ])
+  if (keys.length)
+    await media.delete(keys).catch(() => console.warn('Could not clear private handoffs.'))
+}
 async function clearWorkspace(media: R2Bucket, job: Job, run: Run) {
-  if (job.role !== 'build' || !run.repository) return
+  if (run.discovering) {
+    await clearHandoffs(media, [job])
+    return
+  }
+  if (job.role !== 'build' || (!run.repository && !run.native)) return
+  if (job.upload) {
+    await media
+      .resumeMultipartUpload(job.upload.key, job.upload.id)
+      .abort()
+      .catch(() => console.warn('Could not abort repository upload.'))
+  }
   const keys = [workspaceKey(job, run, 'build'), workspaceKey(job, run, 'repair')].filter(
     (key): key is string => !!key,
   )
@@ -107,13 +158,15 @@ async function destroyRuntime(env: Bindings, job: Job) {
     .catch(() => console.warn('Runtime cleanup deferred to alarm.'))
 }
 const result = z.strictObject({
+  verification: verification.optional(),
+  stats: z.unknown().optional(),
   sheet: z.unknown().optional(),
   builderReport: reportSchema.optional(),
   feature: featureSchema.optional(),
   repaired: z.boolean().optional(),
   candidate: z.string().regex(/^[a-f0-9]{40}$/),
   diff: z.string().min(1).max(400000),
-  checks: z.array(z.string().max(2500)).min(1).max(40),
+  checks: z.array(z.string().max(2500)).min(1).max(500),
 })
 const rejected = () => new Error('This action is no longer available.')
 function find<T extends { id: string }>(items: T[], id: string) {
@@ -135,8 +188,8 @@ function probing(test?: Probe) {
 }
 function publicTest(test?: Probe) {
   if (!test) return
-  const { id, deadline, session, status, error } = test
-  return { id, deadline, session, status, error }
+  const { id, deadline, session, status, error, native } = test
+  return { id, deadline, session, status, error, native }
 }
 function remove(state: Records, job: Job) {
   state.jobs.splice(state.jobs.indexOf(job), 1)
@@ -145,18 +198,10 @@ function bundleKey(run: Run) {
   return run.saved ? run.saved.source + '/checkpoint-' + run.saved.sha : run.id + '/' + bundle
 }
 function finishError(state: Records, job: Job, message: string) {
-  const run = find(state.runs, job.run)
+  const run = find(jobRuns(state), job.run)
+  if (job.role === 'build') run.endedAt = Date.now()
   updateSession(run, job, 'failed')
   delete run.dismissed
-  if (job.studio) {
-    const task = run.studio?.assignments.findLast((a) => a.state === 'running')
-    if (task) {
-      message = (memberName(run, task.role) + ' · ' + task.stage + ' · ' + message).slice(0, 600)
-      task.failure = message
-    }
-    interruptStudio(run)
-    if (run.visual?.status === 'pending') run.visual = { status: 'unavailable', reason: 'provider' }
-  }
   run.error = message
   if (job.role === 'publish') {
     run.publicationFailures ??= []
@@ -165,6 +210,7 @@ function finishError(state: Records, job: Job, message: string) {
   // A publish acknowledgement may be lost after Git accepted the push.
   // Never claim success on a timeout. Retrying compares the remote SHA.
   run.status = job.role === 'publish' ? 'review' : 'failed'
+  refreshFailure(state, run)
   remove(state, job)
 }
 
@@ -250,13 +296,15 @@ export function application({ source, authenticate }: Services) {
     const expired = current.state.jobs.filter((j) => j.deadline <= Date.now())
     if (expired.length) {
       const retries = []
+      // Scheduling may retire the session's private discovery run.
+      const runs = jobRuns(current.state)
       for (const job of expired) {
-        const run = find(current.state.runs, job.run)
+        const run = find(runs, job.run)
         // A sandbox can disappear while the personal runner is generating.
         // Reuse only edits accepted before expiry. Rotate the job ID and
         // credential so late callbacks from the old sandbox cannot win.
         if (
-          !job.studio &&
+          !run.autonomy &&
           source.backend === 'Sandbox' &&
           job.role === 'build' &&
           job.deadline > Date.now() - 15 * 60000 &&
@@ -289,12 +337,10 @@ export function application({ source, authenticate }: Services) {
           finishError(current.state, job, 'Job expired. Check the runner logs before retrying.')
         }
       }
-      await schedule(db, current.state, current.save)
+      await schedule(env, current.state, current.save)
+      await Promise.all(expired.map((job) => clearWorkspace(env.MEDIA, job, find(runs, job.run))))
       await Promise.all(
-        expired.map((job) => clearWorkspace(env.MEDIA, job, find(current.state.runs, job.run))),
-      )
-      await Promise.all(
-        retries.map(({ job, repo, secret }) => dispatch(db, job, repo, true, secret)),
+        retries.map(({ job, repo, secret }) => dispatch(env, job, repo, true, secret)),
       )
       return read(db)
     }
@@ -317,13 +363,19 @@ export function application({ source, authenticate }: Services) {
     return c.json({
       ...projectLists(state),
       preferences: state.preferences,
+      memory: state.memory,
+      autonomyAvailable: true,
+      autonomyConnection: state.target?.agent ?? 'Cloud agent',
+      autonomy: {
+        plans: state.autonomy?.plans.map(({ credential: _, ...plan }) => plan) ?? [],
+        sessions: state.autonomy?.sessions.map(({ discovery: _, ...session }) => session) ?? [],
+      },
+      occupiedSlots: state.jobs.length,
       reviewer: state.reviewer,
-      studioAvailable: available(state),
-      team: state.team,
       autoVisualRepair: state.autoVisualRepair,
       runs: state.runs.map((run) => {
         const job = state.jobs.find((j) => j.run === run.id && j.role === 'build')
-        if (!job || job.studio) return run
+        if (!job || job.stage === 'discover') return run
         if (job.handoff === 'ready')
           return run.status === 'building' && (!job.stage || job.stage === 'build')
             ? { ...run, awaitingVerification: true }
@@ -351,11 +403,63 @@ export function application({ source, authenticate }: Services) {
       machines: state.machines.map(({ digest: _, ...machine }) => machine),
     })
   })
-  app.post('/api/team', async (c) => {
+  app.post('/api/autonomy', async (c) => {
+    const body = await c.req.json()
+    return retryConflict(async () => {
+      const { state, save } = await load(c.env)
+      changePlan(state, source, body)
+      await schedule(c.env, state, save, true, true)
+      return c.json({ ok: true })
+    })
+  })
+  app.post('/api/projects/:id/ideas', async (c) => {
     const { state, save } = await load(c.env)
-    state.team = editTeam(state, await c.req.json())
-    await save()
-    return c.json({ ok: true })
+    const p = connected(state, c.req.param('id'))
+    const plan = changeIdeas(state, p.id, await c.req.json())
+    if (!plan) {
+      await save()
+      return c.json({ ok: true })
+    }
+    if (
+      !source.files ||
+      reserved(state, p.id) ||
+      atReviewLimit(state, p.id) ||
+      state.runs.some((r) => r.project === p.id && busy(r))
+    )
+      throw Error('Project busy or no review capacity.')
+    const branch = p.github!.branch,
+      base = await source.head(p)
+    const proposed = promotion(plan, p, state.target?.agent ?? 'Cloud agent', branch)
+    const repositories = await remotePins(source, p)
+    if (repositories) {
+      const key = proposed.idea.file
+      const item = pinned(p, { repositories, profileVersion: p.version } as Run).find(
+        ({ rev }) => key.startsWith(rev.key + '/') && !rev.readOnly,
+      )
+      if (!item) throw Error('Idea source changed.')
+      const file = key.slice(item.rev.key.length + 1)
+      recheckIdea(proposed.idea, {
+        [key]: (await source.files(item.repo, item.rev.base, [file]))[file],
+      })
+    } else recheckIdea(proposed.idea, await source.files(p, base, [proposed.idea.file]))
+    const run: Run = {
+      ...proposed,
+      repositories,
+      id: crypto.randomUUID(),
+      time: Date.now(),
+      project: p.id,
+      branch,
+      base,
+      criteria: '',
+      revision: 1,
+      provider: 'Cloud agent',
+      status: 'queued',
+      recording: { kind: 'browser' },
+    }
+    enqueue(state, run, checkConnection(state))
+    linkIdea(plan.group, run.id)
+    await schedule(c.env, state, save)
+    return c.json({ id: run.id }, 202)
   })
   app.post('/api/settings', async (c) => {
     const { state, save } = await load(c.env)
@@ -365,11 +469,11 @@ export function application({ source, authenticate }: Services) {
           .number()
           .int()
           .min(1)
-          .max(source.backend === 'Sandbox' ? 240 : 30),
+          .max(source.backend === 'Sandbox' ? 240 : 30)
+          .optional(),
         target: target.nullable().optional(),
         reviewer: target.nullable().optional(),
         autoVisualRepair: z.boolean().optional(),
-        parallel: z.number().int().min(1).max(3).optional(),
       })
       .parse(await c.req.json())
     if (settings.target !== undefined) {
@@ -386,9 +490,8 @@ export function application({ source, authenticate }: Services) {
     }
     if (settings.autoVisualRepair !== undefined) state.autoVisualRepair = settings.autoVisualRepair
     if (!state.reviewer) state.autoVisualRepair = false
-    state.timeout = settings.timeout
-    if (settings.parallel) state.parallel = settings.parallel
-    await schedule(c.env.DB, state, save)
+    if (settings.timeout) state.timeout = settings.timeout
+    await schedule(c.env, state, save)
     return c.json({ ok: true })
   })
   app.post('/api/claude', async (c) => {
@@ -484,10 +587,10 @@ export function application({ source, authenticate }: Services) {
         if (task.machine === m.id)
           finishVisual(state, task, { status: 'unavailable', reason: 'provider' })
       for (const job of [...state.jobs]) {
-        if (job.role === 'build' && find(state.runs, job.run).target?.machine === m.id)
+        if (job.role === 'build' && find(jobRuns(state), job.run).target?.machine === m.id)
           finishError(state, job, 'Personal runner disconnected.')
       }
-      for (const run of state.runs) {
+      for (const run of jobRuns(state)) {
         if (run.status === 'queued' && run.target?.machine === m.id) {
           run.status = 'failed'
           run.error = 'Personal runner disconnected.'
@@ -496,7 +599,7 @@ export function application({ source, authenticate }: Services) {
       // Leave the selected target unavailable until explicitly replaced.
       // Disconnecting must never silently switch a subscription to API billing.
     } else m.paused = action === 'pause'
-    await schedule(c.env.DB, state, save)
+    await schedule(c.env, state, save)
     return c.json({ ok: true })
   })
   app.post('/jobs/personal/:step', async (c) => {
@@ -534,9 +637,10 @@ export function application({ source, authenticate }: Services) {
     const probe = state.claudeProbe
     if (probe && probe.digest === token && probing(probe)) {
       if (!['claim', 'complete', 'failed'].includes(step)) return denied()
-      const data = await c.req.json<{ id: string; edits?: unknown }>()
+      const data = await c.req.json<{ id: string; edits?: unknown; workspaceVersion?: number }>()
       if (data.id !== probe.id) throw rejected()
       if (step === 'claim' && probe.status === 'waiting') {
+        probe.native = data.workspaceVersion === 1
         probe.status = 'generating'
         await save()
         return c.json({
@@ -594,28 +698,25 @@ export function application({ source, authenticate }: Services) {
         Date.now() - m.seen >= 20000 ||
         m.name !== info.name ||
         m.slots !== info.slots ||
+        !!m.native !== !!info.native ||
         m.agents.join() !== info.agents.join()
       ) {
-        Object.assign(m, info, { seen: Date.now() })
+        Object.assign(m, info, { native: info.native, seen: Date.now() })
         await save()
         if (hasQueue && !m.paused) {
           const fresh = await load(c.env)
-          await schedule(c.env.DB, fresh.state, fresh.save, false)
+          await schedule(c.env, fresh.state, fresh.save, false)
         }
       }
       const waiting = tasks.filter((j) => j.handoff === 'waiting').map(taskId)
       const active = tasks.filter((j) => j.handoff === 'generating').map(taskId)
       for (const task of reviews) (task.claimed ? active : waiting).push(task.id)
-      const draft = state.suggestion
-      if (draft?.machine === m.id && draft.deadline > Date.now()) {
-        if (draft.status === 'waiting') waiting.push(draft.id)
-        if (draft.status === 'generating') active.push(draft.id)
-      }
       return c.json({ waiting: m.paused ? [] : waiting, active })
     }
     const data = await c.req.json<{
       id: string
       edits?: unknown
+      stats?: unknown
       reason?: string
       workspaceVersion?: number
       report?: unknown
@@ -624,7 +725,7 @@ export function application({ source, authenticate }: Services) {
       visual ?? (m && state.visualTasks.find((t) => t.id === data.id && t.machine === m.id))
     if (review) {
       if (data.id !== review.id || review.deadline <= Date.now()) return denied()
-      const run = find(state.runs, review.run)
+      const run = find(jobRuns(state), review.run)
       if (!run.reviewer || run.visual?.status !== 'pending') throw rejected()
       const key = 'handoffs/' + review.id + '/input'
       if (step === 'claim' && !review.claimed) {
@@ -642,6 +743,7 @@ export function application({ source, authenticate }: Services) {
         })
       }
       if (!review.claimed || !['complete', 'failed'].includes(step)) throw rejected()
+      if (m) addReport(state, run, data.stats)
       if (m && step === 'failed' && (data.reason === 'limit' || data.reason === 'login'))
         m.paused = true
       const result =
@@ -672,6 +774,9 @@ export function application({ source, authenticate }: Services) {
                 goal: run.goal,
                 criteria: run.criteria,
                 feedback: run.feedback,
+                proof: run.proof,
+                defect: run.defect,
+                feature: run.feature,
                 requirements: run.feature?.requirements,
                 provider: run.provider,
                 status: 'queued',
@@ -684,48 +789,18 @@ export function application({ source, authenticate }: Services) {
           run.visualRepairSkipped = 'Visual repair skipped. Check the branch and agent connection.'
         }
       }
-      if (defect && !run.visualRepairSkipped) await schedule(c.env.DB, state, save)
+      if (defect && !run.visualRepairSkipped) await schedule(c.env, state, save)
       else await save()
       await c.env.MEDIA.delete(key).catch(() => {})
       return c.json({ ok: true })
     }
-    const draft = state.suggestion
-    if (m && draft?.machine === m.id && draft.id === data.id && draft.deadline > Date.now()) {
-      if (
-        step === 'claim' &&
-        draft.status === 'waiting' &&
-        !m.paused &&
-        m.agents.some((a) => a === draft.agent)
-      ) {
-        const input = await c.env.MEDIA.get('handoffs/' + draft.id + '/input')
-        if (!input) throw rejected()
-        draft.status = 'generating'
-        await save()
-        return c.json({ packet: await input.json(), agent: draft.agent, deadline: draft.deadline })
-      }
-      if (draft.status !== 'generating' || !['complete', 'failed'].includes(step)) throw rejected()
-      if (step === 'complete') {
-        draft.checks = parseSuggestion(checkedEdits(data.edits, [suggestionFile]))
-        draft.status = 'done'
-      } else draft.status = 'failed'
-      await save()
-      return c.json({ ok: true })
-    }
     const job = tasks.find((j) => taskId(j) === data.id)
     if (!job) return c.json({ error: 'Inactive job.' }, 409)
-    const run = find(state.runs, job.run)
-    if (
-      job.studio &&
-      !run.studio?.assignments.some(
-        (a) =>
-          a.id === data.id &&
-          a.state === 'running' &&
-          (!job.studio?.sha || a.input === job.studio.sha),
-      )
-    )
-      throw rejected()
+    const run = find(jobRuns(state), job.run)
+    if (run.autonomy) authorizedProject(state, source, run)
     const workspace = workspaceKey(job, run)
-    if (workspace && !claude) return denied()
+    if (workspace && !claude && !(run.native && m?.native && m.id === run.target?.machine))
+      return denied()
     if (step === 'workspace' && workspace && job.handoff === 'generating') {
       const archive = await c.env.MEDIA.get(workspace)
       if (!archive) throw rejected()
@@ -734,16 +809,16 @@ export function application({ source, authenticate }: Services) {
     }
     if (step === 'claim' && job.handoff === 'waiting') {
       if (workspace && data.workspaceVersion !== 1) {
-        finishError(
-          state,
-          job,
-          'Update the saved Claude task prompt from Agents before using repository access.',
-        )
-        await schedule(c.env.DB, state, save)
+        const error = routine
+          ? 'Update the saved Claude task prompt in Agents before using repository access.'
+          : 'Update the paired runner and restart it before using repository access.'
+        finishError(state, job, error)
+        await schedule(c.env, state, save)
         await clearWorkspace(c.env.MEDIA, job, run)
-        return c.json({ error: 'Update the saved Claude task prompt in Agents.' }, 400)
+        return c.json({ error }, 400)
       }
-      const target = assignmentTarget(run, job)
+      const target = run.target
+      if (!target) throw rejected()
       if (!routine) machineFor(state, target)
       const input = await c.env.MEDIA.get('handoffs/' + taskId(job) + '/input')
       if (!input) throw rejected()
@@ -758,49 +833,30 @@ export function application({ source, authenticate }: Services) {
       })
     }
     if (job.handoff !== 'generating') throw rejected()
+    if (m) addReport(state, run, data.stats)
     if (step === 'complete') {
-      const project = connected(state, run.project)
+      const project = authorizedProject(state, source, run)
       let edits
-      if (job.studio) {
-        try {
-          if (workspace) {
-            edits = {
-              edits: checkedChanges(project, data.edits),
-              report: reportSchema.parse(data.report),
-            }
-            studioReply(run, job, project, {})
-          } else {
-            edits = studioReply(
-              run,
-              job,
-              project,
-              checkedEdits(data.edits, scope(job, project.editable)),
-            )
-          }
-        } catch {
-          const message = 'Invalid or incomplete Studio response. Check the assignment and retry.'
-          finishError(state, job, message)
-          await schedule(c.env.DB, state, save)
-          await clearWorkspace(c.env.MEDIA, job, run)
-          return c.json({ error: message }, 422)
-        }
-      } else if (job.stage === 'criteria') {
+      if (job.stage === 'criteria') {
         try {
           edits = checkedEdits(data.edits, [proofFile])
-          run.requirements = parseAcceptance(edits[proofFile] ?? '')
+          setAcceptance(run, parseAcceptance(edits[proofFile] ?? ''))
         } catch (error) {
           const message =
             error instanceof PlanError
               ? error.message
               : 'Expected acceptance criteria in verification.json.'
           finishError(state, job, message)
-          await schedule(c.env.DB, state, save)
+          await schedule(c.env, state, save)
           return c.json({ error: message }, 422)
         }
       } else {
         edits = workspace
-          ? { edits: checkedChanges(project, data.edits), report: reportSchema.parse(data.report) }
-          : checkedEdits(data.edits, scope(job, project.editable))
+          ? {
+              edits: checkedChanges(project, data.edits, run.native),
+              report: reportSchema.parse(data.report),
+            }
+          : checkedEdits(data.edits, scope(job, permitted(project, run.repositories)))
       }
       job.response = 'handoffs/' + job.id + '/' + crypto.randomUUID()
       await c.env.MEDIA.put(job.response, JSON.stringify(edits))
@@ -823,7 +879,7 @@ export function application({ source, authenticate }: Services) {
             }[reason],
       )
     } else throw rejected()
-    await schedule(c.env.DB, state, save)
+    await schedule(c.env, state, save)
     if (workspace)
       await c.env.MEDIA.delete(workspace).catch(() =>
         console.warn('Could not remove temporary repository archive.'),
@@ -834,48 +890,8 @@ export function application({ source, authenticate }: Services) {
     c.json({ repositories: await source.repositories() }),
   )
   app.post('/api/projects/inspect', async (c) => {
-    const { path } = connection.pick({ path: true }).parse(await c.req.json())
-    return c.json(preview(await source.inspect(path)))
-  })
-  app.post('/api/projects/suggest', async (c) => {
-    const { path, profile, base } = suggestionRequest.parse(await c.req.json())
-    const scan = await source.inspect(path, profile.entry)
-    const { state, save } = await load(c.env)
-    if (!state.target || state.target.machine === 'routine')
-      throw new Error('Select a paired runner under Agents.')
-    const m = machineFor(state, state.target)
-    if (
-      state.suggestion &&
-      state.suggestion.deadline > Date.now() &&
-      ['waiting', 'generating'].includes(state.suggestion.status)
-    )
-      throw new Error('A suggestion is in progress.')
-    const id = crypto.randomUUID()
-    await c.env.MEDIA.put(
-      'handoffs/' + id + '/input',
-      JSON.stringify(suggestionPacket(scan, profile, base)),
-    )
-    state.suggestion = {
-      id,
-      machine: m.id,
-      agent: state.target.agent,
-      deadline: Date.now() + 120000,
-      status: 'waiting',
-    }
-    await save()
-    return c.json({ id }, 202)
-  })
-  app.get('/api/projects/suggest/:id', async (c) => {
-    const { state } = await read(c.env.DB, true)
-    const draft = state.suggestion
-    if (
-      !draft ||
-      draft.id !== c.req.param('id') ||
-      draft.status === 'failed' ||
-      draft.deadline <= Date.now()
-    )
-      throw new Error('Suggestion unavailable. Check your runner or edit the draft manually.')
-    return c.json({ checks: draft.checks })
+    const { path, entry } = inspection.parse(await c.req.json())
+    return c.json(preview(await source.inspect(path, entry)))
   })
   app.post('/api/projects', async (c) => {
     const { path, profile, base } = connection.parse(await c.req.json())
@@ -886,9 +902,40 @@ export function application({ source, authenticate }: Services) {
     await save()
     return c.json(p)
   })
+  app.post('/api/projects/:id/repositories', async (c) => {
+    const id = c.req.param('id')
+    const input = membership.parse(await c.req.json())
+    const fresh =
+      input.action === 'save'
+        ? configure(
+            await source.inspect(input.path),
+            crypto.randomUUID(),
+            input.profile,
+            input.base,
+          )
+        : undefined
+    if (fresh) checkRuntime(fresh, c.env)
+    const { state, save } = await load(c.env)
+    const next = modify(state, id, input, reserved(state, id), fresh)
+    await save()
+    return c.json(next)
+  })
   app.post('/api/projects/:id/disconnect', async (c) => {
     const { state, save } = await load(c.env)
+    if (reserved(state, c.req.param('id'))) throw Error('Stop Autonomy before disconnecting.')
     disconnect(state, c.req.param('id'))
+    await save()
+    return c.json({ ok: true })
+  })
+  app.post('/api/projects/:id/memory', async (c) => {
+    const { state, save } = await load(c.env)
+    updateMemory(state, c.req.param('id'), await c.req.json())
+    await save()
+    return c.json({ ok: true })
+  })
+  app.post('/api/runs/:id/outcome', async (c) => {
+    const { state, save } = await load(c.env)
+    followup(state, c.req.param('id'), await c.req.json())
     await save()
     return c.json({ ok: true })
   })
@@ -899,31 +946,47 @@ export function application({ source, authenticate }: Services) {
     return c.json({ ok: true })
   })
   app.post('/api/projects/:id/settings', async (c) => {
-    const { profile, base } = settings.parse(await c.req.json())
+    const { profile, base, keep, taskLimit } = settings
+      .extend({ keep: z.array(z.uuid()).max(8).optional() })
+      .parse(await c.req.json())
     const id = c.req.param('id')
     const initial = connected((await read(c.env.DB)).state, id)
     const updated = configure(await source.inspect(initial.path), id, profile, base)
     const { state, save } = await load(c.env)
     const p = connected(state, id)
-    if (state.runs.some((r) => r.project === p.id && (busy(r) || r.status === 'review')))
-      throw new Error('Resolve the pending review first.')
+    if (
+      reserved(state, p.id) ||
+      state.runs.some((r) => r.project === p.id && busy(r) && r.autonomy)
+    )
+      throw new Error('Finish this project’s automated session before editing its settings.')
     checkRuntime(updated, c.env)
-    state.projects[state.projects.indexOf(p)] = updated
-    await save()
+    keepRegressions(updated, p, keep)
+    if (initial.version !== p.version) throw Error('Project settings changed.')
+    updated.taskLimit = taskLimit ?? p.taskLimit
+    state.projects[state.projects.indexOf(p)] = retainLinks(p, updated)
+    preserveBuildProfiles(state, p)
+    await schedule(c.env, state, save)
     return c.json(updated)
   })
   async function schedule(
-    db: D1Database,
+    env: Bindings,
     state: Records,
     save: () => Promise<void>,
     changed = true,
+    wake = false,
   ) {
-    const starts = await reserve(state, source.backend === 'Sandbox')
+    if (resolveDependencies(state)) changed = true
+    if (advanceReviews(state, hasRoutine(state))) changed = true
+    if (await advanceSessions(state, source, wake)) changed = true
+    const { starts } = await reserve(state, source.backend === 'Sandbox')
     if (!changed && !starts.length) return
     await save()
+    // A stopped session invalidates every callback with the same D1 write.
+    // Wait for that write before deleting the private inputs of its tasks.
+    if (state.discard?.length) await clearHandoffs(env.MEDIA, state.discard)
     // Only the writer that won the version check can dispatch a reservation.
     await Promise.all(
-      starts.map(({ job, repo, personal, secret }) => dispatch(db, job, repo, personal, secret)),
+      starts.map(({ job, repo, personal, secret }) => dispatch(env, job, repo, personal, secret)),
     )
   }
   async function retryConflict<T>(operation: () => Promise<T>) {
@@ -941,7 +1004,7 @@ export function application({ source, authenticate }: Services) {
     }
   }
   async function dispatch(
-    db: D1Database,
+    env: Bindings,
     job: Job,
     repo: string,
     personal: boolean,
@@ -953,11 +1016,11 @@ export function application({ source, authenticate }: Services) {
       // The request that created this job already committed. Never replay it
       // if another job completes while we record a dispatch failure.
       await retryConflict(async () => {
-        const { state, save } = await read(db)
+        const { state, save } = await read(env.DB)
         const pending = state.jobs.find((j) => j.id === job.id)
         if (!pending || pending.claimed) return
         finishError(state, pending, 'Job dispatch failed. Check runner settings.')
-        await schedule(db, state, save)
+        await schedule(env, state, save)
       }).catch(() => {
         throw new Error('Unable to record dispatch failure. Check Activity.')
       })
@@ -965,38 +1028,45 @@ export function application({ source, authenticate }: Services) {
   }
   app.post('/api/runs', async (c) => {
     const data = z
-      .object({
+      .strictObject({
         project: z.string(),
-        mode: z.enum(['solo', 'studio']).optional(),
-        goal: z.string().trim().min(1).max(1200),
-        criteria: z.string().trim().max(120),
+        waitFor: z.uuid().optional(),
+        repositories: selection,
+        version: z.string().optional(),
+        proof: ownerProof.optional(),
+        defect: z.boolean().optional(),
+        goal: objectiveGoal,
+        criteria: z.string().trim().max(120).default(''),
       })
       .parse(await c.req.json())
     const initial = await load(c.env)
     const project = connected(initial.state, data.project)
-    const base = await source.head(project)
+    if (data.version && data.version !== (project.version ?? project.id))
+      throw Error('Project settings changed. Reopen this task.')
+    const repositories = await remotePins(source, project, data.repositories)
+    if (repositories && data.proof) throw Error('Owner checks require a single repository.')
+    const base = repositories?.[0].base ?? (await source.head(project))
     return retryConflict(async () => {
       const { state, save } = await read(c.env.DB)
       const p = connected(state, data.project)
       if (
         JSON.stringify(project) !== JSON.stringify(p) ||
-        JSON.stringify(initial.state.team) !== JSON.stringify(state.team) ||
         initial.state.autoVisualRepair !== state.autoVisualRepair ||
         JSON.stringify(initial.state.reviewer) !== JSON.stringify(state.reviewer) ||
         JSON.stringify(initial.state.target) !== JSON.stringify(state.target) ||
         initial.state.timeout !== state.timeout
       )
         throw new Error('Settings changed. Review them before starting.')
-      if (state.runs.some((r) => r.project === p.id && busy(r)))
+      if (reserved(state, p.id) || !canSubmit(state, p))
         throw new Error('This project already has a job in progress.')
-      if (state.runs.some((r) => r.project === p.id && r.status === 'review'))
-        throw new Error('Resolve the pending review first.')
-      const { mode, ...objective } = data
+      if (atReviewLimit(state, p.id)) throw new Error('Resolve the pending review first.')
       const run: Run = {
-        ...objective,
+        ...data,
+        repositories,
+        defect: p.runner?.kind === 'browser' ? data.defect : undefined,
         id: crypto.randomUUID(),
         time: Date.now(),
-        branch: p.github!.branch,
+        branch: repositories?.[0].branch ?? p.github!.branch,
         base,
         revision: 1,
         provider: 'Cloud agent',
@@ -1005,19 +1075,27 @@ export function application({ source, authenticate }: Services) {
           ? { kind: p.runner.kind, seed: p.runner.kind === 'game' ? p.runner.seed : undefined }
           : undefined,
       }
-      if (mode === 'studio') enableStudio(state, run)
+      checkDependency(state, run)
+      pinProof(p, run, data.proof)
       enqueue(state, run, checkConnection(state))
-      await schedule(c.env.DB, state, save)
+      await schedule(c.env, state, save)
       return c.json({ id: run.id, status: run.status }, 202)
     })
   })
   app.get('/api/runs/:id/head', async (c) => {
     const { state } = await read(c.env.DB)
-    const run = find(state.runs, c.req.param('id'))
-    return c.json({ head: await source.head(connected(state, run.project)) })
+    const run = find(jobRuns(state), c.req.param('id'))
+    const project = connected(state, run.project)
+    return c.json(
+      run.repositories
+        ? await remoteStatus(source, project, run)
+        : { head: await source.head(project) },
+    )
   })
   app.post('/api/runs/:id', async (c) => {
-    const { action, reason, region, moment, edit } = decision.parse(await c.req.json())
+    const { action, reason, region, moment, edit, saveCheck, reviewMs } = decision.parse(
+      await c.req.json(),
+    )
     const initial = await load(c.env)
     let first = true
     return retryConflict(async () => {
@@ -1025,21 +1103,22 @@ export function application({ source, authenticate }: Services) {
       first = false
       if (
         (action === 'redirect' || action === 'rerecord' || action === 'retry') &&
-        (JSON.stringify(initial.state.team) !== JSON.stringify(state.team) ||
-          initial.state.autoVisualRepair !== state.autoVisualRepair ||
+        (initial.state.autoVisualRepair !== state.autoVisualRepair ||
           JSON.stringify(initial.state.reviewer) !== JSON.stringify(state.reviewer) ||
           JSON.stringify(initial.state.target) !== JSON.stringify(state.target) ||
           initial.state.timeout !== state.timeout)
       )
         throw new Error('Settings changed. Review them before continuing.')
       const run = find(state.runs, c.req.param('id'))
+      if (reserved(state, run.project)) throw Error('Project reserved by a discovery session.')
       const p = connected(state, run.project)
       const mark = region ?? moment
       if (
         mark &&
         (action !== 'redirect' ||
+          !hasMedia(run) ||
           !viewsFor(run.recording?.kind).includes(mark.device) ||
-          (moment && (!run.recording || region)))
+          (moment && (!hasVideo(run) || region)))
       )
         throw new Error('Invalid feedback selection.')
       const job = state.jobs.find((j) => j.run === run.id)
@@ -1049,6 +1128,7 @@ export function application({ source, authenticate }: Services) {
         return c.json({ ok: true })
       }
       if (action === 'retry') {
+        if (run.autonomy) throw Error('Create a new session or start a Direct task.')
         if (
           !edit &&
           !run.refresh &&
@@ -1057,13 +1137,21 @@ export function application({ source, authenticate }: Services) {
             run.target?.machine !== state.target?.machine)
         )
           throw new Error('Builder changed. Use Edit & retry with the current builder.')
-        const base = await source.head(p)
-        const branch = p.github!.branch
+        if ((p.linked?.length || run.repositories) && run.profileVersion !== (p.version ?? p.id))
+          throw Error('Repository permissions have changed. Start a new task.')
+        const repositories = await remotePins(
+          source,
+          p,
+          run.repositories?.map((x) => x.id),
+        )
+        const base = repositories?.[0].base ?? (await source.head(p))
+        const branch = repositories?.[0].branch ?? p.github!.branch
         const context = retryContext(state.runs, run, p, base, branch, edit)
         if (context.saved && !(await c.env.MEDIA.head(bundleKey(run))))
           throw new Error('Saved candidate expired. Use Edit & retry to rebuild.')
         const next: Run = {
           ...context,
+          repositories,
           id: crypto.randomUUID(),
           time: Date.now(),
           project: p.id,
@@ -1076,78 +1164,110 @@ export function application({ source, authenticate }: Services) {
             ? { kind: p.runner.kind, seed: p.runner.kind === 'game' ? p.runner.seed : undefined }
             : undefined,
         }
-        if (run.studio) enableStudio(state, next, edit ? undefined : run)
-        enqueue(state, next, next.refresh && !next.studio ? false : checkConnection(state))
-        await schedule(c.env.DB, state, save)
+        if (!edit) {
+          next.defect = run.defect
+          pinProof(p, next, run.proof)
+        }
+        enqueue(state, next, next.refresh ? false : checkConnection(state))
+        await schedule(c.env, state, save)
         return c.json({ id: next.id, status: next.status }, 202)
       }
       if (action === 'cancel') {
-        if (run.studio && run.status !== 'publishQueued' && job?.role !== 'publish') {
-          interruptStudio(run)
-          if (run.visual?.status === 'pending')
-            run.visual = { status: 'unavailable', reason: 'provider' }
+        if (
+          run.autonomy &&
+          busy(run) &&
+          run.status !== 'publishQueued' &&
+          run.status !== 'publishing'
+        ) {
+          const session = state.autonomy?.sessions.find((s) => s.id === run.autonomy && !s.ended)
+          if (!session) throw rejected()
+          changePlan(state, source, { action: 'stop', id: session.plan })
+          await schedule(c.env, state, save)
+          return c.json({ ok: true })
         }
-        if (queued(run)) run.status = run.status === 'publishQueued' ? 'review' : 'cancelled'
-        else {
+        if (queued(run)) {
+          run.status = run.status === 'publishQueued' ? 'review' : 'cancelled'
+          delete run.saveRegression
+        } else {
           if (!job || job.role !== 'build') throw rejected()
           run.status = 'cancelled'
           updateSession(run, job, 'stopped')
           remove(state, job)
         }
-        await schedule(c.env.DB, state, save)
+        await schedule(c.env, state, save)
         if (job)
           await Promise.all([clearWorkspace(c.env.MEDIA, job, run), destroyRuntime(c.env, job)])
       } else {
         if (
-          state.runs.some((other) => other.project === p.id && busy(other)) ||
+          state.runs.some((other) => other.project === p.id && blocksDecision(other, action)) ||
           run.status !== 'review' ||
           !run.candidate ||
           !run.checks?.length
         )
           throw rejected()
+        const selected = run
+        if (
+          run.repositories &&
+          (saveCheck || action === 'rerecord' || (pendingPublication(run) && action !== 'approve'))
+        )
+          throw Error('This action is unavailable for a linked review.')
+        if (['approve', 'reject', 'redirect', 'refresh', 'rerecord'].includes(action) && reviewMs)
+          run.reviewMs = (run.reviewMs ?? 0) + reviewMs
         if (action === 'approve') {
-          if (
-            run.studio &&
-            (run.studio.reviewedSha !== run.candidate ||
-              !run.studio.review ||
-              run.studio.review.verdict === 'incomplete' ||
-              (run.reviewer && run.visual?.status !== 'complete'))
-          )
-            throw rejected()
+          run.saveRegression = saveCheck ? regression(p, selected) : undefined
           delete run.autoVisualRepair
           if (run.error && !run.publicationFailures?.length)
             run.publicationFailures = [{ time: run.time, error: run.error }]
           delete run.dismissed
-          const sha = await source.head(p)
-          if (sha === run.candidate) {
+          const sha = await remoteHead(source, p, run)
+          if (sha === selected.candidate) {
             run.status = 'approved'
+            run.decided = Date.now()
+            if (run.saveRegression) rememberCheck(state, p, run.saveRegression)
+            delete run.saveRegression
             delete run.error
-            await save()
+            afterApproval(state, run)
+            await schedule(c.env, state, save)
           } else {
             if (sha !== run.base)
               throw new Error('Branch changed. Open Approve again to update this review.')
             run.status = 'publishQueued'
             delete run.error
-            await schedule(c.env.DB, state, save)
+            await schedule(c.env, state, save)
           }
         } else if (action !== 'refresh' && action !== 'rerecord' && !reason)
           throw new Error('A reason is required.')
         else if (action === 'reject') {
           run.status = 'rejected'
+          run.decided = Date.now()
           run.reason = reason
-          await save()
+          await schedule(c.env, state, save)
         } else {
           const refresh = action === 'refresh'
           const rerecord = action === 'rerecord'
-          if (rerecord && (p.runner?.kind !== 'browser' || !run.checks?.length || !run.candidate))
+          if (
+            rerecord &&
+            (p.runner?.kind !== 'browser' || !selected.checks?.length || !selected.candidate)
+          )
             throw rejected()
-          const base = await source.head(p)
-          if (refresh && (base === run.base || base === run.candidate))
+          const repositories = await remotePins(
+            source,
+            p,
+            run.repositories?.map((r) => r.id),
+          )
+          const base = repositories?.[0].base ?? (await source.head(p))
+          const status = repositories ? branchStatus(run, repositories) : undefined
+          if (status?.applied) throw Error('Finish publication before changing this review.')
+          if (
+            refresh &&
+            (status ? !status.changed.length : base === run.base || base === selected.candidate)
+          )
             throw new Error('No branch update is available for this review.')
-          if (!refresh && base !== run.base)
+          if (!refresh && (status ? status.changed.length > 0 : base !== run.base))
             throw new Error('Branch changed. Open Approve to update this review.')
-          const { branch, criteria, project, goal, provider, recording } = run
+          const { branch, criteria, project, goal, provider, recording } = selected
           const next: Run = {
+            repositories,
             branch,
             base,
             criteria,
@@ -1166,9 +1286,10 @@ export function application({ source, authenticate }: Services) {
             rerecord,
             feedback: rerecord ? run.feedback : refresh ? undefined : reason,
           }
-          if (run.studio) enableStudio(state, next, refresh || rerecord ? run : undefined)
-          enqueue(state, next, next.refresh && !next.studio ? false : checkConnection(state))
-          await schedule(c.env.DB, state, save)
+          next.defect = selected.defect
+          pinProof(p, next, selected.proof)
+          enqueue(state, next, refresh ? false : checkConnection(state))
+          await schedule(c.env, state, save)
         }
       }
       return c.json({ ok: true })
@@ -1176,8 +1297,8 @@ export function application({ source, authenticate }: Services) {
   })
   app.get('/api/media/:id/:file', async (c) => {
     const { id, file } = c.req.param()
-    const data = await c.env.DB.prepare('SELECT value FROM records WHERE key=?')
-      .bind('run:' + id)
+    const data = await c.env.DB.prepare('SELECT value FROM records WHERE key IN (?,?)')
+      .bind('run:' + id, 'option:' + id)
       .first<string>('value')
     if (!data) return c.notFound()
     const run: Run = JSON.parse(data)
@@ -1219,33 +1340,85 @@ export function application({ source, authenticate }: Services) {
         : job.role !== c.get('user'))
     )
       return c.json({ error: 'Inactive job.' }, 409)
-    const run = find(state.runs, job.run)
-    const project = connected(state, run.project)
-    const parent = run.parent ? find(state.runs, run.parent) : undefined
+    const run = find(jobRuns(state), job.run)
     const method = c.req.method
+    // A claim can fail before the sandbox has credentials for its subsequent
+    // callbacks. Close stale work here so no reservation lingers until expiry.
+    let project: Project
+    let discovery: string | undefined
+    try {
+      project =
+        job.role === 'build' ? authorizedProject(state, source, run) : connected(state, run.project)
+      if (run.autonomy && job.role === 'build' && method === 'POST') {
+        if (step === 'claim' && !job.claimed) {
+          if (run.discovering) discovery = await discoveryPrompt(state, source, run)
+          await checkSession(state, source, run)
+        } else if (step === 'verified' && job.claimed) await checkSession(state, source, run)
+      }
+    } catch (e) {
+      if ((run.autonomy || run.discovering) && job.role === 'build') {
+        finishError(state, job, (e as Error).message)
+        await schedule(c.env, state, save)
+        await clearWorkspace(c.env.MEDIA, job, run)
+      }
+      throw e
+    }
+    const parent = job.role === 'build' ? parentRun(state, run) : undefined
     if (step === 'claim' && method === 'POST') {
       if (job.claimed) throw rejected()
       job.claimed = true
+      if (discovery) job.discoveryDigest = await digest(discovery)
       if (job.role === 'build')
         job.deadline = Math.min(job.deadline, Date.now() + (job.timeout ?? state.timeout) * 60000)
       await save()
-      return c.json({ job, run, project, parent })
+      return c.json({
+        job,
+        run,
+        project,
+        parent,
+        discovery,
+      })
     }
     if (!job.claimed) throw rejected()
     if (method === 'GET' && step === 'active') return c.json({ ok: true })
-    if (job.studio && step === 'measure' && method === 'POST') {
-      measure(run, job, project, await c.req.json())
+    if (run.discovering && !['prepare', 'edits', 'discovered', 'failed', 'usage'].includes(step))
+      throw rejected()
+    if (step === 'usage' && method === 'POST' && !run.target && job.role === 'build') {
+      const { retry, native } = z
+        .strictObject({ retry: z.boolean(), native: z.boolean().optional() })
+        .parse(await c.req.json())
+      if (native && !run.discovering) run.native = true
+      if (run.discovering && run.usage?.calls) throw rejected()
+      charge(state, run, retry)
+      job.requests = (job.requests ?? 0) + 1
       await save()
+      return c.json({ ok: true })
+    }
+    if (step === 'discovered' && method === 'POST') {
+      const { raw, stats } = z
+        .strictObject({ raw: z.string().max(16000), stats: z.unknown().optional() })
+        .parse(await c.req.json())
+      if (!run.target) addReport(state, run, stats, job.requests ?? 0)
+      await discovered(state, source, job, run, raw)
+      await schedule(c.env, state, save)
+      await clearWorkspace(c.env.MEDIA, job, run)
       return c.json({ ok: true })
     }
     if (step.startsWith('runtime-')) {
       const sandbox = c.env.SANDBOX
+      if (run.repositories) {
+        if (step === 'runtime-start' && !job.runtime && method === 'POST')
+          job.runtimeRepo = z.object({ repo: z.string() }).parse(await c.req.json()).repo
+        const target = pinned(project, run).find((x) => x.rev.id === job.runtimeRepo)
+        if (!target || target.rev.readOnly) throw rejected()
+        project = target.repo
+      }
       const runner = project.runner
       if (
         !sandbox ||
         !job.digest ||
         job.role !== 'build' ||
-        run.status !== 'verifying' ||
+        (run.status !== 'building' && run.status !== 'verifying') ||
         !runner ||
         runner.kind === 'cli' ||
         !runner.web
@@ -1306,12 +1479,15 @@ export function application({ source, authenticate }: Services) {
       run.target &&
       (run.status === 'building' || run.status === 'verifying')
     ) {
-      if (method === 'PUT' && (step === 'workspace-build' || step === 'workspace-repair')) {
+      if (
+        (method === 'PUT' || method === 'POST') &&
+        (step === 'workspace-build' || step === 'workspace-repair')
+      ) {
         const stage = step === 'workspace-build' ? 'build' : 'repair'
         const key = workspaceKey(job, run, stage)
         if (
           !key ||
-          !project.repository ||
+          (!project.repository && !run.native) ||
           run.rerecord ||
           (job.verificationRetry && stage === 'build') ||
           (stage === 'build'
@@ -1319,6 +1495,63 @@ export function application({ source, authenticate }: Services) {
             : run.status !== 'verifying' || job.repaired)
         )
           throw rejected()
+        // Upload large native workspaces in bounded requests. Only a completed
+        // R2 object can be handed to the paired runner or cloud routine.
+        const media = c.env.MEDIA
+        if (method === 'POST') {
+          if (!run.native) throw rejected()
+          const { parts } = z
+            .strictObject({
+              parts: z
+                .array(
+                  z.strictObject({
+                    partNumber: z.number().int().min(1).max(workspaceMaxParts),
+                    etag: z.string().min(1).max(256),
+                  }),
+                )
+                .min(2)
+                .max(workspaceMaxParts)
+                .optional(),
+            })
+            .parse(await c.req.json())
+          if (!parts) {
+            if (job.upload || (await media.head(key))) throw rejected()
+            const upload = await media.createMultipartUpload(key)
+            job.upload = { key, id: upload.uploadId }
+            try {
+              await save()
+            } catch (error) {
+              await upload.abort().catch(() => {})
+              throw error
+            }
+          } else {
+            if (job.upload?.key !== key || parts.some((p, i) => p.partNumber !== i + 1))
+              throw rejected()
+            // If D1 conflicted after completion, a retry only needs to clear the reservation.
+            if (!(await media.head(key)))
+              await media.resumeMultipartUpload(key, job.upload.id).complete(parts)
+            delete job.upload
+            await save()
+          }
+          return c.json({ ok: true })
+        }
+        const part = Number(c.req.query('part'))
+        if (job.upload || c.req.query('part') !== undefined) {
+          const size = Number(c.req.header('content-length'))
+          if (
+            job.upload?.key !== key ||
+            !Number.isInteger(part) ||
+            part < 1 ||
+            part > workspaceMaxParts ||
+            !Number.isSafeInteger(size) ||
+            size <= 0 ||
+            size > workspacePartBytes ||
+            !c.req.raw.body
+          )
+            throw rejected()
+          const upload = media.resumeMultipartUpload(key, job.upload.id)
+          return c.json(await upload.uploadPart(part, c.req.raw.body as unknown as WorkerStream))
+        }
         const size = Number(c.req.header('content-length'))
         if (!Number.isSafeInteger(size) || size <= 0 || size > 64 * 1024 * 1024 || !c.req.raw.body)
           throw new Error('Repository archive exceeds 64 MiB.')
@@ -1331,40 +1564,35 @@ export function application({ source, authenticate }: Services) {
         return c.json({ ok: true })
       }
       if (method === 'POST' && step === 'prepare') {
-        const { stage, requirements, prompt, image, input, sheet } = z
+        const { stage, requirements, prompt, image, editable } = z
           .strictObject({
-            stage: z
-              .enum(['criteria', 'build', 'plan', 'repair', 'brief', 'review', 'visual'])
-              .default('build'),
-            input: z
-              .string()
-              .regex(/^[a-f0-9]{40}$/)
-              .optional(),
-            sheet: z.unknown().optional(),
+            stage: z.enum(['discover', 'criteria', 'build', 'plan', 'repair']).default('build'),
             requirements: acceptance.optional(),
-            prompt: z
-              .string()
+            editable: z
+              .array(z.string().max(400))
               .min(1)
-              .max(job.studio ? 600000 : 200000),
+              .max(permitted(project, run.repositories).length)
+              .optional(),
+            prompt: z.string().min(1).max(200000),
             image: z.string().max(12000000).optional(),
           })
           .parse(await c.req.json())
         if (run.visualRepair && stage !== 'build') throw rejected()
         if (job.verificationRetry && stage === 'build' && run.status === 'building')
           return c.json({ ok: true })
-        const browser = project.runner?.kind === 'browser'
+        const browser = project.runner?.kind === 'browser' || !!run.repositories
         if (job.handoff && job.handoff !== 'ready') throw rejected()
         // Each reply is scoped to one stage. Rotate IDs before dispatching
         // another prompt so a late reply cannot satisfy the next request.
-        if (job.studio) {
+        if (stage === 'discover' || run.discovering) {
           if (
-            stage === 'criteria' ||
-            (image && stage !== 'build' && stage !== 'repair') ||
-            (sheet && stage !== 'visual')
+            stage !== 'discover' ||
+            !run.discovering ||
+            job.handoff ||
+            image ||
+            (await digest(prompt)) !== job.discoveryDigest
           )
             throw rejected()
-          const assignment = prepareStudio(run, job, stage, input, parent, sheet)
-          job.task = assignment.id
         } else if (stage === 'criteria') {
           if (!browser || job.handoff || run.status !== 'building') throw rejected()
         } else if (stage === 'build') {
@@ -1393,23 +1621,36 @@ export function application({ source, authenticate }: Services) {
             job.plans = (job.plans ?? 0) + 1
           }
         }
-        if (job.handoff && !job.studio) job.task = crypto.randomUUID()
+        if (job.handoff) job.task = crypto.randomUUID()
         delete job.response
         delete job.routineDigest
         job.stage = stage
+        delete job.suppliedFiles
+        if (editable) {
+          const allowed = new Set(scope(job, permitted(project, run.repositories)))
+          if (
+            run.repository ||
+            run.native ||
+            (stage !== 'build' && stage !== 'repair') ||
+            new Set(editable).size !== editable.length ||
+            editable.some((f) => !allowed.has(f))
+          )
+            throw rejected()
+          job.suppliedFiles = editable
+        }
         const archive = workspaceKey(job, run)
-        if (archive && (!project.repository || !(await c.env.MEDIA.head(archive)))) throw rejected()
+        if (archive && ((!project.repository && !run.native) || !(await c.env.MEDIA.head(archive))))
+          throw rejected()
         await c.env.MEDIA.put(
           'handoffs/' + taskId(job) + '/input',
           JSON.stringify(
-            stage === 'visual'
-              ? studioVisualPacket(run, sheet)
-              : archive
-                ? { prompt, image, workspace: true }
-                : { prompt, image, editable: scope(job, project.editable) },
+            archive
+              ? { prompt, image, workspace: true }
+              : { prompt, image, editable: scope(job, permitted(project, run.repositories)) },
           ),
         )
         job.handoff = 'waiting'
+        charge(state, run, stage === 'repair' || (stage === 'plan' && (job.plans ?? 0) > 1))
         const callback = run.target.machine === 'routine' ? randomToken() : undefined
         const task = taskId(job)
         if (callback) {
@@ -1436,7 +1677,7 @@ export function application({ source, authenticate }: Services) {
               )
               if (!active) return
               finishError(next.state, active, (e as Error).message)
-              await schedule(c.env.DB, next.state, next.save)
+              await schedule(c.env, next.state, next.save)
               await clearWorkspace(c.env.MEDIA, active, run)
             })
             throw rejected()
@@ -1444,7 +1685,7 @@ export function application({ source, authenticate }: Services) {
           if (!session) return c.json({ ok: true, task })
           await retryConflict(async () => {
             const next = await read(c.env.DB)
-            const item = next.state.runs
+            const item = jobRuns(next.state)
               .find((r) => r.id === run.id)
               ?.sessions?.find((s) => s.task === task)
             if (!item) return
@@ -1458,18 +1699,20 @@ export function application({ source, authenticate }: Services) {
         }
         return c.json({ ok: true, task })
       }
-      if (method === 'GET' && step === (job.studio ? 'edits-' + job.task : 'edits')) {
+      if (method === 'GET' && step === 'edits') {
         if (!job.response) return c.body(null, 204)
         const output = await c.env.MEDIA.get(job.response)
         if (!output) throw rejected()
         if (workspaceKey(job, run)) {
           const { edits, report } = await output.json<{ edits: unknown; report: unknown }>()
           return c.json({
-            edits: checkedChanges(project, edits),
+            edits: checkedChanges(project, edits, run.native),
             report: reportSchema.parse(report),
           })
         }
-        return c.json(checkedEdits(await output.json(), scope(job, project.editable)))
+        return c.json(
+          checkedEdits(await output.json(), scope(job, permitted(project, run.repositories))),
+        )
       }
     }
     if (method === 'GET') {
@@ -1497,13 +1740,70 @@ export function application({ source, authenticate }: Services) {
       if (!file) return c.notFound()
       return c.body(file.body as unknown as ReadableStream)
     }
+    if (
+      step === 'manifest' &&
+      method === 'POST' &&
+      job.role === 'build' &&
+      run.status === 'verifying' &&
+      run.repositories &&
+      !run.previewRepo
+    ) {
+      const manifest = z
+        .strictObject({
+          preview: z.string(),
+          changes: z
+            .array(
+              z.strictObject({
+                id: z.string(),
+                candidate: z.string().regex(/^[a-f0-9]{40}$/),
+                diff: z.string().min(1).max(400000),
+                checks: z.array(z.string().max(2500)).min(1).max(80),
+              }),
+            )
+            .min(1)
+            .max(run.repositories.length),
+        })
+        .parse(await c.req.json())
+      const rows = pinned(project, run)
+      for (const change of manifest.changes) {
+        const rev = rows.find((x) => x.rev.id === change.id)?.rev
+        if (!rev || rev.candidate || rev.readOnly || change.candidate === rev.base) throw rejected()
+        Object.assign(rev, change)
+      }
+      const main = rows.find((x) => x.rev.id === manifest.preview && x.rev.candidate)
+      if (!main || combinedDiff(run.repositories).length > 400000) throw rejected()
+      run.previewRepo = manifest.preview
+      const runner = main.repo.runner
+      run.recording = runner
+        ? { kind: runner.kind, seed: runner.kind === 'game' ? runner.seed : undefined }
+        : undefined
+      await save()
+      return c.json({ ok: true })
+    }
+    if (
+      step === 'applied' &&
+      method === 'POST' &&
+      job.role === 'publish' &&
+      run.repositories &&
+      run.status === 'publishing'
+    ) {
+      const { id } = z.strictObject({ id: z.string() }).parse(await c.req.json())
+      const row = pinned(project, run).find((x) => x.rev.id === id)
+      if (!row?.rev.candidate || (await source.head(row.repo)) !== row.rev.candidate)
+        throw rejected()
+      row.rev.published = true
+      await save()
+      return c.json({ ok: true })
+    }
     const required = [bundle, ...evidence(run)]
     const checkpoint = /^checkpoint-([0-9a-f]{40})$/.exec(step)?.[1]
     if (method === 'PUT' && job.role === 'build' && (required.includes(step) || checkpoint)) {
       if (
         checkpoint &&
         (run.status !== 'verifying' ||
-          (!job.studio && (run.refresh || run.rerecord || run.resume === 'verification')) ||
+          run.refresh ||
+          run.rerecord ||
+          run.resume === 'verification' ||
           checkpoint === run.base ||
           (run.target && job.handoff !== 'ready'))
       )
@@ -1511,18 +1811,6 @@ export function application({ source, authenticate }: Services) {
       const size = Number(c.req.header('content-length'))
       if (!Number.isSafeInteger(size) || size <= 0 || size > 64 * 1024 * 1024 || !c.req.raw.body)
         throw new Error('Artifact must be 1 byte to 64 MiB.')
-      if (job.studio) {
-        if (checkpoint) studioCheckpoint(run, job, checkpoint, parent)
-        else if (
-          step === bundle ||
-          !job.studio.sha ||
-          run.studio?.reviewedSha !== job.studio.sha ||
-          job.studio.failure ||
-          job.handoff !== 'ready' ||
-          (run.reviewer && run.visual?.status !== 'complete')
-        )
-          throw rejected()
-      }
       const saved = await c.env.MEDIA.put(
         checkpoint ? run.id + '/' + step : evidenceKey(run, step),
         c.req.raw.body as unknown as Parameters<R2Bucket['put']>[1],
@@ -1532,13 +1820,13 @@ export function application({ source, authenticate }: Services) {
       if (checkpoint) {
         // Immutable per candidate. A concurrent D1 writer may have won after
         // the R2 upload. A repeat can attach the same object without replacing it.
-        if (run.repository && (!job.studio || workspaceKey(job, run))) {
+        if ((run.repository || run.native) && run.target) {
           const output = job.response && (await c.env.MEDIA.get(job.response))
           if (!output || !workspaceKey(job, run)) throw rejected()
           run.builderReport = reportSchema.parse((await output.json<{ report: unknown }>()).report)
         }
         run.saved = { source: run.id, sha: checkpoint }
-        if (!job.studio) run.repaired = job.repaired
+        run.repaired = job.repaired
         await save()
       }
       return c.json({ ok: true })
@@ -1546,19 +1834,47 @@ export function application({ source, authenticate }: Services) {
     if (method !== 'POST') throw rejected()
     let launch: Awaited<ReturnType<typeof prepareVisual>>
     if (step === 'failed') {
-      const { error } = z.object({ error: z.string().max(600) }).parse(await c.req.json())
+      const { error, stats } = z
+        .object({ error: z.string().max(600), stats: z.unknown().optional() })
+        .parse(await c.req.json())
+      if (!run.target) addReport(state, run, stats, job.requests ?? 0)
       finishError(state, job, error)
     } else if (step === 'verified' && job.role === 'build' && run.status === 'verifying') {
       if (job.runtime) throw rejected()
-      const { sheet, ...data } = result.parse(await c.req.json())
-      if (job.studio) ready(run, job, data)
-      if (!!data.builderReport !== !!(run.repository && !run.refresh && !run.rerecord))
+      const { sheet, stats, ...data } = result.parse(await c.req.json())
+      if (!run.target) addReport(state, run, stats, job.requests ?? 0)
+      if (
+        !run.native &&
+        !!data.builderReport !== !!(run.repository && !run.refresh && !run.rerecord)
+      )
         throw rejected()
       if (run.saved && data.candidate !== run.saved.sha) throw rejected()
       if (data.candidate === run.base || (run.target && job.handoff !== 'ready')) throw rejected()
-      if (data.feature && project.runner?.kind !== 'browser') throw rejected()
+      if (run.repositories) {
+        const main = pinned(project, run).find((r) => r.rev.id === run.previewRepo)
+        if (
+          !main ||
+          main.rev.candidate !== data.candidate ||
+          combinedDiff(run.repositories) !== data.diff ||
+          data.checks.length < run.repositories.filter((r) => r.candidate).length ||
+          (data.feature && main.repo.runner?.kind !== 'browser')
+        )
+          throw rejected()
+        await remoteHead(source, project, run, true)
+      } else if (data.feature && project.runner?.kind !== 'browser') throw rejected()
+      if (
+        run.proof?.kind === 'browser' &&
+        JSON.stringify(run.feature) !== JSON.stringify(data.feature)
+      )
+        throw rejected()
       if (
         job.requirements &&
+        (!run.repositories || !!data.feature) &&
+        !(
+          job.requirements[0]?.manual &&
+          data.verification?.manual === job.requirements[0].label &&
+          !data.feature
+        ) &&
         JSON.stringify(job.requirements) !== JSON.stringify(data.feature?.requirements)
       )
         throw rejected()
@@ -1567,7 +1883,7 @@ export function application({ source, authenticate }: Services) {
         (!data.feature ||
           data.candidate !== parent?.candidate ||
           data.diff !== parent.diff ||
-          (data.repaired && !run.studio))
+          data.repaired)
       )
         throw rejected()
       if (run.visualRepair && (!parent || data.repaired || data.candidate === parent.candidate))
@@ -1577,15 +1893,40 @@ export function application({ source, authenticate }: Services) {
         JSON.stringify(data.feature) !== JSON.stringify(parent?.feature)
       )
         throw rejected()
-      for (const name of required)
+      const submitted = { ...run, verification: data.verification }
+      if (
+        data.verification &&
+        data.verification.media !== (run.recording ? 'recording' : 'stills')
+      ) {
+        const absent =
+          data.verification.media === 'none' &&
+          run.recording?.kind === 'cli' &&
+          (run.repositories
+            ? pinned(project, run).find((r) => r.rev.id === run.previewRepo)?.repo.runner
+            : project.runner)
+        if (
+          !(absent && absent.kind === 'cli' && !absent.command.length) &&
+          !data.verification.observations.some(
+            (o) =>
+              o.source === 'Slopworks' &&
+              o.label.endsWith(
+                data.verification?.media === 'none' ? ' · Screenshot' : ' · Recording',
+              ) &&
+              (o.before?.status === 'unavailable' || o.after?.status === 'unavailable'),
+          )
+        )
+          throw rejected()
+      }
+      for (const name of [bundle, ...evidence(submitted)])
         if (
           !(await c.env.MEDIA.head(name === bundle ? bundleKey(run) : evidenceKey(run, name)))?.size
         )
           throw new Error('Missing ' + name)
       if (parent) parent.status = 'revised'
-      delete run.requirements
-      Object.assign(run, data, { status: 'review' })
-      if (!job.studio) launch = await prepareVisual(state, c.env.MEDIA, run, sheet)
+      if (job.requirements?.[0]?.manual) run.requirements = job.requirements
+      else delete run.requirements
+      Object.assign(run, data, { status: 'review', delivered: Date.now() })
+      if (hasMedia(run)) launch = await prepareVisual(state, c.env.MEDIA, run, sheet)
       remove(state, job)
     } else if (
       step === 'requirements' &&
@@ -1594,33 +1935,27 @@ export function application({ source, authenticate }: Services) {
       !run.target &&
       !run.visualRepair &&
       !run.refresh &&
-      project.runner?.kind === 'browser'
+      (project.runner?.kind === 'browser' || !!run.repositories)
     ) {
-      run.requirements = acceptance.parse(await c.req.json())
+      if (run.requirements) throw rejected()
+      setAcceptance(run, acceptance.parse(await c.req.json()))
     } else if (step === 'verifying' && job.role === 'build' && run.status === 'building') {
-      if (
-        job.studio &&
-        (!run.studio?.brief ||
-          (!run.refresh && !run.rerecord && run.resume !== 'verification' && job.stage !== 'build'))
-      )
-        throw rejected()
-      if (
-        run.target &&
-        (run.resume === 'verification' ||
-          (run.rerecord && run.requirements) ||
-          (job.studio && run.refresh))
-      )
+      if (run.target && (run.resume === 'verification' || (run.rerecord && run.requirements)))
         job.handoff = 'ready'
       if (run.requirements) job.requirements = run.requirements
       if (run.target && job.handoff !== 'ready') throw rejected()
       run.status = 'verifying'
     } else if (step === 'published' && job.role === 'publish' && run.status === 'publishing') {
-      if ((await source.head(project)) !== run.candidate)
+      if ((await remoteHead(source, project, run)) !== run.candidate)
         throw new Error('The approved commit is not the remote branch head.')
       run.status = 'approved'
+      run.decided = Date.now()
+      if (run.saveRegression) rememberCheck(state, project, run.saveRegression)
+      delete run.saveRegression
+      afterApproval(state, run)
       remove(state, job)
     } else throw rejected()
-    await schedule(c.env.DB, state, save)
+    await schedule(c.env, state, save)
     // Start the optional routine only after the verified review is committed.
     // Never replay a launch on a conflicting write or dispatch failure.
     if (launch) {
@@ -1640,7 +1975,7 @@ export function application({ source, authenticate }: Services) {
       await retryConflict(async () => {
         const current = await read(c.env.DB)
         const task = current.state.visualTasks.find((t) => t.id === id)
-        const record = find(current.state.runs, run.id).sessions?.find((s) => s.task === id)
+        const record = find(jobRuns(current.state), run.id).sessions?.find((s) => s.task === id)
         if (record && session) record.id = session
         if (failed && task && !task.claimed)
           finishVisual(current.state, task, { status: 'unavailable', reason: 'provider' })
@@ -1663,5 +1998,13 @@ export function application({ source, authenticate }: Services) {
       asset = (await c.env.ASSETS.fetch(c.req.url, options)) as unknown as Response
     return c.newResponse(asset.body, asset)
   })
-  return app
+  return Object.assign(app, {
+    async tick(env: Bindings) {
+      if (!(await due(env.DB))) return
+      await retryConflict(async () => {
+        const { state, save } = await load(env)
+        await schedule(env, state, save, false, true)
+      })
+    },
+  })
 }

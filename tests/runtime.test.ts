@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import type { DurableObjectState } from '@cloudflare/workers-types'
 import { harness } from './cloud-harness.ts'
 import { git } from '../server/git.ts'
-import { verify } from '../server/verify.ts'
+import { checkBaseline, verify } from '../server/verify.ts'
 import { read } from '../cloud/database.ts'
 import { application } from '../cloud/app.ts'
 import { JobSandbox } from '../cloud/sandbox.ts'
@@ -52,7 +52,7 @@ test('runtime starts with no job credentials, no general egress and an alarm', a
       }) => {
         assert.equal(args.enableInternet, false)
         assert.deepEqual(Object.keys(args.env).sort(), ['NODE_EXTRA_CA_CERTS', 'RUNTIME_CONFIG'])
-        assert.equal(args.entrypoint.at(-1), 'cloud/runtime.ts')
+        assert.deepEqual(args.entrypoint, ['node', 'cloud/runtime.ts'])
         events.push('started')
       },
       setInactivityTimeout: () => events.push('timeout'),
@@ -84,12 +84,17 @@ test('cloud verifier records a plain site and a separately installed and built s
   if (p.runner?.kind !== 'browser') throw new Error('Expected browser app')
   const port = 30000 + Math.floor(Math.random() * 20000)
   p.runner.web = { port, path: '/' }
+  p.runner.check = [
+    'node',
+    '-e',
+    "console.log('project output');process.exit(require('node:fs').existsSync('build.cjs')?5:0)",
+  ]
   const run = state.runs[0]
   const job = state.jobs[0]
   const secret = crypto.randomUUID()
   job.digest = await digest(secret)
   job.claimed = true
-  run.status = 'verifying'
+  run.status = 'building'
   await save()
   assert.ok(
     !contract.safeParse({
@@ -139,7 +144,7 @@ test('cloud verifier records a plain site and a separately installed and built s
           ids.add(key)
           const { config } = JSON.parse(opts.body as string)
           const proc = fork('cloud/runtime.ts', [], {
-            execArgv: ['--import', 'tsx'],
+            execArgv: [],
             env: {
               PATH: process.env.PATH,
               TMPDIR: scratch,
@@ -194,6 +199,11 @@ test('cloud verifier records a plain site and a separately installed and built s
   const local: Project = { ...p, path: h.repo }
   const signal = new AbortController().signal
   const host = webHost(local, call, signal)
+  await checkBaseline(local, run.base, signal, host)
+  assert.equal(guests.size, 0)
+  const next = await read(h.db)
+  next.state.runs[0].status = 'verifying'
+  await next.save()
   const write = (file: string, data: string) => writeFileSync(join(h.repo, file), data)
   const commit = () => {
     git(h.repo, 'add', '-A')
@@ -245,8 +255,17 @@ test('cloud verifier records a plain site and a separately installed and built s
   )
   run.candidate = commit()
   const checks = await verify(local, run, scratch, signal, undefined, host)
-  assert.match(checks.join(' '), /Before · App server ready/)
-  assert.match(checks.join(' '), /After · npm install passed · Build passed · App server ready/)
+  assert.match(checks.join(' '), /Before · Project checks passed · App server ready/)
+  assert.match(
+    checks.join(' '),
+    /After · npm install passed · Build passed · Project checks exited 5 · App server ready/,
+  )
+  const observed = run.verification!.observations.find((row) =>
+    row.label.startsWith('Project checks · '),
+  )!
+  assert.equal(observed.before?.exit, 0)
+  assert.equal(observed.after?.exit, 5)
+  assert.equal(observed.after?.detail, 'project output')
   for (const view of ['desktop', 'mobile']) {
     assert.ok(statSync(join(scratch, view + '-after.webm')).size)
     assert.ok(
@@ -255,7 +274,7 @@ test('cloud verifier records a plain site and a separately installed and built s
       ),
     )
   }
-  assert.equal(ids.size, 3)
+  assert.equal(ids.size, 4)
   assert.equal(guests.size, 0)
   assert.equal((await read(h.db)).state.jobs[0].runtime, undefined)
   assert.equal(h.head(), run.base)

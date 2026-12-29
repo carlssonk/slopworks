@@ -4,6 +4,33 @@ import { exportPKCS8, generateKeyPair, jwtVerify } from 'jose'
 import { github, type GitHubConfig } from '../cloud/github.ts'
 import { JobSandbox } from '../cloud/sandbox.ts'
 import type { DurableObjectState } from '@cloudflare/workers-types'
+import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { tmpdir } from 'node:os'
+import { spawnSync } from 'node:child_process'
+
+test('The job image source selection can load the runner without the frontend checkout', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'slopworks-job-image-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  assert.match(readFileSync('Dockerfile', 'utf8'), /^COPY src\/\*\.ts \.\/src\/$/m)
+  assert.match(readFileSync('Dockerfile', 'utf8'), /^ENTRYPOINT \["node","cloud\/remote.ts"\]$/m)
+  assert.match(readFileSync('.dockerignore', 'utf8'), /^!src\/\*\.ts$/m)
+  symlinkSync(resolve('node_modules'), join(root, 'node_modules'), 'dir')
+  cpSync('package.json', join(root, 'package.json'))
+  for (const name of ['server', 'cloud']) cpSync(name, join(root, name), { recursive: true })
+  for (const file of readdirSync('src').filter((f) => f.endsWith('.ts')))
+    cpSync(join('src', file), join(root, 'src', file))
+  // Reach the first configuration check in the real entrypoint. No secrets
+  // are inherited and a job cannot be claimed.
+  const result = spawnSync(process.execPath, ['cloud/remote.ts'], {
+    cwd: root,
+    env: { PATH: process.env.PATH },
+    encoding: 'utf8',
+    timeout: 15000,
+  })
+  assert.equal(result.status, 1, result.stderr)
+  assert.match(result.stderr, /Error: Missing JOB_ROLE/)
+})
 
 test('Cloudflare dispatch scopes GitHub App access and isolates model and publisher credentials', async (t) => {
   const { privateKey, publicKey } = await generateKeyPair('RS256', { extractable: true })
@@ -16,12 +43,18 @@ test('Cloudflare dispatch scopes GitHub App access and isolates model and publis
     await jwtVerify(auth.slice(7), publicKey, { issuer: '42' })
     if (url === 'https://api.github.com/repos/other/project/installation')
       return new Response(null, { status: 404 })
-    if (url === 'https://api.github.com/repos/test/trails/installation')
+    if (
+      url === 'https://api.github.com/repos/test/trails/installation' ||
+      url === 'https://api.github.com/repos/test/api/installation'
+    )
       return Response.json({ id: 123 })
     assert.equal(url, 'https://api.github.com/app/installations/123/access_tokens')
     const { repositories, permissions } = JSON.parse(options!.body as string)
-    assert.deepEqual(repositories, ['trails'])
-    return Response.json({ token: 'repo-' + permissions.contents })
+    assert.equal(repositories.length, 1)
+    assert.ok(['trails', 'api'].includes(repositories[0]))
+    return Response.json({
+      token: (repositories[0] === 'api' ? 'api-' : 'repo-') + permissions.contents,
+    })
   }
   const launched: Record<string, string>[] = []
   const alarms: number[] = []
@@ -78,6 +111,21 @@ test('Cloudflare dispatch scopes GitHub App access and isolates model and publis
   assert.equal(alarms[0], job.deadline + 30000)
   assert.equal(timeouts.length, 3)
   assert.ok(timeouts.every((ms) => ms > 30000 && ms <= 40000))
+  const repositories = [
+    { path: 'test/trails', write: false },
+    { path: 'test/api', write: true },
+  ]
+  await source.dispatch({ ...job, repositories }, 'test/trails', true, 'four')
+  await source.dispatch({ ...job, repositories, role: 'publish' }, 'test/trails', false, 'five')
+  assert.deepEqual(JSON.parse(launched[3].PROJECT_TOKENS), {
+    'test/trails': 'repo-read',
+    'test/api': 'api-read',
+  })
+  assert.deepEqual(JSON.parse(launched[4].PROJECT_TOKENS), {
+    'test/trails': 'repo-read',
+    'test/api': 'api-write',
+  })
+  assert.equal(launched[4].CODEX_API_KEY, undefined)
 })
 
 test('a recreated sandbox keeps its existing deadline and destroys a running job at the alarm', async () => {
