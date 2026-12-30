@@ -272,6 +272,8 @@ test('game review serves seekable recordings for each player and redirects a mar
   await click('Attach frame')
   await page.getByRole('textbox').fill('Use pink here')
   await click('Start revision')
+  // The feedback box also holds this text until the dialog closes.
+  await page.getByRole('dialog').waitFor({ state: 'detached' })
   await page.getByText('Use pink here', { exact: true }).waitFor()
   const revision = store.state.runs[0]
   assert.deepEqual(revision.moment, { device: 'guest', seconds: 1 })
