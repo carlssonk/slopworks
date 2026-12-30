@@ -1,17 +1,24 @@
-import { layerLabels, layerNames, withRequired, type Layer } from './layers'
+import { Button } from '@/components/ui/button'
+import { layerLabels, offeredLayers, withRequired, type Layer } from './layers'
 
 export function TaskExtras({
   value,
   change,
   browser,
+  saved,
+  save,
 }: {
   value: Layer[]
   change: (layers: Layer[]) => void
   browser: boolean
+  // The project's own choice for new tasks.
+  saved: Layer[]
+  save: (layers: Layer[]) => void
 }) {
-  // Demos and captures need an app to open.
-  const names = layerNames.filter((name) => browser || name === 'guidance' || name === 'challenge')
+  const names = offeredLayers(browser)
   const chosen = names.filter((name) => value.includes(name))
+  const usual = offeredLayers(browser, saved)
+  const changed = usual.join() !== chosen.join()
   return (
     <details className="objective-options">
       <summary>
@@ -44,6 +51,13 @@ export function TaskExtras({
             </label>
           ))}
         </div>
+        {changed ? (
+          <Button size="sm" variant="outline" onClick={() => save(chosen)}>
+            {chosen.length ? 'Use these for new tasks' : 'Start new tasks without extras'}
+          </Button>
+        ) : (
+          !!usual.length && <p>New tasks in this project start with these.</p>
+        )}
       </div>
     </details>
   )

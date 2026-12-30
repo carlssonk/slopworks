@@ -11,6 +11,7 @@ import { reportSchema, sceneSource } from './repository.ts'
 import { optionalProposal, proposalFile } from './evidence-schema.ts'
 import { layered } from '../src/layers.ts'
 import { follow } from './live.ts'
+import { promptSent } from './prompts.ts'
 import { continuedInstructions } from './cli-prompt.ts'
 import { addedUsage, Answered, SessionMissing, type Thread } from './conversations.ts'
 import { preferenceInstructions } from './preferences.ts'
@@ -576,6 +577,12 @@ async function requestOutput(
       writeFileSync(image, Buffer.from(encoded, 'base64'))
     }
     providerRequest()
+    const undo = promptSent({
+      prompt,
+      continued: !!thread?.from || undefined,
+      image: !!image || undefined,
+      format: !!schema || undefined,
+    })
     return await invoke(
       dir,
       adapter,
@@ -586,7 +593,10 @@ async function requestOutput(
       effort,
       workspace,
       thread,
-    )
+    ).catch((error) => {
+      if (error instanceof SessionMissing) undo?.()
+      throw error
+    })
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

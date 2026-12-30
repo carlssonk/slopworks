@@ -41,6 +41,13 @@ export function advisory(run: Pick<Run, 'layers' | 'rerecord' | 'visualRepair'>)
   return !!run.layers && !run.rerecord && !run.visualRepair
 }
 
+// Demos and captures need an app to open.
+export function offeredLayers(browser: boolean, layers: readonly Layer[] = layerNames) {
+  return withRequired(layers).filter(
+    (name) => browser || name === 'guidance' || name === 'challenge',
+  )
+}
+
 export function withRequired(layers: readonly Layer[], criteria = false): Layer[] {
   const chosen = new Set(layers)
   if (criteria || chosen.has('repair')) chosen.add('criteria')

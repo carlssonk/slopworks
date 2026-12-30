@@ -1,3 +1,4 @@
+import { SentPrompts } from './Prompts'
 import { Discussion } from './AnswerCard'
 import { ScenePair } from './ScenePair'
 import { blocksDecision } from './model'
@@ -654,6 +655,9 @@ export function Review({
                           </ul>
                         )}
                       </details>
+                    )}
+                    {!state.cloud && !preview && run.provider !== 'Sample' && (
+                      <SentPrompts key={run.id} run={run.id} />
                     )}
                     {run.feature && (
                       <>

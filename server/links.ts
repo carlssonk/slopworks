@@ -128,6 +128,7 @@ export function modify(
     name: p.name,
     instructions,
     wildcard: p.wildcard,
+    extras: p.extras,
     linked,
     version: crypto.randomUUID(),
     integration,

@@ -1,7 +1,8 @@
 import { localCapabilities } from './capabilities.ts'
 import { readScenes } from './scenes.ts'
 import { hasMedia, hasVideo } from '../src/verification.ts'
-import { directTask, submitted } from './tasks.ts'
+import { sentPrompts } from './prompts.ts'
+import { directTask, saveExtras, submitted } from './tasks.ts'
 import { changeIdeas } from './backlog.ts'
 import { membership, modify } from './links.ts'
 import { localHead } from './multi.ts'
@@ -204,6 +205,15 @@ export function api(store: Store, port: number) {
     const run = store.start(project, goal, criteria, undefined, undefined, options)
     void store.execute(run)
     return c.json({ id: run.id }, 202)
+  })
+  app.get('/api/runs/:id/prompts', (c) =>
+    c.json(sentPrompts(store.dir, store.run(c.req.param('id')))),
+  )
+  app.post('/api/prompt', async (c) => c.json(store.prompt(await c.req.json())))
+  app.post('/api/projects/:id/extras', async (c) => {
+    saveExtras(store.project(c.req.param('id')), await c.req.json())
+    store.save()
+    return c.json({ ok: true })
   })
   app.get('/api/live/:kind/:id', (c) => {
     const after = z.coerce.number().int().nonnegative().catch(0).parse(c.req.query('after'))

@@ -15,10 +15,11 @@ import {
 import './projects.css'
 import { TaskPage, PlanningHistory, readPlan, savePlan, type Turn } from './Planning'
 import { Objective, GoalLength, TaskDescription } from './Objective'
+import { PromptCheck, SentPrompts } from './Prompts'
 import { LiveOutput } from './LiveOutput'
 import { AnswerCard } from './AnswerCard'
 import { TaskExtras } from './TaskExtras'
-import { withRequired, type Layer } from './layers'
+import { offeredLayers, withRequired, type Layer } from './layers'
 import {
   ScheduledTasks,
   DiscoveryFields,
@@ -316,6 +317,32 @@ function App() {
   const sessionPlans = new Map(state.autonomy?.sessions.map((s) => [s.id, s.plan]))
   const sessionKinds = new Map(state.autonomy?.sessions.map((s) => [s.id, taskKinds.get(s.plan)]))
   const inActivity = page === 'Activity' || page === 'Scheduled' || page === 'Ideas'
+  // The task as the open form describes it.
+  function taskBody(data: FormData) {
+    return {
+      project: target,
+      waitFor: waitFor || undefined,
+      version: targetVersion,
+      ...(multi ? { repositories: scope } : {}),
+      goal: taskGoal,
+      layers: preview ? undefined : extras,
+      ...(assisted || (multi && !preview)
+        ? {
+            conversation: assisted && turns.length ? conversation : undefined,
+            evidence: data.get('evidence'),
+            screenshot: data.get('screenshot') ?? undefined,
+          }
+        : {}),
+    }
+  }
+  async function saveExtras(layers: Layer[]) {
+    try {
+      await request('projects/' + target + '/extras', { extras: layers })
+      await refresh()
+    } catch (e) {
+      setError((e as Error).message)
+    }
+  }
   function newTask(destination = selectedProject, plan?: Plan) {
     if (!destination) {
       setModal(projects.length ? 'taskProject' : 'connect')
@@ -326,7 +353,7 @@ function App() {
     setError('')
     setMode(plan ? (plan.mode ?? 'standing') : 'objective')
     setTaskId(crypto.randomUUID())
-    setExtras([])
+    setExtras(offeredLayers(destination.runner?.kind === 'browser', destination.extras ?? []))
     setWhen('now')
     const key =
       !preview && !plan && state!.refinementAvailable && !destination.linked?.length
@@ -1044,6 +1071,7 @@ function App() {
                         <ChevronRight />
                       </button>
                     )}
+                  {!cloud && r.provider !== 'Sample' && <SentPrompts run={r.id} />}
                   {recovery(r)}
                 </div>
               ))}
@@ -1366,28 +1394,7 @@ function App() {
                   go('Scheduled')
                 return
               }
-              if (
-                await send(
-                  'runs',
-                  {
-                    project: target,
-                    waitFor: waitFor || undefined,
-                    version: targetVersion,
-                    ...(multi ? { repositories: scope } : {}),
-                    goal: taskGoal,
-                    layers: preview ? undefined : extras,
-                    ...(assisted || (multi && !preview)
-                      ? {
-                          conversation: assisted && turns.length ? conversation : undefined,
-                          evidence: data.get('evidence'),
-                          screenshot: data.get('screenshot') ?? undefined,
-                        }
-                      : {}),
-                  },
-                  'Task submitted',
-                )
-              )
-                go('Review feed')
+              if (await send('runs', taskBody(data), 'Task submitted')) go('Review feed')
             }}
           >
             {actionable && assisted && (
@@ -1561,6 +1568,16 @@ function App() {
                         value={extras}
                         change={(value) => setExtras(withRequired(value))}
                         browser={actionable.runner?.kind === 'browser'}
+                        saved={actionable.extras ?? []}
+                        save={(layers) => void saveExtras(layers)}
+                      />
+                    )}
+                    {!editing && !preview && !session && !cloud && nativeBuilder && (
+                      <PromptCheck
+                        key={[target, targetVersion, conversation, taskGoal, scope].join()}
+                        agent={agent}
+                        disabled={!taskGoal.trim() || invalidInput}
+                        body={taskBody}
                       />
                     )}
                     <details className="objective-options">

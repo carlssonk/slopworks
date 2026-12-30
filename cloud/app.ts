@@ -27,6 +27,7 @@ import {
   recordReviewTime,
   approved,
   rejectReview,
+  saveExtras,
   delivered,
 } from '../server/tasks.ts'
 import { optionalProposal } from '../server/evidence-schema.ts'
@@ -956,6 +957,12 @@ export function application({ source, authenticate }: Services) {
     await save()
     return c.json({ ok: true })
   })
+  app.post('/api/projects/:id/extras', async (c) => {
+    const { state, save } = await load(c.env)
+    saveExtras(connected(state, c.req.param('id')), await c.req.json())
+    await save()
+    return c.json({ ok: true })
+  })
   app.post('/api/projects/:id/settings', async (c) => {
     const { profile, base, keep, taskLimit } = settings
       .extend({ keep: z.array(z.uuid()).max(8).optional() })
@@ -973,6 +980,7 @@ export function application({ source, authenticate }: Services) {
     keepRegressions(updated, p, keep)
     if (initial.version !== p.version) throw Error('Project settings changed.')
     updated.taskLimit = taskLimit ?? p.taskLimit
+    updated.extras = p.extras
     state.projects[state.projects.indexOf(p)] = retainLinks(p, updated)
     preserveBuildProfiles(state, p)
     await schedule(c.env, state, save)

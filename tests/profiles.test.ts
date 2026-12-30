@@ -132,7 +132,11 @@ test('GitHub onboarding and settings use pinned discovery and owner-approved per
   await h.api('projects/' + p.id + '/settings', change)
   assert.equal((await h.state()).projects[0].instructions, 'Prefer native controls')
   await h.api('runs', { project: p.id, goal: 'Change style', criteria: '' })
+  await h.api('projects/' + p.id + '/extras', { extras: ['repair'] })
   await h.api('projects/' + p.id + '/settings', { ...change, taskLimit: 1 })
+  // Extras are kept when settings change. Repair needs acceptance criteria.
+  const kept = (await h.api('state')).projects.find((item: { id: string }) => item.id === p.id)
+  assert.deepEqual(kept.extras, ['criteria', 'repair'])
   assert.equal((await h.state()).projects[0].taskLimit, 1)
   assert.equal(h.head(), scan.base)
 })

@@ -1733,6 +1733,9 @@ dialog:has(.profile-editor) {
   }
 }
 
+.prompt-text {
+  margin: 8px 0;
+}
 .live {
   display: grid;
   gap: 8px;

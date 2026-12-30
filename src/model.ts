@@ -94,6 +94,8 @@ export interface Repository extends Contract {
 // repositories have independent access, version, runtime and regression rules.
 export interface Project extends Repository {
   taskLimit?: number
+  // Extras that are already chosen when the owner opens a new task.
+  extras?: import('./layers.ts').Layer[]
   primaryId?: string
   primaryInstructions?: string
   linked?: Repository[]

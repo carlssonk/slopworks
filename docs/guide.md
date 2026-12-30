@@ -65,7 +65,9 @@ A normal task sends your prompt to the agent as you wrote it, followed by one sh
 
 After the build Slopworks runs the project’s checks and captures on both commits. **A failed check does not discard the change.** The review opens with a warning and the failure is listed again when you approve. You cannot save a check that did not pass.
 
-Open **Extras** in **New task** to add more. Each one applies to that task and its revisions.
+Open **Extras** in **New task** to add more. Each one applies to that task and its revisions. If you usually want the same ones, choose **Use these for new tasks**. The project then starts every new task with them selected, and you can still clear them for a single task. This only fills in the form. Scheduled tasks and existing tasks are unchanged.
+
+To see what Slopworks sends, open **Exact prompt** in **New task** and select **Show prompt**. It lists anything that is only known once the task runs, such as acceptance criteria. After the run, **Exact prompts** in **Activity** and in **Review evidence** shows the recorded text of every request, including repairs and challenges. The CLI adds its own system prompt and instruction files to that. Recorded prompts can contain your evidence. They stay in the local data folder. Both views need a local runner, and the messages from the planning chat are not recorded there.
 
 | Extra | What it adds |
 | --- | --- |

@@ -54,6 +54,15 @@ export function directTask(value: unknown) {
   return directRequest.parse(value)
 }
 
+export const extrasRequest = z.strictObject({
+  extras: z.array(z.enum(layerNames)).max(layerNames.length),
+})
+// The defaults only fill in the form. Every task still states its own extras.
+export function saveExtras(p: Project, value: unknown) {
+  const extras = withRequired(extrasRequest.parse(value).extras)
+  p.extras = extras.length ? extras : undefined
+}
+
 export function submitted(state: State, project: string, id?: string) {
   return id
     ? state.runs.find((run) => run.project === project && run.submissionId === id)

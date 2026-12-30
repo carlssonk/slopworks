@@ -9,6 +9,7 @@ import {
   interrupted,
   recordReviewTime,
   createTask,
+  directTask,
   delivered,
   rejectReview,
   revisionInput,
@@ -62,7 +63,12 @@ import { codex, codexBuilder, subscriptionBuilder, type Builder, type Threads } 
 import { Answered, Conversations, type Thread } from './conversations.ts'
 import { attach, connected, preserveBuildProfiles } from './projects.ts'
 import { Live } from './live.ts'
+import { recordPrompts } from './prompts.ts'
+import { nativeInstructions } from './native.ts'
+import { continuedInstructions } from './cli-prompt.ts'
+import { layered } from '../src/layers.ts'
 import { dismiss } from './retry.ts'
+import type { PromptPreview } from '../src/Prompts.tsx'
 import type { decision, RetryEdit } from './decision.ts'
 
 export function errorText(e: unknown) {
@@ -343,6 +349,7 @@ export class Store {
     const project = retainLinks(current, { ...connect(current.path, profile, base), id })
     keepRegressions(project, current, keep)
     project.taskLimit = taskLimit ?? current.taskLimit
+    project.extras = current.extras
     preserveBuildProfiles(this.state, current)
     this.state.projects[this.state.projects.indexOf(current)] = project
     this.drain()
@@ -471,12 +478,56 @@ export class Store {
     this.save()
     return run
   }
+  // What starting this task now would send. Nothing is saved or started.
+  prompt(value: unknown): PromptPreview {
+    const { project, goal, criteria, repositories: scope, ...options } = directTask(value)
+    const p = this.project(project)
+    if (!this.builder.native && this.builder !== codex)
+      throw Error(
+        'Your builder receives source files with the prompt. Open Activity after the run.',
+      )
+    const repositories = localPins(p, scope)
+    const { base, branch } = repositories?.[0] ?? clean(p.path)
+    const run = createTask(
+      // Other tasks and reviews can delay this one, but do not change its prompt.
+      { ...this.state, runs: this.state.runs.filter((r) => r.id === options.waitFor) },
+      p,
+      { base, branch, repositories },
+      {
+        provider: this.agent,
+        planner: !!this.builder.ask,
+        workspace: localCapabilities(this.builder).workspace,
+      },
+      { ...options, goal, criteria },
+    )
+    run.screenshots = !!options.screenshot || undefined
+    const version = p.version ?? p.id
+    const continued = !!(
+      this.builder === codex &&
+      run.layers &&
+      this.conversations.chat(options.conversation, project, version, this.agent)
+    )
+    return {
+      prompt: continued ? continuedInstructions(p, run) : nativeInstructions(p, run),
+      continued,
+      image: !!run.screenshots,
+      later: [
+        ...(p.shareRuntime ? ['output of the original app.'] : []),
+        ...(layered(run, 'criteria') ? ['the acceptance criteria.'] : []),
+      ],
+    }
+  }
   private async reviewVisuals(run: Run, dir: string, timings: DemoTimings) {
     const reviewer = run.localReviewer!
     const agent = this.state.localAgent
     const signal = AbortSignal.timeout(180000)
     const adapter = reviewer === 'adapter' ? this.builder : subscriptionBuilder(reviewer)
-    run.visual = await localVisual(run, dir, timings, measured(adapter, run), signal)
+    run.visual = await recordPrompts(
+      this.dir,
+      run,
+      () => localVisual(run, dir, timings, measured(adapter, run), signal),
+      () => 'Visual review',
+    )
     const defect = repairDefect(this.state, run)
     if (defect) {
       if (agent !== this.state.localAgent || run.provider !== this.agent)
@@ -557,19 +608,21 @@ export class Store {
           : this.localBuilder({ build: thread }))
       const builder = dispatch || run.provider === 'Sample' ? rawBuilder : measured(rawBuilder, run)
       const timings = await this.live.watch('run/' + run.id, () =>
-        executeTask({
-          project: p,
-          run,
-          parent,
-          dir,
-          signal,
-          builder,
-          deadline,
-          original: image,
-          artifact: async (name) => resolve(this.dir, parent!.id, name),
-          transition: async () => this.save(),
-          check: dispatch?.check,
-        }),
+        recordPrompts(this.dir, run, () =>
+          executeTask({
+            project: p,
+            run,
+            parent,
+            dir,
+            signal,
+            builder,
+            deadline,
+            original: image,
+            artifact: async (name) => resolve(this.dir, parent!.id, name),
+            transition: async () => this.save(),
+            check: dispatch?.check,
+          }),
+        ),
       )
       delivered(run, parent)
       if (hasMedia(run) && run.localReviewer) {
