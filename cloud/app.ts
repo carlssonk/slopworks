@@ -26,7 +26,8 @@ import {
   delivered,
 } from '../server/tasks.ts'
 import { proposal, verification } from '../server/evidence-schema.ts'
-import { hasMedia } from '../src/verification.ts'
+import { checksFailed, hasMedia } from '../src/verification.ts'
+import { advisory, layered } from '../src/layers.ts'
 import { permitted } from '../src/model.ts'
 import { remoteHead, remotePins, remoteStatus } from './links.ts'
 import { membership, modify, retainLinks, pinned, combinedDiff } from '../server/links.ts'
@@ -1897,7 +1898,9 @@ export function application({ source, authenticate }: Services) {
                   effort,
                   workspace: true,
                   inspect: run.discovering,
+                  plain: !!run.layers,
                   scene:
+                    layered(run, 'captures') &&
                     !run.repositories &&
                     !!job.requirements?.[0]?.manual &&
                     project.entry === 'index.html',
@@ -2184,6 +2187,10 @@ export function application({ source, authenticate }: Services) {
         throw rejected()
       if (run.saved && data.candidate !== run.saved.sha) throw rejected()
       if (data.candidate === run.base || (run.target && job.handoff !== 'ready')) throw rejected()
+      // A plain task delivers a finished change even when its checks did not
+      // pass. It must say so and cannot claim a completed demo.
+      const incomplete = checksFailed(data.verification)
+      if (incomplete && (!advisory(run) || (data.feature && !run.repositories))) throw rejected()
       if (run.repositories) {
         const main = pinned(project, run).find((r) => r.rev.id === run.previewRepo)
         if (
@@ -2197,11 +2204,13 @@ export function application({ source, authenticate }: Services) {
         await remoteHead(source, project, run, true)
       } else if (data.feature && project.runner?.kind !== 'browser') throw rejected()
       if (
+        !incomplete &&
         run.proof?.kind === 'browser' &&
         JSON.stringify(run.feature) !== JSON.stringify(data.feature)
       )
         throw rejected()
       if (
+        !incomplete &&
         job.requirements &&
         (!run.repositories || !!data.feature) &&
         !(
@@ -2223,6 +2232,7 @@ export function application({ source, authenticate }: Services) {
       if (run.visualRepair && (!parent || data.repaired || data.candidate === parent.candidate))
         throw rejected()
       if (
+        !incomplete &&
         (run.refresh || run.visualRepair) &&
         JSON.stringify(data.feature) !== JSON.stringify(parent?.feature)
       )
@@ -2251,6 +2261,7 @@ export function application({ source, authenticate }: Services) {
             ? pinned(project, run).find((r) => r.rev.id === run.previewRepo)?.repo.runner
             : project.runner)
         if (
+          !(incomplete && data.verification.media === 'none') &&
           !(absent && absent.kind === 'cli' && !absent.command.length) &&
           !data.verification.observations.some(
             (o) =>
@@ -2272,6 +2283,7 @@ export function application({ source, authenticate }: Services) {
       else delete run.requirements
       if (data.proposal && !project.agentChecks) throw rejected()
       if (replanned && run.autoEffort) run.autoEffort.replanned = true
+      if (incomplete) delete run.feature
       Object.assign(run, data)
       delivered(run, parent)
       if (hasMedia(run)) launch = await prepareVisual(state, c.env.MEDIA, run, sheet)

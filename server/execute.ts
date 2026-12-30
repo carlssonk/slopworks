@@ -1,6 +1,7 @@
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { needsChallenge } from '../src/effort.ts'
+import { layered } from '../src/layers.ts'
 import type { Project, Run } from '../src/model.ts'
 import { hasMedia } from '../src/verification.ts'
 import { publishCapture, retainCapture } from './captures.ts'
@@ -69,8 +70,10 @@ export async function executeTask(input: Execution) {
   const { run, parent, signal, deadline, dir, builder, host } = input
   let p = input.project
   const image = await attachment(input)
+  // Runtime output is shared only when the project setting allows it. The
+  // baseline check supplies it when acceptance criteria are requested.
   if (
-    parent &&
+    (parent || !layered(run, 'criteria')) &&
     !run.autonomy &&
     !run.repositories &&
     !run.rerecord &&
@@ -79,7 +82,7 @@ export async function executeTask(input: Execution) {
     run.provider !== 'Sample' &&
     (!run.proof || run.proof.kind === 'browser')
   )
-    p = await optionalObservation(p, parent.candidate ?? run.base, signal, host)
+    p = await optionalObservation(p, parent?.candidate ?? run.base, signal, host)
 
   const phase = async (step: Step) => {
     const previous = run.phase
@@ -91,8 +94,19 @@ export async function executeTask(input: Execution) {
     await input.transition(step, previous)
   }
   const timings = run.repositories
-    ? await produceLinked(p, run, parent, dir, signal, builder, image, phase, input.linked)
-    : await produce(p, run, parent, dir, signal, builder, image, phase, host)
+    ? await produceLinked(
+        p,
+        run,
+        parent,
+        dir,
+        signal,
+        builder,
+        image,
+        phase,
+        input.linked,
+        deadline,
+      )
+    : await produce(p, run, parent, dir, signal, builder, image, phase, host, deadline)
   signal.throwIfAborted()
   input.check?.()
   const review = builder.ask && needsChallenge(run)

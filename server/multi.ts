@@ -1,5 +1,5 @@
 import { recorder, commandEvidence } from './evidence.ts'
-import type { Verification } from '../src/verification.ts'
+import { checksLabel, type Verification } from '../src/verification.ts'
 import { withNavigation } from './verify.ts'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
@@ -19,7 +19,9 @@ import {
   snapshot,
 } from './git.ts'
 import { planAcceptance, setAcceptance, verificationQuestions } from './feature.ts'
-import { checkBaseline, verify, type DemoTimings } from './verify.ts'
+import { checkBaseline, type DemoTimings } from './verify.ts'
+import { advisory, layered } from '../src/layers.ts'
+import { check, reviewWithWarning } from './advisory.ts'
 import type { WebHost } from './providers/browser.ts'
 import {
   branchStatus,
@@ -152,6 +154,7 @@ export async function produceLinked(
   image: string | undefined,
   phase: (value: Run['phase'] | 'verifying') => Promise<void>,
   remote?: { paths: Map<string, string>; host: (repo: Project) => WebHost | undefined },
+  deadline?: number,
 ) {
   const rows = pinned(p, run).map(({ repo, rev }) => {
     if (remote) repo.path = remote.paths.get(rev.id)!
@@ -172,7 +175,8 @@ export async function produceLinked(
       throw Error('The previous candidate changed.')
     return { repo, rev, prior, start }
   })
-  if (!run.refresh) {
+  const planned = layered(run, 'criteria')
+  if (!run.refresh && planned) {
     await phase('preflight')
     for (const { repo, rev } of rows) {
       if (repo.readOnly) continue
@@ -191,13 +195,16 @@ export async function produceLinked(
   if (run.refresh && parent?.requirements?.[0]?.manual) run.requirements = parent.requirements
   const report: Verification = { media: 'none', observations: [], tests: [] }
   run.verification = report
-  let before
-  try {
-    before = await integrated(p, rows, signal, false, report)
-  } catch (e) {
-    signal.throwIfAborted()
-    throw Error('Baseline integration check failed. ' + (e as Error).message)
+  let before: Awaited<ReturnType<typeof integrated>>
+  async function original() {
+    try {
+      before = await integrated(p, rows, signal, false, report)
+    } catch (e) {
+      signal.throwIfAborted()
+      throw Error('Baseline integration check failed. ' + (e as Error).message)
+    }
   }
+  if (!advisory(run)) await original()
   if (!run.refresh) await phase(undefined)
   const browsers = rows.filter(({ repo }) => !repo.readOnly && repo.runner?.kind === 'browser')
   const evidenceFile = run.discoveryFile ?? run.idea?.file
@@ -206,7 +213,7 @@ export async function produceLinked(
       ({ rev }) => rev.id === parent?.previewRepo || evidenceFile?.startsWith(rev.key + '/'),
     ) ?? browsers[0]
   const questions = builder.ask && verificationQuestions(run, builder.ask, signal, phase)
-  if (surface && questions && !run.refresh && !run.requirements) {
+  if (planned && surface && questions && !run.refresh && !run.requirements) {
     await phase('criteria')
     setAcceptance(
       run,
@@ -266,7 +273,7 @@ export async function produceLinked(
         requirements: run.requirements,
         project: p.name,
         instructions: p.instructions,
-        projectGuidance: p.wildcard,
+        projectGuidance: layered(run, 'guidance') ? p.wildcard : undefined,
         memory: run.memory,
         preferences: run.preferences,
         guides,
@@ -341,8 +348,11 @@ export async function produceLinked(
       web && questions && part.requirements && !run.refresh
         ? { requirements: part.requirements, ask: questions.demo }
         : undefined
+    const captures = main ? dir : join(dir, rev.key + '-captures')
+    const since = Date.now()
     try {
-      rev.checks = await verify(
+      rev.checks = await check(
+        deadline,
         {
           ...repo,
           wildcard: p.wildcard,
@@ -350,14 +360,16 @@ export async function produceLinked(
           integration: p.integration,
         },
         part,
-        main ? dir : join(dir, rev.key + '-captures'),
+        captures,
         signal,
         planning,
         remote?.host(repo),
         main ? timings : undefined,
       )
     } catch (e) {
-      throw Error(rev.key + ' · ' + (e as Error).message)
+      signal.throwIfAborted()
+      if (!advisory(run)) throw Error(rev.key + ' · ' + (e as Error).message)
+      rev.checks = reviewWithWarning(repo, part, captures, since, e)
     }
     if (main) {
       run.recording = part.recording
@@ -384,12 +396,23 @@ export async function produceLinked(
     summary.push(...rev.checks.map((note) => rev.key + ' · ' + note))
   }
   if (p.integration) {
-    const after = await integrated(p, rows, signal, true, report)
-    summary.push(
-      !before && !after
-        ? 'Integration check passed on original and combined revisions'
-        : 'Integration check · exit ' + before + ' → ' + after,
-    )
+    try {
+      if (advisory(run)) await original()
+      const after = await integrated(p, rows, signal, true, report)
+      summary.push(
+        !before && !after
+          ? 'Integration check passed on original and combined revisions'
+          : 'Integration check · exit ' + before + ' → ' + after,
+      )
+    } catch (e) {
+      signal.throwIfAborted()
+      if (!advisory(run)) throw e
+      recorder(report, 'after')('Slopworks', 'Combined · ' + checksLabel, {
+        status: 'failed',
+        detail: (e as Error).message.slice(-1200),
+      })
+      summary.push('Integration check did not pass')
+    }
   }
   for (const { repo, rev } of rows) if (!repo.github) assertOriginal(repo.path, rev)
   run.checks = summary

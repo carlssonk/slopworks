@@ -1,3 +1,4 @@
+import { everything, fullWorkflow, planned } from './layers.ts'
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
@@ -49,7 +50,7 @@ test('Retry reuses accepted criteria, then verifies and publishes the saved comm
   })
   const { id: project } = await h.api('projects', { path: 'test/trails' })
   const { goal, criteria, addition } = examples.browser
-  await h.api('runs', { project, goal, criteria })
+  await h.api('runs', { project, goal, criteria, layers: everything })
   async function answer(
     index: number,
     kind: 'criteria' | 'build' | 'plan' | 'challenge',
@@ -137,7 +138,7 @@ test('Dismiss persists across reloads, Activity edits a failed run and a new fai
   t.after(h.close)
   const { id: project } = await h.api('projects', { path: 'test/trails' })
   const { goal, criteria } = examples.browser
-  await h.api('runs', { project, goal, criteria })
+  await h.api('runs', { project, goal, criteria, layers: everything })
   await interrupt(h)
   const { page, button } = await openFeed(h, t)
   await button('Retry').waitFor()
@@ -198,6 +199,7 @@ test('Retry publication keeps the verified commit and saves its check exactly on
     project: p.id,
     goal,
     criteria,
+    layers: planned,
   })
   const builder: Builder = async (project, _run, start) => ({
     [file]: blob(project.path, start, file).toString() + addition,
@@ -295,7 +297,7 @@ test('Local retry survives restart and refuses to reuse a changed candidate ref'
   }
   const store = new Store(dir, builder)
   const p = store.add(h.repo)
-  const run = store.start(p.id, 'Add text', 'Missing')
+  const run = fullWorkflow(store.start(p.id, 'Add text', 'Missing'))
   await store.execute(run)
   assert.equal(run.status, 'failed')
   assert.ok(run.saved)

@@ -1,3 +1,4 @@
+import { planned, everything } from './layers.ts'
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { cpSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
@@ -90,7 +91,10 @@ test('replays a removal, repairs a broken control once and approves the verified
     ])
   }
   const { store, p, repo } = fixture(t, builder)
-  const run = store.start(p.id, 'Remove hikes', '', undefined, undefined, { effort: 'auto' })
+  const run = store.start(p.id, 'Remove hikes', '', undefined, undefined, {
+    layers: everything,
+    effort: 'auto',
+  })
   await store.execute(run)
   assert.equal(run.status, 'review', run.error)
   assert.equal(builds, 2)
@@ -268,6 +272,7 @@ test('an incomplete star demo gets one corrected plan and no code repair on desk
   }
   const { store, p } = fixture(t, builder)
   const run = store.start(p.id, 'Add a way to star entries', '', undefined, undefined, {
+    layers: planned,
     effort: 'auto',
   })
   await store.execute(run)
@@ -317,14 +322,10 @@ async function validateSubmission(t: TestContext, reproduce: boolean) {
     ])
   }
   const { store, p } = fixture(t, builder)
-  const run = store.start(
-    p.id,
-    'Explain a blank submission',
-    '',
-    undefined,
-    undefined,
-    reproduce ? { effort: 'auto', defect: true } : undefined,
-  )
+  const run = store.start(p.id, 'Explain a blank submission', '', undefined, undefined, {
+    layers: planned,
+    ...(reproduce ? { effort: 'auto' as const, defect: true } : {}),
+  })
   await store.execute(run)
   assert.equal(run.status, 'review', run.error)
   assert.deepEqual(calls, ['criteria', 'build', 'demo'])

@@ -521,8 +521,7 @@ export function Objective({
                 {hosted
                   ? 'This private preview expires in 15 minutes.'
                   : 'Preview stays local until you share it.'}{' '}
-                Sharing includes these views in chat, interviews, drafts and this build. A separate
-                review may compare verified before and after screenshots and use one more call.
+                Sharing includes these views in chat, interviews, drafts and this build.
               </p>
               {screenshot && <input type="hidden" name="screenshot" value={screenshot} />}
             </div>

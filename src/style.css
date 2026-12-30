@@ -1697,6 +1697,17 @@ dialog:has(.profile-editor) {
   flex-shrink: 0;
   accent-color: var(--text);
 }
+.task-extras {
+  max-height: none;
+}
+.task-extras label {
+  align-items: flex-start;
+}
+.task-extras small {
+  display: block;
+  color: var(--muted);
+  font-weight: 400;
+}
 .profile-error,
 .profile-note {
   background: var(--soft);

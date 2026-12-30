@@ -1,3 +1,4 @@
+import { planned } from './layers.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
@@ -59,7 +60,12 @@ test('Visual preferences are confirmed from feedback, editable on mobile and pin
     await page.setViewportSize({ width, height: 720 })
     assert.ok(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1))
   }
-  await h.api('runs', { project: original.project, goal: 'Change logo', criteria: '' })
+  await h.api('runs', {
+    project: original.project,
+    goal: 'Change logo',
+    criteria: '',
+    layers: planned,
+  })
   if (process.env.SLOPWORKS_SCREENSHOTS)
     await page.screenshot({ path: '.slopworks-cloud/prefs-list.png' })
   await click('Edit')
@@ -112,7 +118,9 @@ test('Visual preferences never cross project boundaries or change a replay, and 
     400,
   )
   const reopened = new Store(store.dir)
-  const next = reopened.start(p.id, 'Use large icons this time', '')
+  const next = reopened.start(p.id, 'Use large icons this time', '', undefined, undefined, {
+    layers: planned,
+  })
   assert.deepEqual(next.preferences, [rule])
   assert.equal(original.preferences, undefined)
   for (const prompt of [

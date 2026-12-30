@@ -1,3 +1,4 @@
+import { checksFailed } from '../src/verification.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { harness } from './cloud-harness.ts'
@@ -64,11 +65,16 @@ test('Hosted owner proof is fixed before generation, saved only on publication a
     criteria: '',
     proof: { kind: 'browser', cases: [proof.cases[1]] },
   })
-  await h
-    .work(undefined, async () => ({ 'index.html': html.replace('Trail log</h1>', 'Logbook</h1>') }))
-    .catch(() => {})
+  await h.work(undefined, async () => ({
+    'index.html': html.replace('Trail log</h1>', 'Logbook</h1>'),
+  }))
   const latest = (await h.state()).runs[0]
-  assert.equal(latest.status, 'failed')
-  assert.match(latest.error!, /Saved regression/)
+  assert.equal(latest.status, 'review', latest.error)
+  assert.equal(checksFailed(latest.verification), true)
+  assert.match(JSON.stringify(latest.verification), /Saved regression/)
+  await assert.rejects(
+    h.api('runs/' + latest.id, { action: 'approve', saveCheck: true }),
+    /did not pass/,
+  )
   assert.equal(h.head(), run.candidate)
 })

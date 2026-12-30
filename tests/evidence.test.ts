@@ -1,3 +1,4 @@
+import { planned, fullWorkflow } from './layers.ts'
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
@@ -146,7 +147,9 @@ test('a manual visual task can reach its scene on both commits without a feature
   }
   const store = new Store(join(root, 'state'), builder)
   const p = store.add(path)
-  const run = store.start(p.id, 'Polish the opening scene', '')
+  const run = store.start(p.id, 'Polish the opening scene', '', undefined, undefined, {
+    layers: planned,
+  })
   await store.execute(run)
   assert.equal(run.status, 'review', run.error)
   assert.deepEqual(calls, ['plan', 'build'])
@@ -229,7 +232,7 @@ test('unreachable proposed navigation stops before the implementation call or an
     ])
   const store = new Store(join(root, 'state'), builder)
   const p = store.add(path)
-  const run = store.start(p.id, 'Adjust the opening scene', '')
+  const run = fullWorkflow(store.start(p.id, 'Adjust the opening scene', ''))
   await store.execute(run)
   assert.equal(run.status, 'failed')
   assert.match(run.error!, /Baseline check failed before implementation.*desktop step 1 failed/)

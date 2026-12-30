@@ -634,14 +634,23 @@ export function Review({
                     {run.builderReport && (
                       <details>
                         <summary>
-                          {run.native ? 'Agent test notes' : 'Claude’s test notes'} · self-reported
+                          {run.layers
+                            ? 'Agent’s closing message'
+                            : run.native
+                              ? 'Agent test notes'
+                              : 'Claude’s test notes'}{' '}
+                          · self-reported
                         </summary>
-                        <p className="break-words">{run.builderReport.observation}</p>
-                        <ul className="list-disc pl-5 break-words">
-                          {run.builderReport.commands.map((command, i) => (
-                            <li key={i}>{command}</li>
-                          ))}
-                        </ul>
+                        <p className="break-words whitespace-pre-wrap">
+                          {run.builderReport.observation}
+                        </p>
+                        {run.builderReport.commands.length > 0 && (
+                          <ul className="list-disc pl-5 break-words">
+                            {run.builderReport.commands.map((command, i) => (
+                              <li key={i}>{command}</li>
+                            ))}
+                          </ul>
+                        )}
                       </details>
                     )}
                     {run.feature && (

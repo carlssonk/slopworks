@@ -53,11 +53,27 @@ Reopen **New task** to resume your draft in the same browser, project configurat
 
 ### Automatic checks
 
-Slopworks plans browser acceptance criteria before implementation. For a reported broken interaction it can replay the failing action on the original commit and check the same outcome on the proposed version. A visual change can use a direct visual assertion. For a launch crash, include the exact error in the request or attached evidence and name the text you expect to see once the app opens. A matching startup check requires the original to throw and the fixed app to load and pass its checks on both screens.
+A normal task sends your prompt to the agent as you wrote it, followed by one short paragraph on leaving the result in the checkout and not publishing it. Evidence, feedback, screenshots and saved project instructions are added when you supply them. File-based and snapshot connections also need the source or transfer limits in the prompt. The agent uses its own settings, effort and tools. Its closing message is in **Review evidence**.
+
+After the build Slopworks runs the project’s checks and captures on both commits. **A failed check does not discard the change.** The review opens with a warning and the failure is listed again when you approve. You cannot save a check that did not pass.
+
+Open **Extras** in **New task** to add more. Each one applies to that task and its revisions.
+
+| Extra | What it adds |
+| --- | --- |
+| Project guidance | Goals, principles, confirmed memory and visual preferences in the prompt. |
+| Agent screenshots | A request to capture the affected scene before and after. |
+| Acceptance criteria and demo | A check of the original before the build, generated criteria and a planned browser demo. |
+| Automatic repair | One attempt to fix a failed demo. Turns on acceptance criteria. |
+| Independent challenge | A separate critique of the finished change. |
+
+Explore, Autopilot and tasks started from Ideas keep their full workflow. Tasks created before this change keep theirs when you retry them without edits. Scheduled Direct tasks run without extras.
+
+With acceptance criteria on, Slopworks plans browser checks before implementation. For a reported broken interaction it can replay the failing action on the original commit and check the same outcome on the proposed version. A visual change can use a direct visual assertion. For a launch crash, include the exact error in the request or attached evidence and name the text you expect to see once the app opens. A matching startup check requires the original to throw and the fixed app to load and pass its checks on both screens.
 
 **Manual review** identifies outcomes without an applicable automated assertion. **Check by eye** identifies requirements covered only by a visibility assertion. For example, detecting a canvas does not tell you what was drawn. Independent challenges can flag gaps for review. Read the actual assertions and inspect the recordings before deciding.
 
-Direct tasks choose effort automatically. High-risk objectives start with high effort. A failed demo plan raises effort on the next planning attempt. A failed assertion can raise effort for a repair and review. A high-risk change, visibility-only check or shared screenshot may trigger an additional advisory call. If that reviewer times out, the independently verified work remains available. Runtime limits do not guarantee a spending cap.
+Direct tasks use the effort configured in your CLI. Slopworks no longer raises it based on the wording of the request. Explore, Autopilot and older tasks can still raise effort for a risky change or a failed check.
 
 File-based adapters receive an optional `effort` field. On a high-effort run an adapter can request an investigation by returning only the virtual `@investigate` path with a question of at most 600 characters. The helper can only return a short finding. The final builder response must use the original editable paths.
 
@@ -157,7 +173,7 @@ Open **Activity → Ideas**. Inspect a suggestion's source quote, proposed check
 
 Open **Projects → Project memory**. Add **Guidance**, a **Good example** or an example to **Avoid**. Inspect the source decisions behind suggestions from approvals, redirects, rejections and follow-ups. Edit the wording before confirming it. Suggestions stay out of future prompts until you confirm them. Dismiss, edit or forget entries at any time.
 
-The review preserves a snapshot of guidance for that revision. New tasks use the project’s confirmed entries. Older plans keep their saved permissions.
+The review preserves a snapshot of guidance for that revision. Tasks with **Project guidance** on use the project’s confirmed entries. Older plans keep their saved permissions.
 
 ## Measure results
 
@@ -213,7 +229,7 @@ Set `video` to false for stills. The first complete pair opens in Compare. Drag 
 
 By default browser tasks capture the entry page on desktop and mobile. A planner can propose navigation to an existing scene for this task. Slopworks tries those steps on the original before implementation. **Before** and **After** use the same starting steps. A candidate demo, when applicable, follows the matched screenshot. Open **Checks** for the feature results, exact demo steps and regression checks. For an older pending browser review, choose **Record feature demo** to verify the same commit in a new revision. If recording fails, the original stays open.
 
-Slopworks asks the selected agent for acceptance criteria before implementation. For a change requiring human judgment the planner can request manual review, skipping the demonstration call. For an automated demonstration a separate call uses those criteria, the request, the diff and a summary of the rendered page to plan a short demonstration. Playwright runs a limited set of actions and assertions. Each interaction must change an observed result. A separate preservation check can use `unchangedDuring` to name the test that changes in the same action. For example, clicking the star on one hike must mark it, while a second named hike must show the expected star state both before and after the click. A button that does nothing cannot pass this check.
+This section applies when **Acceptance criteria and demo** is on. Slopworks asks the selected agent for acceptance criteria before implementation. For a change requiring human judgment the planner can request manual review, skipping the demonstration call. For an automated demonstration a separate call uses those criteria, the request, the diff and a summary of the rendered page to plan a short demonstration. Playwright runs a limited set of actions and assertions. Each interaction must change an observed result. A separate preservation check can use `unchangedDuring` to name the test that changes in the same action. For example, clicking the star on one hike must mark it, while a second named hike must show the expected star state both before and after the click. A button that does nothing cannot pass this check.
 
 A configured browser scenario runs on both screen sizes. Demo requirements also apply to both by default. A requirement for a desktop shortcut can be marked **desktop only** before implementation. Its assertions then run on desktop, while shared checks like updating the footer still run on both. Open **Checks** to see which requirements apply to one screen size.
 
@@ -249,7 +265,7 @@ Slopworks uses your approved tasks, redirect feedback and rejection reasons as s
 
 Rewrite a one-time request as a reusable design choice. For example, turn “The mobile controls take up too much space” into “Keep the mobile toolbar on one row.” Select **Save preference** to confirm. Each project can have up to 12 preferences of 240 characters each. Edit or remove them at any time.
 
-New tasks and redirects send the saved text to the builder and optional visual reviewer. Your current request takes priority. Preferences guide design and never change permissions or functional checks. Automatic repairs, re-recordings and unedited retries keep the original preferences. See **Checks → Preferences used** for the exact text on a revision. Removing a preference leaves that history intact.
+Tasks with **Project guidance** on send the saved text to the builder and optional visual reviewer. Your current request takes priority. Preferences guide design and never change permissions or functional checks. Automatic repairs, re-recordings and unedited retries keep the original preferences. See **Checks → Preferences used** for the exact text on a revision. Removing a preference leaves that history intact.
 
 Preferences live in Slopworks alongside project settings. They stay separate across projects and survive disconnecting and reconnecting the same repository.
 

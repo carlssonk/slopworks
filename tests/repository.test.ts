@@ -1,3 +1,4 @@
+import { everything } from './layers.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -110,7 +111,12 @@ for (const native of [true, false])
         profile: native ? scan.profile : { ...scan.profile, repository: true, editable: [] },
         base: scan.base,
       })
-      const objective = { project: p.id, goal: 'Highlight newly logged hikes', criteria: '' }
+      const objective = {
+        project: p.id,
+        goal: 'Highlight newly logged hikes',
+        criteria: '',
+        layers: everything,
+      }
       await h.api('settings', { timeout: 10, target })
       await h.api('runs', objective)
       let stopped = false

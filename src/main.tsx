@@ -15,6 +15,8 @@ import {
 import './projects.css'
 import { TaskPage, PlanningHistory, readPlan, savePlan, type Turn } from './Planning'
 import { Objective, GoalLength, TaskDescription } from './Objective'
+import { TaskExtras } from './TaskExtras'
+import { withRequired, type Layer } from './layers'
 import {
   ScheduledTasks,
   DiscoveryFields,
@@ -143,6 +145,7 @@ function App() {
   const [modal, setModal] = useState('')
   const [draftKey, setDraftKey] = useState('')
   const [turns, setTurns] = useState<Turn[]>([])
+  const [extras, setExtras] = useState<Layer[]>([])
   const [message, setMessage] = useState('')
   const [unsaved, setUnsaved] = useState(false)
   useEffect(() => {
@@ -339,6 +342,7 @@ function App() {
     setError('')
     setMode(plan ? (plan.mode ?? 'standing') : 'objective')
     setTaskId(crypto.randomUUID())
+    setExtras([])
     setWhen('now')
     const key =
       !preview && !plan && state!.refinementAvailable && !destination.linked?.length
@@ -1348,6 +1352,7 @@ function App() {
                     version: targetVersion,
                     ...(multi ? { repositories: scope } : {}),
                     goal: taskGoal,
+                    layers: preview ? undefined : extras,
                     ...(assisted || (multi && !preview)
                       ? {
                           evidence: data.get('evidence'),
@@ -1516,13 +1521,22 @@ function App() {
                         </label>
                       </details>
                     )}
-                    {!preview && actionable.runner?.kind !== 'cli' && (
-                      <AppliedPreferences
-                        upcoming
-                        rules={state.preferences?.[actionable.id]?.rules.map((r) => r.text)}
+                    {!preview &&
+                      extras.includes('guidance') &&
+                      actionable.runner?.kind !== 'cli' && (
+                        <AppliedPreferences
+                          upcoming
+                          rules={state.preferences?.[actionable.id]?.rules.map((r) => r.text)}
+                        />
+                      )}
+                    {editing?.feedback && <p className="quote">{editing.feedback}</p>}
+                    {!editing && !preview && !session && (
+                      <TaskExtras
+                        value={extras}
+                        change={(value) => setExtras(withRequired(value))}
+                        browser={actionable.runner?.kind === 'browser'}
                       />
                     )}
-                    {editing?.feedback && <p className="quote">{editing.feedback}</p>}
                     <details className="objective-options">
                       <summary>{agent} · Access, checks and usage</summary>
                       <div>
@@ -1574,18 +1588,11 @@ function App() {
                             </>
                           )}
                         </p>
-                        {!preview && actionable.runner?.kind === 'browser' && (
+                        {!session && extras.includes('criteria') && (
                           <p>
-                            Browser tasks use a planning call and, for automated demos, a second
-                            call to plan actions. Slopworks can retry the plan once and request one
-                            code repair within the time limit.
-                          </p>
-                        )}
-                        {assisted && (
-                          <p>
-                            For higher-risk changes, checks that only confirm visibility, or
-                            screenshots you share, Slopworks may use one extra call to review the
-                            result.
+                            Acceptance criteria use a planning call and, for automated demos, a
+                            second call to plan actions. Slopworks can retry the plan once within
+                            the time limit.
                           </p>
                         )}
                         {!session &&
@@ -1605,7 +1612,8 @@ function App() {
                         {actionable.runner && (
                           <p>
                             Slopworks checks the original and the proposed change in separate
-                            temporary copies.{' '}
+                            temporary copies after the build. You can review the change even if a
+                            check fails.{' '}
                             {actionable.runner.kind !== 'cli' &&
                               actionable.runner.web &&
                               'Cloudflare installs locked dependencies, builds and serves each version.'}{' '}

@@ -1,3 +1,4 @@
+import { chooseExtras, planned, warning } from './layers.ts'
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, writeFileSync, rmSync, realpathSync } from 'node:fs'
@@ -148,6 +149,7 @@ test('A mobile owner can import evidence and refine a failure without manually c
   assert.ok(await page.locator('main.task-page').evaluate((el) => el.clientWidth >= el.scrollWidth))
   assert.equal(prompts.length, 1)
   assert.equal(store.state.runs.length, 0)
+  await chooseExtras(page, planned)
   await click('Start task')
   await page.locator('main.task-page').waitFor({ state: 'detached' })
   const until = Date.now() + 60000
@@ -207,7 +209,7 @@ test('CLI reproduction matches the exit and diagnostic, saves a guard and reject
     proof,
   )
   proof.code = 4
-  assert.match((await tryIt("console.log('Total 14')")).error!, /Defect not reproduced/)
+  assert.match(warning(store, await tryIt("console.log('Total 14')")), /Defect not reproduced/)
   proof.code = 3
   const run = await tryIt("console.log('Total 14')")
   assert.equal(run.status, 'review', run.error)
@@ -215,34 +217,34 @@ test('CLI reproduction matches the exit and diagnostic, saves a guard and reject
   assert.ok(!run.checks?.some((c) => c.includes('Both commands')))
   store.decide(run.id, 'approve', '', undefined, undefined, undefined, true)
   assert.equal(p.regressions?.[0].source, run.id)
-  assert.match((await tryIt("console.log('Total 12')", false)).error!, /Saved regression/)
+  assert.match(warning(store, await tryIt("console.log('Total 12')", false)), /Saved regression/)
 })
 test('startup requires the specified exception, recovery on both views and all candidate checks', async (t) => {
-  const { tryIt } = example(
+  const { store, tryIt } = example(
     t,
     { kind: 'browser', steps: [{ visible: 'h1' }] },
     '<script>throw Error("bad theme")</script>',
     { kind: 'startup', error: 'bad theme', result: 'Ready' },
   )
-  assert.match((await tryIt('<h1>Incorrect</h1>')).error!, /Expected successful startup/)
+  assert.match(warning(store, await tryIt('<h1>Incorrect</h1>')), /Expected successful startup/)
   const run = await tryIt('<h1>Ready</h1>')
   assert.equal(run.status, 'review', run.error)
   assert.match(run.checks!.join(' '), /Original scenario skipped/)
   assert.doesNotMatch(run.checks!.join(' '), /scenario steps passed on both/)
 })
 test('startup proof cannot launder unrelated exceptions', async (t) => {
-  const { tryIt } = example(
+  const { store, tryIt } = example(
     t,
     { kind: 'browser', steps: [{ visible: 'h1' }] },
     '<script>throw Error("other")</script>',
     { kind: 'startup', error: 'bad theme', result: 'Ready' },
   )
-  assert.match((await tryIt('<h1>Ready</h1>')).error!, /Defect not reproduced/)
+  assert.match(warning(store, await tryIt('<h1>Ready</h1>')), /Defect not reproduced/)
 })
 test('a seeded game fix needs one new result and a preserved result for the other player', async (t) => {
   const game = (host: string, guest: string) =>
     `<h1>Relay</h1><p></p><script>const role=new URLSearchParams(location.search).get("role");Object.assign(document.body.dataset,{role,seed:"23"});document.querySelector("p").textContent=role==="host"?"${host}":"${guest}"</script>`
-  const { tryIt } = example(
+  const { store, tryIt } = example(
     t,
     {
       kind: 'game',
@@ -255,7 +257,7 @@ test('a seeded game fix needs one new result and a preserved result for the othe
     game('Ready', 'Connecting'),
     { kind: 'game', role: 'guest', result: 'Online', preserve: 'Ready' },
   )
-  assert.match((await tryIt(game('Lost', 'Online'))).error!, /preserved host/)
+  assert.match(warning(store, await tryIt(game('Lost', 'Online'))), /preserved host/)
   const run = await tryIt(game('Ready', 'Online'))
   assert.equal(run.status, 'review', run.error)
   assert.match(run.checks!.join(' '), /guest .*missing before and present after/)
@@ -263,7 +265,7 @@ test('a seeded game fix needs one new result and a preserved result for the othe
 test('owner-pinned browser interactions bypass model planning and reject a broken neighbor', async (t) => {
   const html = (body: string) =>
     `<h1>Join</h1><input><button onclick="${body}">Go</button><output></output>`
-  const { tryIt } = example(t, { kind: 'browser', steps: [{ visible: 'h1' }] }, html(''), {
+  const { store, tryIt } = example(t, { kind: 'browser', steps: [{ visible: 'h1' }] }, html(''), {
     kind: 'browser',
     cases: [
       { click: 'button', field: 'input', value: '   ', result: 'Enter code', preserve: 'h1' },
@@ -271,7 +273,7 @@ test('owner-pinned browser interactions bypass model planning and reject a broke
   })
   const result = "document.querySelector('output').textContent='Enter code'"
   assert.match(
-    (await tryIt(html(result + ";document.querySelector('h1').remove()"))).error!,
+    warning(store, await tryIt(html(result + ";document.querySelector('h1').remove()"))),
     /Expected/,
   )
   const run = await tryIt(html(result))
@@ -284,14 +286,18 @@ test('owner-pinned browser interactions bypass model planning and reject a broke
 test('a later owner example cannot stand in for a reproduced bug', async (t) => {
   const html = (answer: string) =>
     `<h1>Join</h1><input><button onclick="document.querySelector('output').textContent=document.querySelector('input').value.trim() ? '${answer}' : 'Enter code'">Go</button><output></output>`
-  const { tryIt } = example(t, { kind: 'browser', steps: [{ visible: 'h1' }] }, html('Unknown'), {
-    kind: 'browser',
-    cases: [
-      { click: 'button', field: 'input', value: '   ', result: 'Enter code' },
-      { click: 'button', field: 'input', value: '123', result: 'Connected' },
-    ],
-  })
+  const { store, tryIt } = example(
+    t,
+    { kind: 'browser', steps: [{ visible: 'h1' }] },
+    html('Unknown'),
+    {
+      kind: 'browser',
+      cases: [
+        { click: 'button', field: 'input', value: '   ', result: 'Enter code' },
+        { click: 'button', field: 'input', value: '123', result: 'Connected' },
+      ],
+    },
+  )
   const run = await tryIt(html('Connected'))
-  assert.equal(run.status, 'failed')
-  assert.match(run.error!, /Neighboring examples must already pass/)
+  assert.match(warning(store, run), /Neighboring examples must already pass/)
 })

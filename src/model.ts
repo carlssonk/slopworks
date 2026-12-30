@@ -261,6 +261,8 @@ export interface Run {
   screenshots?: boolean
   defect?: boolean
   evidence?: string
+  // Extras chosen for this task. Missing on tasks that use the full workflow.
+  layers?: import('./layers.ts').Layer[]
   effort?: 'standard' | 'high'
   autoEffort?: { risk?: string; recommended?: boolean; replanned?: boolean }
   investigated?: boolean

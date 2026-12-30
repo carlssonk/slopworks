@@ -1,3 +1,4 @@
+import { planned } from './layers.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
@@ -40,7 +41,9 @@ test('memory requires an explicit scoped confirmation and keeps all source decis
   assert.throws(() => updateMemory(store.state, p.id, add), /changed/)
   assert.equal(suggestions(store.state, p.id).length, 0)
   const id = store.state.memory![p.id].rules[0].id
-  const next = store.start(p.id, 'Improve the footer', '')
+  const next = store.start(p.id, 'Improve the footer', '', undefined, undefined, {
+    layers: planned,
+  })
   assert.ok(instructions(p, next, next.base, new AbortController().signal).includes(add.text))
   assert.equal(store.start(other.id, 'Different project', '').memory, undefined)
   updateMemory(store.state, p.id, {

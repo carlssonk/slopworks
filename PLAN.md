@@ -1,8 +1,12 @@
 # Slopworks development plan
 
-## Product principle · Make the same prompt go further
+## Product principle · Replace the CLI without changing it
 
-**A task in Slopworks should produce a better result than giving the same prompt directly to Claude Code or Codex CLI.** Treat the native agent's ability to explore, implement, run tools, inspect results and iterate as the baseline. Add project memory, clearer goals, independent verification and a review that makes the outcome easy to judge.
+**A normal task in Slopworks should be as close as possible to giving the same prompt to Claude Code or Codex CLI.** The agent gets the owner's words, attachments and saved project instructions, then works with its own settings and tools. Slopworks adds orchestration around that run: isolated checkouts, parallel tasks, scheduling, comparison and approval of an exact commit.
+
+Everything else is an extra that the owner turns on for the task. If it is off, Slopworks does not add it to the prompt, call another model for it or use it to withhold a finished change. A failed check is shown with the review.
+
+Extras have to earn their place. Compare each one against the plain run on the same starting commit and prompt before recommending it.
 
 Let agents discover the right tools for each task in the repository. When a game ships a scene renderer, the reviewer should see the affected scene on both commits without having to prescribe the capture command. When evidence falls short, give the agent a chance to improve it and make remaining gaps explicit.
 

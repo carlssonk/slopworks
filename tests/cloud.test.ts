@@ -1,3 +1,4 @@
+import { planned } from './layers.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { harness } from './cloud-harness.ts'
@@ -211,7 +212,12 @@ test('a hosted visual assessment preserves a manual criterion without requesting
   const h = await harness()
   t.after(h.close)
   const project = await h.api('projects', { path: 'test/trails' })
-  await h.api('runs', { project: project.id, goal: 'Update comments', criteria: '' })
+  await h.api('runs', {
+    project: project.id,
+    goal: 'Update comments',
+    criteria: '',
+    layers: planned,
+  })
   const goal = 'Review the new explanation'
   let calls = 0
   const builder: import('../server/builder.ts').Builder = async (p, _r, base) => ({
