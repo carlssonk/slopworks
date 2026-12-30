@@ -4,7 +4,7 @@ permissions:
   contents: read
 jobs:
   test:
-    runs-on: macos-15
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -15,5 +15,13 @@ jobs:
         with:
           node-version: 24
       - run: pnpm install --frozen-lockfile --ignore-scripts
-      - run: pnpm exec playwright install chromium
+      # Project commands run isolated in Bubblewrap. Ubuntu blocks the user
+      # namespaces it needs unless this restriction is lifted.
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap
+          bwrap --unshare-all --ro-bind / / true || echo "::notice::Bubblewrap needs user namespaces"
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          bwrap --unshare-all --ro-bind / / true
+          pnpm exec playwright install --with-deps chromium
       - run: pnpm test
