@@ -292,6 +292,11 @@ export function ProjectEditor({ state, project, owner, manage, disconnect, close
       {error}
     </p>
   )
+  const disconnectButton = disconnect && !project?.linked?.length && (
+    <Button variant="ghost" size="sm" onClick={disconnect}>
+      Disconnect
+    </Button>
+  )
   if (!scan || !form)
     return (
       <Modal title={title} close={close}>
@@ -323,11 +328,7 @@ export function ProjectEditor({ state, project, owner, manage, disconnect, close
             </label>
           )}
           {warning}
-          {disconnect && !project?.linked?.length && (
-            <Button variant="ghost" size="sm" onClick={disconnect}>
-              Disconnect
-            </Button>
-          )}
+          {disconnectButton}
           <div className="end">
             {spinner}
             <Button type="submit" disabled={!!busy || !path}>
@@ -941,6 +942,7 @@ export function ProjectEditor({ state, project, owner, manage, disconnect, close
               Restore runtime defaults
             </Button>
           )}
+          {disconnectButton}
         </fieldset>
         <div className="profile-actions">
           {warning}

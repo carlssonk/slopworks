@@ -248,6 +248,8 @@ test('reviewing a detected profile in the browser works on mobile and desktop', 
   }
   await click('Close')
   await click('Edit settings')
+  // Disconnect must stay available after the settings have loaded.
+  await dialog.getByRole('button', { name: 'Save project' }).waitFor()
   await click('Disconnect')
   await click('Disconnect project')
   await page.getByText('Project disconnected').waitFor()
