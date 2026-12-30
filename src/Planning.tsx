@@ -4,7 +4,7 @@ import { Button } from './components/ui/button'
 import './planning.css'
 
 export type Turn = { question: string; reply: string }
-export type PlanDraft = { goal: string; message: string; turns: Turn[] }
+export type PlanDraft = { goal: string; message: string; turns: Turn[]; conversation?: string }
 export function readPlan(key: string): PlanDraft {
   try {
     const data = JSON.parse(localStorage.getItem(key) ?? 'null')

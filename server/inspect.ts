@@ -3,7 +3,7 @@ import type { Builder } from './builder.ts'
 import type { WebHost } from './providers/browser.ts'
 import { visualSheet } from './providers/visual.ts'
 import { optionalObservation } from './execute.ts'
-import { challenge, refine } from './objective.ts'
+import { challenge, refine, type ChatContext } from './objective.ts'
 import { observedProject, rehearseProject } from './verify.ts'
 import { discoverAt, projectContext } from './project-map.ts'
 import { opinionSubject, previewable, type InspectionRequest } from './inspection.ts'
@@ -17,6 +17,7 @@ type InspectOptions = {
   review?: Run
   dir?: string
   check?: () => void
+  chat?: ChatContext
 }
 type Results = {
   test: { base: string; checks: Awaited<ReturnType<typeof rehearseProject>>['checks'] }
@@ -87,6 +88,7 @@ export async function inspectProject(
         signal,
         image,
         builder.native,
+        options.chat,
       )
       return { ...result, base }
     }

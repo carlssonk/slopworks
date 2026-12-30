@@ -112,6 +112,8 @@ export function Objective({
   locked,
   turns,
   setTurns,
+  conversation,
+  setConversation,
   message,
   setMessage,
   saved,
@@ -124,6 +126,8 @@ export function Objective({
   active: boolean
   turns: Turn[]
   setTurns: (t: Turn[]) => void
+  conversation?: string
+  setConversation: (token?: string) => void
   message: string
   setMessage: (text: string) => void
   saved: boolean
@@ -202,6 +206,7 @@ export function Objective({
           goal: quick && action === 'chat' ? '' : goal.trim(),
           message: action === 'chat' ? message.trim() : undefined,
           history: turns.slice(-12),
+          conversation: action === 'chat' ? conversation : undefined,
           criteria: '',
           evidence,
           screenshot,
@@ -220,6 +225,7 @@ export function Objective({
         if (action === 'chat') {
           setDraft(undefined)
           setTurns([...turns, { question: message.trim(), reply: data.reply }])
+          setConversation(data.conversation)
           setMessage('')
           if (data.goal && (quick || data.goal !== goal)) {
             setUndo({ before: quick ? '' : goal, after: data.goal })
@@ -451,6 +457,7 @@ export function Objective({
                     setMore(false)
                     setEvidenceOpen(false)
                     setTurns([])
+                    setConversation(undefined)
                     setMessage('')
                     replace('')
                     setUndo(undefined)

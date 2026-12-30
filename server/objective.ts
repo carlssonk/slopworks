@@ -5,12 +5,14 @@ import { type Project, type Run } from '../src/model.ts'
 import { originalImage, type Builder } from './builder.ts'
 import { projectContext } from './project-map.ts'
 import { guidance } from './git.ts'
+import { SessionMissing, type Thread } from './conversations.ts'
 
 import {
   chatSchema,
   draftSchema,
   responseSchema,
   planningPrompt,
+  chatPrompt,
   planningAnswer,
   instructions,
   decode,
@@ -18,6 +20,10 @@ import {
 } from './planning.ts'
 export { evidence, refineRequest, parseRefinement } from './planning.ts'
 
+export type ChatContext = {
+  thread: Thread
+  known?: { goal: string; evidence: string; screenshot?: string }
+}
 const reviewSchema = responseSchema(verdict)
 const pictured = verdict.extend({ code: z.string() })
 const picturedSchema = responseSchema(pictured)
@@ -31,7 +37,23 @@ export async function refine(
   signal: AbortSignal,
   image?: string,
   native = false,
+  chat?: ChatContext,
 ) {
+  if (chat && native && input.message) {
+    const source = [{ path: p.path, start: base }]
+    const send = (known?: ChatContext['known']) => {
+      const picture = image && input.screenshot !== known?.screenshot ? image : undefined
+      const text = chatPrompt(p, input, known, !!picture)
+      return ask(text, signal, undefined, chatSchema, picture, undefined, source)
+    }
+    const raw = await send(chat.known).catch((error) => {
+      if (!(error instanceof SessionMissing)) throw error
+      delete chat.thread.from
+      return send()
+    })
+    signal.throwIfAborted()
+    return planningAnswer(raw, true, false)
+  }
   const context = native
     ? undefined
     : projectContext(p, base, [input.message, input.goal].filter(Boolean).join('\n'))

@@ -145,15 +145,19 @@ function App() {
   const [modal, setModal] = useState('')
   const [draftKey, setDraftKey] = useState('')
   const [turns, setTurns] = useState<Turn[]>([])
+  const [conversation, setConversation] = useState<string>()
   const [extras, setExtras] = useState<Layer[]>([])
   const [message, setMessage] = useState('')
   const [unsaved, setUnsaved] = useState(false)
   useEffect(() => {
     if (modal === 'new' && draftKey)
       setUnsaved(
-        !savePlan(draftKey, goal || message || turns.length ? { goal, message, turns } : null),
+        !savePlan(
+          draftKey,
+          goal || message || turns.length ? { goal, message, turns, conversation } : null,
+        ),
       )
-  }, [modal, draftKey, goal, message, turns])
+  }, [modal, draftKey, goal, message, turns, conversation])
   const [retryId, setRetryId] = useState('')
   const [sending, setSending] = useState(false)
   const [error, setError] = useState('')
@@ -359,6 +363,7 @@ function App() {
     setDescriptionEdit(undefined)
     setGoal(plan?.goal ?? saved?.goal ?? '')
     setTurns(saved?.turns ?? [])
+    setConversation(saved?.conversation)
     setMessage(saved?.message ?? '')
     window.scrollTo(0, 0)
     setTarget(destination.id)
@@ -1355,6 +1360,7 @@ function App() {
                     layers: preview ? undefined : extras,
                     ...(assisted || (multi && !preview)
                       ? {
+                          conversation: assisted && turns.length ? conversation : undefined,
                           evidence: data.get('evidence'),
                           screenshot: data.get('screenshot') ?? undefined,
                         }
@@ -1380,6 +1386,8 @@ function App() {
                 active={objective}
                 turns={turns}
                 setTurns={setTurns}
+                conversation={conversation}
+                setConversation={setConversation}
                 message={message}
                 setMessage={setMessage}
                 saved={!!draftKey && !unsaved}

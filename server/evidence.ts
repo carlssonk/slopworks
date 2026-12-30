@@ -106,6 +106,21 @@ export async function proposedCheck(
   }
 }
 
+// The detected command is only the entry file. When it fails the same way before
+// the change, it usually needs arguments, so it says nothing about the change.
+function quietGuess(report: Verification, p: Project) {
+  const { runner } = p
+  if (runner?.kind !== 'cli' || runner.command.length !== 2 || runner.command[1] !== p.entry) return
+  const label = 'Invocation · ' + commandLabel(runner.command)
+  const row = report.observations.find((item) => item.source === 'Project' && item.label === label)
+  if (row?.before?.status !== 'failed' || row.after?.status !== 'failed') return
+  if (row.before.exit !== row.after.exit) return
+  for (const side of [row.before, row.after]) {
+    side.status = 'observed'
+    side.value = 'Not used as a check'
+  }
+}
+
 // Report the assertions actually executed, independently of the text the
 // planner used to describe the desired outcome.
 export function finishReport(
@@ -119,6 +134,7 @@ export function finishReport(
   const after = recorder(report, 'after')
   if (report.media !== 'none') {
     const label = p.runner?.kind === 'cli' ? 'Terminal output' : 'Captured views'
+    quietGuess(report, p)
     recorder(report, 'before')('Slopworks', label, { status: 'observed', value: 'Original' })
     after('Slopworks', label, { status: 'observed', value: changed ? 'Changed' : 'Identical' })
   }

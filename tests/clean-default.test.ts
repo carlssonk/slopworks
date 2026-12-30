@@ -224,3 +224,34 @@ test('hosted and local tasks send the same plain prompt and deliver a failed che
   assert.equal(checksFailed(hosted.verification), true)
   assert.equal(hosted.verification.media, 'none')
 })
+
+test('a detected command that needs arguments is not reported as a failure', async (t) => {
+  const source = (text: string) =>
+    "import {readFileSync} from 'node:fs'\nconsole.log(" +
+    text +
+    ", readFileSync(process.argv[2], 'utf8'))\n"
+  const { dir, repo } = repository(t, { 'cli.mjs': source("'Before'") })
+  let change = source("'After'")
+  const store = new Store(join(dir, 'state'), async () => ({ 'cli.mjs': change }))
+  const p = store.add(repo)
+  assert.deepEqual(p.runner?.kind === 'cli' && p.runner.command, ['node', 'cli.mjs'])
+  const invocation = async () => {
+    const run = store.start(p.id, 'Change the label', '')
+    await store.execute(run)
+    assert.equal(run.status, 'review', run.error)
+    const row = run.verification!.observations.find((o) => o.label.startsWith('Invocation'))!
+    const issues = concerns(run.verification!)
+    store.decide(run.id, 'reject', 'Next case')
+    return { row, issues }
+  }
+  const { row, issues } = await invocation()
+  assert.equal(row.after?.value, 'Not used as a check')
+  assert.equal(row.after?.exit, 1)
+  assert.deepEqual(issues, [])
+  // A different failure, or a command the owner wrote, is still reported.
+  change = 'process.exit(7)'
+  assert.equal((await invocation()).issues.length, 1)
+  change = source("'After'")
+  p.runner = { kind: 'cli', command: ['node', 'cli.mjs', 'missing.txt'] }
+  assert.equal((await invocation()).issues.length, 1)
+})

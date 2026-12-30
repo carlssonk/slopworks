@@ -10,6 +10,8 @@ import { readCapture, rememberCapture } from './captures.ts'
 import { reportSchema, sceneSource } from './repository.ts'
 import { proposal } from './evidence-schema.ts'
 import { layered } from '../src/layers.ts'
+import { continuedInstructions } from './cli-prompt.ts'
+import { addedUsage, SessionMissing, type Thread } from './conversations.ts'
 import { preferenceInstructions } from './preferences.ts'
 import { memoryInstructions } from './memory.ts'
 import { providerRequest, providerResult } from './meter.ts'
@@ -51,13 +53,16 @@ export type Builder = ((
     inspect?: Checkout[] | Buffer,
   ) => Promise<string>
 }
+// Continue one CLI conversation while building or chatting. Planning, checks and
+// reviews never use it, so they stay independent.
+export type Threads = { build?: Thread; chat?: Thread }
 type Adapter =
   | { kind: 'codex'; key?: string }
   | { kind: 'subscription'; agent: PersonalAgent }
   | { kind: 'command'; path: string; key?: string }
 
-export function codexBuilder(key?: string): Builder {
-  return adapterBuilder({ kind: 'codex', key })
+export function codexBuilder(key?: string, threads?: Threads): Builder {
+  return adapterBuilder({ kind: 'codex', key }, threads)
 }
 export const codex = codexBuilder()
 
@@ -83,8 +88,8 @@ export function askDiscovery(
   )
 }
 
-export function subscriptionBuilder(agent: PersonalAgent): Builder {
-  return adapterBuilder({ kind: 'subscription', agent })
+export function subscriptionBuilder(agent: PersonalAgent, threads?: Threads): Builder {
+  return adapterBuilder({ kind: 'subscription', agent }, threads)
 }
 
 export type Packet = {
@@ -125,18 +130,28 @@ async function implementNative(
   image?: string,
   encoded?: string,
   options?: Pick<Packet, 'effort' | 'scene' | 'agentChecks' | 'plain'>,
+  thread?: Thread,
+  continued?: string,
 ) {
   const work = async (root: string) => {
-    const raw = await requestOutput(
-      adapter,
-      prompt,
-      options?.plain ? undefined : nativeReport,
-      signal,
-      image,
-      encoded,
-      options?.effort,
-      root,
-    )
+    const request = (text: string) =>
+      requestOutput(
+        adapter,
+        text,
+        options?.plain ? undefined : nativeReport,
+        signal,
+        image,
+        encoded,
+        options?.effort,
+        root,
+        thread,
+      )
+    const raw = await request(continued ?? prompt).catch((error) => {
+      if (!thread || !(error instanceof SessionMissing)) throw error
+      // The CLI no longer has the conversation. Start again with everything.
+      delete thread.from
+      return request(prompt)
+    })
     const notes = options?.plain
       ? { commands: [], observation: raw }
       : z.object({ commands: z.array(z.string()), observation: z.string() }).parse(JSON.parse(raw))
@@ -290,13 +305,16 @@ export async function implementFiles(
   )
 }
 
-function adapterBuilder(adapter: Adapter): Builder {
+function adapterBuilder(adapter: Adapter, threads?: Threads): Builder {
   const builder: Builder = async (...args) => {
     const [project, run, start, signal, image, supplied] = args
     if (builder.native && (!supplied || supplied.checkouts)) {
       if ((run.region || run.moment || run.visualRepair) && !image)
         throw Error('The selected screenshot is missing.')
       run.native = true
+      const thread = run.layers && threads?.build
+      // A repair continues the attempt it is fixing.
+      if (thread && run.repairReason) thread.from = thread.id
       const { edits, result } = await implementNative(
         adapter,
         supplied?.checkouts ?? [{ path: project.path, start }],
@@ -305,6 +323,8 @@ function adapterBuilder(adapter: Adapter): Builder {
         image,
         undefined,
         nativeOptions(project, run),
+        thread,
+        thread?.from ? continuedInstructions(project, run) : undefined,
       )
       receiveNative(project, run, result)
       return edits
@@ -322,6 +342,18 @@ function adapterBuilder(adapter: Adapter): Builder {
   builder.ask = async (prompt, signal, effort, schema, encoded, _retry, inspect) => {
     if (inspect && builder.native) {
       return withCheckout(inspect, signal, async (root) => {
+        if (threads?.chat && schema)
+          return requestOutput(
+            adapter,
+            prompt,
+            schema,
+            signal,
+            undefined,
+            encoded,
+            effort,
+            root,
+            threads.chat,
+          )
         const text =
           'You have a disposable Git checkout for investigation. Use native tools to search sources, trace behavior, run commands and inspect the app as needed. Do not implement changes, publish or push. Stop temporary servers. Only your answer is retained.\n' +
           prompt
@@ -520,6 +552,7 @@ async function requestOutput(
   encoded?: string,
   effort?: Run['effort'],
   workspace?: string,
+  thread?: Thread,
 ) {
   signal.throwIfAborted()
   const agent = adapter.kind === 'subscription' ? adapter.agent : undefined
@@ -542,6 +575,7 @@ async function requestOutput(
       signal,
       effort,
       workspace,
+      thread,
     )
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -557,6 +591,7 @@ async function invoke(
   signal: AbortSignal,
   effort?: Run['effort'],
   workspace?: string,
+  thread?: Thread,
 ) {
   const external = adapter.kind === 'command'
   const env = { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR }
@@ -572,6 +607,7 @@ async function invoke(
       ? [
           '-p',
           ...reasoning,
+          ...(thread?.from ? ['--resume', thread.from, '--fork-session'] : []),
           ...(workspace
             ? ['--dangerously-skip-permissions']
             : [
@@ -628,6 +664,7 @@ async function invoke(
             ...(schema ? ['--output-schema', join(dir, 'schema.json')] : []),
             '-o',
             join(dir, 'result.json'),
+            ...(thread?.from ? ['fork', thread.from] : []),
             '-',
           ]
   if (schema && !external && !claude && !cloud)
@@ -657,6 +694,7 @@ async function invoke(
   // Keep only the tail for the optional usage event. Structured responses
   // still come exclusively from result.json.
   let events = ''
+  let opening = ''
   await new Promise<void>((done, reject) => {
     const environment = external
       ? { ...env, SLOPWORKS_BUILDER_KEY: adapter.key }
@@ -694,6 +732,7 @@ async function invoke(
     })
     child.stdout.on('data', (chunk: Buffer) => {
       if (!external && !claude) {
+        if (thread && opening.length < 4096) opening += chunk.toString('utf8')
         if (!cloud) events = (events + chunk.toString('utf8')).slice(-8192)
         return
       }
@@ -728,6 +767,11 @@ async function invoke(
       )
         reject(new Error(agent + ' reached a usage limit. Resume after it resets.'))
       else if (code === 0) done()
+      else if (
+        thread?.from &&
+        /no conversation found with session id|no rollout found for thread id/i.test(diagnostic)
+      )
+        reject(new SessionMissing('The earlier conversation is no longer available.'))
       else
         reject(
           new Error(
@@ -750,7 +794,9 @@ async function invoke(
       for (const line of Buffer.concat(output).toString().trim().split('\n').reverse()) {
         const result = JSON.parse(line)
         if (result.type !== 'result') continue
-        providerResult(result)
+        providerResult(thread ? addedUsage(result, thread, false) : result)
+        if (thread && !result.is_error && typeof result.session_id === 'string')
+          thread.id = result.session_id
         if (!result.is_error && result.structured_output)
           return JSON.stringify(result.structured_output)
         if (!schema && !result.is_error && typeof result.result === 'string') return result.result
@@ -765,13 +811,17 @@ async function invoke(
         : 'Claude Code stopped without finishing the task.',
     )
   }
+  if (thread && !external) {
+    const started = /"thread_id":"([\w-]+)"/.exec(opening)
+    if (started) thread.id = started[1]
+  }
   if (events) {
     for (const line of events.trim().split('\n').reverse()) {
       try {
         const event = JSON.parse(line)
         if (event.type !== 'turn.completed') continue
         // Codex input_tokens already includes its cached input.
-        providerResult({ usage: event.usage })
+        providerResult(thread ? addedUsage(event, thread, true) : { usage: event.usage })
         break
       } catch {
         /* Missing or truncated events leave usage unknown. */

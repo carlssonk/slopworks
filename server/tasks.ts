@@ -35,6 +35,8 @@ export const directRequest = z.strictObject({
   defect: z.boolean().optional(),
   proof: ownerProof.optional(),
   screenshot: z.string().uuid().optional(),
+  // The planning chat this task continues. Local tasks only.
+  conversation: z.uuid().optional(),
   evidence: evidence.optional(),
   effort: z.enum(['auto', 'standard', 'high']).optional(),
   layers: z.array(z.enum(layerNames)).max(layerNames.length).optional(),
