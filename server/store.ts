@@ -1,6 +1,7 @@
 import { localCapabilities } from './capabilities.ts'
 import { executeTask } from './execute.ts'
 import {
+  answered,
   approved,
   assertScope,
   checkFeedback,
@@ -11,6 +12,7 @@ import {
   delivered,
   rejectReview,
   revisionInput,
+  replyInput,
   retryInput,
   type TaskOptions,
 } from './tasks.ts'
@@ -57,10 +59,10 @@ import { resolve, join } from 'node:path'
 import { type Run, type State, type Region, type Moment, busy } from '../src/model.ts'
 import { approve, reviewHead, clean, connect, validateProject, git } from './git.ts'
 import { codex, codexBuilder, subscriptionBuilder, type Builder, type Threads } from './builder.ts'
-import { Conversations, type Thread } from './conversations.ts'
+import { Answered, Conversations, type Thread } from './conversations.ts'
 import { attach, connected, preserveBuildProfiles } from './projects.ts'
 import { dismiss } from './retry.ts'
-import type { RetryEdit } from './decision.ts'
+import type { decision, RetryEdit } from './decision.ts'
 
 export function errorText(e: unknown) {
   return (e instanceof Error ? e.message : String(e)).slice(0, 600)
@@ -404,9 +406,9 @@ export class Store {
   ) {
     const p = this.project(project)
     if (this.autonomy.reserved(project)) throw Error('This project is busy.')
-    const { retry, promotion, sample, repositories: scope } = options
+    const { retry, reply, promotion, sample, repositories: scope } = options
     const old = parent ? this.run(parent) : undefined
-    const previous = retry?.run ?? old
+    const previous = retry?.run ?? reply?.run ?? old
     assertScope(p, previous, options.version)
     const repositories = localPins(p, scope ?? previous?.repositories?.map((r) => r.id))
     const { base, branch } = repositories?.[0] ?? clean(p.path)
@@ -418,7 +420,7 @@ export class Store {
         git(p.path, 'rev-parse', old.candidate + '^') !== base)
     )
       throw Error('Cannot record this revision.')
-    if (promotion && (!this.builder.ask || old || retry || options.autonomous || sample))
+    if (promotion && (!this.builder.ask || old || retry || reply || options.autonomous || sample))
       throw Error('Choose a connection with a browser planner.')
     const proposed = promotion && promote(promotion, p, this.agent, branch)
     if (proposed) {
@@ -449,6 +451,7 @@ export class Store {
         parent: old,
         retry: retry?.run,
         edited: !!retry?.edit,
+        reply: reply?.run,
         chat: this.conversations.chat(options.conversation, project, p.version ?? p.id, this.agent),
       })
     if (options.screenshot) this.screenshots.stage(options.screenshot, run, p)
@@ -570,12 +573,16 @@ export class Store {
         )
       }
     } catch (e) {
-      interrupted(
-        this.state,
-        run,
-        signal.reason === 'Stopped by you.' ? 'cancelled' : 'failed',
-        signal.aborted ? String(signal.reason) : errorText(e),
-      )
+      // An automatic visual repair is not a conversation with the owner.
+      if (e instanceof Answered && !signal.aborted && !run.visualRepair && !dispatch)
+        answered(run, e.answer)
+      else
+        interrupted(
+          this.state,
+          run,
+          signal.reason === 'Stopped by you.' ? 'cancelled' : 'failed',
+          signal.aborted ? String(signal.reason) : errorText(e),
+        )
     } finally {
       if (previewDir) rmSync(previewDir, { force: true, recursive: true })
       clearTimeout(timer)
@@ -588,8 +595,7 @@ export class Store {
   }
   decide(
     id: string,
-    action:
-      'approve' | 'reject' | 'redirect' | 'cancel' | 'refresh' | 'rerecord' | 'retry' | 'dismiss',
+    action: import('zod').infer<typeof decision>['action'],
     reason: string,
     region?: Region,
     moment?: Moment,
@@ -601,7 +607,17 @@ export class Store {
     const run = this.run(id)
     if (action === 'dismiss') {
       dismiss(run)
+      this.drain()
       this.save()
+      return
+    }
+    if (action === 'reply') {
+      const { parent, goal, criteria, feedback, ...options } = replyInput(
+        run,
+        run.parent ? this.run(run.parent) : undefined,
+        reason,
+      )
+      void this.execute(this.start(run.project, goal, criteria, parent?.id, feedback, options))
       return
     }
     if (action === 'retry') {

@@ -1,3 +1,4 @@
+import { Discussion } from './AnswerCard'
 import { ScenePair } from './ScenePair'
 import { blocksDecision } from './model'
 import { VerificationSummary } from './VerificationSummary'
@@ -242,6 +243,7 @@ export function Review({
           <b>v{run.revision} request</b> <span>{run.feedback}</span>
         </p>
       )}
+      <Discussion run={run} />
       {run.reason && (
         <p>
           <b>Reason</b> {run.reason}

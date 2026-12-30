@@ -61,6 +61,8 @@ export function retryContext(
     rerecord: failed.rerecord,
     preferences: edit ? undefined : (failed.preferences ?? []),
     visualRepair: edit ? undefined : failed.visualRepair,
+    discussion: failed.discussion,
+    replyTo: failed.replyTo,
     retryOf: failed.id,
     attempt: (failed.attempt ?? 1) + 1,
     saved,
@@ -79,7 +81,11 @@ export function retryContext(
   }
 }
 export function dismiss(run: Run) {
-  if (run.status !== 'failed' && !(run.status === 'review' && run.error))
+  if (
+    run.status !== 'failed' &&
+    run.status !== 'answered' &&
+    !(run.status === 'review' && run.error)
+  )
     throw new Error('This warning is no longer active.')
   run.dismissed = true
 }

@@ -11,7 +11,7 @@ import { reportSchema, sceneSource } from './repository.ts'
 import { proposal } from './evidence-schema.ts'
 import { layered } from '../src/layers.ts'
 import { continuedInstructions } from './cli-prompt.ts'
-import { addedUsage, SessionMissing, type Thread } from './conversations.ts'
+import { addedUsage, Answered, SessionMissing, type Thread } from './conversations.ts'
 import { preferenceInstructions } from './preferences.ts'
 import { memoryInstructions } from './memory.ts'
 import { providerRequest, providerResult } from './meter.ts'
@@ -175,17 +175,15 @@ async function implementNative(
       : undefined
     const check = options?.agentChecks && metadata('slopworks-check.json')
     return {
+      answer: options?.plain ? raw.trim() : '',
       report,
       capture: readCapture(root),
       sceneModule,
       proposal: check ? proposal.parse(JSON.parse(check)) : undefined,
     }
   }
-  return nativeTask(source, signal, work, ({ report }) =>
-    options?.plain
-      ? 'The agent finished without changing any files. It said: ' +
-        report.observation.slice(0, 480)
-      : 'No new changes were produced.',
+  return nativeTask(source, signal, work, ({ answer }) =>
+    answer ? new Answered(answer) : Error('No new changes were produced.'),
   )
 }
 

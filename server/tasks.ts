@@ -11,6 +11,7 @@ import {
   type Run,
   type State,
   type Target,
+  openAnswer,
 } from '../src/model.ts'
 import { hasMedia, hasVideo } from '../src/verification.ts'
 import { effortRisk, type EffortMode } from '../src/effort.ts'
@@ -70,6 +71,7 @@ export type TaskOptions = Omit<
   rerecord?: boolean
   refresh?: boolean
   retry?: { run: Run; edit?: RetryEdit }
+  reply?: { run: Run; text: string }
   region?: Run['region']
   moment?: Run['moment']
 }
@@ -98,7 +100,11 @@ export function assertScope(p: Project, previous?: Run, version?: string) {
 function taskLayers(input: TaskInput, sample: boolean, previous?: Run) {
   if (sample || input.autonomous || input.proposed) return
   const replay =
-    (input.retry && !input.retry.edit) || input.refresh || input.rerecord || input.visualRepair
+    (input.retry && !input.retry.edit) ||
+    input.reply ||
+    input.refresh ||
+    input.rerecord ||
+    input.visualRepair
   const layers = input.layers ?? (replay ? previous?.layers : (previous?.layers ?? []))
   // Recording a demo needs a plan. So does reproducing a defect, unless the
   // owner already described the interaction to check.
@@ -119,6 +125,7 @@ export function createTask(
     parent,
     feedback,
     retry,
+    reply,
     autonomous,
     scheduledSession,
     waitFor,
@@ -133,7 +140,7 @@ export function createTask(
     rerecord,
   } = input
   const project = p.id
-  const previous = retry?.run ?? parent
+  const previous = retry?.run ?? reply?.run ?? parent
   const sample = connection.provider === 'Sample'
   assertScope(p, previous, input.version)
   if (repositories && (rerecord || visualRepair || screenshot || proof))
@@ -229,6 +236,7 @@ export function createTask(
     requirements: visualRepair ? parent?.feature?.requirements : undefined,
     ...proposed,
     ...context,
+    ...(reply && replyContext(state.runs, reply.run, reply.text)),
     layers: taskLayers(input, sample, previous),
   }
   if (p.repository) {
@@ -381,7 +389,8 @@ export function recordReviewTime(run: Run, reviewMs?: number) {
 function completeAttempt(run: Run) {
   delete run.phase
   delete run.repairReason
-  if (run.status !== 'failed' && !run.requirements?.[0]?.manual) delete run.requirements
+  if (run.status !== 'failed' && run.status !== 'answered' && !run.requirements?.[0]?.manual)
+    delete run.requirements
   run.endedAt = Date.now()
 }
 
@@ -395,6 +404,36 @@ export function interrupted(
   run.error = message
   completeAttempt(run)
   refreshFailure(state, run)
+}
+
+// The run ended with a message for the owner instead of a change.
+export function answered(run: Run, answer: string) {
+  run.status = 'answered'
+  run.answer = answer
+  completeAttempt(run)
+}
+
+function replyContext(runs: Run[], run: Run, reply: string) {
+  if (!openAnswer(run, runs)) throw Error('This question is no longer open.')
+  return {
+    replyTo: run.id,
+    discussion: [...(run.discussion ?? []), { answer: run.answer ?? '', reply }],
+    requirements: run.requirements,
+    resume: run.requirements ? ('build' as const) : undefined,
+  }
+}
+
+export function replyInput(run: Run, parent: Run | undefined, text: string): TaskInput {
+  if (!text) throw Error('Write a reply first.')
+  return {
+    goal: run.goal,
+    criteria: run.criteria,
+    parent,
+    feedback: run.feedback,
+    region: run.region,
+    moment: run.moment,
+    reply: { run, text },
+  }
 }
 
 export function delivered(run: Run, parent?: Run) {

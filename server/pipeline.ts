@@ -1,3 +1,4 @@
+import { Answered } from './conversations.ts'
 import { git, propose, reapply, validateChanges } from './git.ts'
 import type { Builder } from './builder.ts'
 import type { Project, Run } from '../src/model.ts'
@@ -108,7 +109,7 @@ export async function produce(
         attempt &&
         run.repairReason &&
         error instanceof Error &&
-        error.message === 'No new changes were produced.'
+        (error instanceof Answered || error.message === 'No new changes were produced.')
       )
         throw Error('Repair left the failure unchanged. ' + run.repairReason)
       throw error

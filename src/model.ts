@@ -165,6 +165,7 @@ export type Status =
   | 'approved'
   | 'rejected'
   | 'revised'
+  | 'answered'
   | 'failed'
   | 'cancelled'
 // Pixel coordinates on the parent revision's verified After screenshot.
@@ -322,6 +323,11 @@ export interface Run {
   requirements?: import('../server/feature.ts').Acceptance
   phase?: 'investigate' | 'preflight' | 'criteria' | 'plan' | 'repair' | 'challenge'
   feedback?: string
+  // What the agent said when it finished without changing files, and the
+  // exchanges that led to this run.
+  answer?: string
+  discussion?: { answer: string; reply: string }[]
+  replyTo?: string
   region?: Region
   moment?: Moment
   // Keep the evidence layout with the run, even if the project later switches runners.
@@ -399,6 +405,11 @@ export function projectFull(state: Pick<State, 'runs'>, project: Project) {
     (project.taskLimit ?? 2)
   )
 }
+// A stopped reply does not count, so the owner can answer again.
+export const replied = (run: Run, runs: Run[]) =>
+  runs.find((r) => r.replyTo === run.id && r.status !== 'cancelled')
+export const openAnswer = (run: Run, runs: Run[]) =>
+  run.status === 'answered' && !run.dismissed && !replied(run, runs)
 export function blocksDecision(r: Run, action: string) {
   if (!busy(r) || r.waitFor) return false
   return exclusive(r) || (action !== 'reject' && (action !== 'approve' || queued(r)))
@@ -459,7 +470,14 @@ export function preferenceExamples(run: Run, book?: PreferenceBook) {
   }
   if (run.status === 'approved') offer('Approved', run.goal)
   if (run.status === 'rejected' && run.reason) offer('Rejected', run.reason)
-  if (run.feedback && run.parent && !run.rerecord && !run.visualRepair && !run.retryOf)
+  if (
+    run.feedback &&
+    run.parent &&
+    !run.rerecord &&
+    !run.visualRepair &&
+    !run.retryOf &&
+    !run.replyTo
+  )
     offer('Redirected', run.feedback)
   return examples
 }

@@ -186,8 +186,9 @@ else fs.writeFileSync(args[args.indexOf('-o')+1],text)
     })
     const question = store.start(p.id, 'What is this page?', '')
     await store.execute(question)
-    assert.equal(question.status, 'failed')
-    assert.match(question.error!, /without changing any files. It said: It is a heading\./)
+    assert.equal(question.status, 'answered', question.error)
+    assert.equal(question.answer, 'It is a heading.')
+    assert.equal(question.error, undefined)
   })
 
 test('hosted and local tasks send the same plain prompt and deliver a failed check', async (t) => {

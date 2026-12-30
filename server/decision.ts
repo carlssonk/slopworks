@@ -28,6 +28,7 @@ export const decision = z
       'approve',
       'reject',
       'redirect',
+      'reply',
       'cancel',
       'refresh',
       'rerecord',

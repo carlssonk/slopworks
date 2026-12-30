@@ -9,6 +9,16 @@ export type Spent = { cost?: number; input?: number; output?: number }
 export type Thread = { from?: string; id?: string; spent?: Spent }
 export class SessionMissing extends Error {}
 
+// The agent finished without changing files. In a normal task that is an answer
+// or a question for the owner. Runners that cannot continue report the message.
+export class Answered extends Error {
+  answer: string
+  constructor(answer: string) {
+    super('The agent finished without changing any files. It said: ' + answer.slice(0, 480))
+    this.answer = answer.slice(0, 12000)
+  }
+}
+
 // A continued session reports the total for the whole conversation: Claude Code
 // for its cost, Codex for its tokens. Count only what this message added. If the
 // earlier total is unknown, leave the amount out.
@@ -83,12 +93,22 @@ export class Conversations {
   }
   // Decide what a new run continues. Settings can change what the agent should
   // know, so a run on other settings starts again with the full prompt.
-  link(run: Run, options: { parent?: Run; retry?: Run; edited?: boolean; chat?: Session }) {
-    const { parent, retry, edited, chat } = options
+  // So does an edited retry, because the agent has not seen the edit.
+  link(
+    run: Run,
+    options: { parent?: Run; retry?: Run; edited?: boolean; reply?: Run; chat?: Session },
+  ) {
+    const { parent, retry, edited, reply, chat } = options
     const replay = run.refresh || run.rerecord || run.saved
-    const source = run.saved ? retry : parent
+    const source = run.saved ? retry : (reply ?? parent)
     const kept = source?.profileVersion === run.profileVersion ? source : undefined
-    const from = retry && !edited ? this.data.from[retry.id] : kept ? this.data.runs[kept.id] : chat
+    const from = edited
+      ? undefined
+      : retry
+        ? this.data.from[retry.id]
+        : kept
+          ? this.data.runs[kept.id]
+          : chat
     if (from) this.data.from[run.id] = from
     if (replay && kept && this.data.runs[kept.id]) this.data.runs[run.id] = this.data.runs[kept.id]
     if (from || this.data.runs[run.id]) this.save()

@@ -275,7 +275,7 @@ export async function nativeTask<T>(
   source: Checkout[] | Buffer,
   signal: AbortSignal,
   build: (root: string) => Promise<T>,
-  unchanged: (result: T) => string = () => 'No new changes were produced.',
+  unchanged: (result: T) => Error = () => Error('No new changes were produced.'),
 ) {
   return withCheckout(source, signal, async (root, rows) => {
     const result = await build(root)
@@ -288,7 +288,7 @@ export async function nativeTask<T>(
       for (const [name, value] of Object.entries(delta))
         edits[row.key ? row.key + '/' + name : name] = value
     }
-    if (!Object.keys(edits).length) throw Error(unchanged(result))
+    if (!Object.keys(edits).length) throw unchanged(result)
     return { edits, result }
   })
 }

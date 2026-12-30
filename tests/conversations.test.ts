@@ -18,6 +18,8 @@ import { api } from '../server/api.ts'
 import { git, inspect } from '../server/git.ts'
 import { Store } from '../server/store.ts'
 import type { Layer } from '../src/layers.ts'
+import { objectives } from '../src/metrics.ts'
+import { busy } from '../src/model.ts'
 
 type Agent = 'Codex' | 'Claude Code'
 type Call = { from?: string; id: string; prompt: string; schema: boolean }
@@ -62,7 +64,8 @@ if(schema){
  const answer=prompt.includes('Independently attempt')?{verdict:'clear',finding:'Fine',check:'Look'}:{reply:'It is a heading.',goal:asked?'Rename the heading':''}
  if(claude){console.log(JSON.stringify({type:'result',session_id:id,usage,total_cost_usd,structured_output:answer}));process.exit()}
  text=JSON.stringify(answer)
-}else fs.writeFileSync('index.html','<h1>'+id+'</h1>')
+}else if(/^[^\\n]*\\?/.test(prompt)&&!prompt.includes('Owner: '))text='Which colour?'
+else fs.writeFileSync('index.html','<h1>'+id+'</h1>')
 if(claude)console.log(JSON.stringify({type:'result',session_id:id,usage,total_cost_usd,result:text}))
 else{fs.writeFileSync(args[args.indexOf('-o')+1],text);console.log(JSON.stringify({type:'turn.completed',usage}))}
 `,
@@ -230,6 +233,85 @@ test('switching agents does not carry a conversation across', async (t) => {
   assert.ok(existsSync(join(dir, 'state', 'conversations.json')))
 })
 
+for (const agent of ['Codex', 'Claude Code'] as const)
+  test(agent + ' can answer without a change and continue after a reply', async (t) => {
+    const { store, p, calls, chat, forget } = fixture(t, agent)
+    await chat('Hello')
+    const ask = async (goal: string, parent?: string, feedback?: string) => {
+      const run = store.start(p.id, goal, '', parent, feedback)
+      await store.execute(run)
+      assert.equal(run.status, 'answered', run.error)
+      assert.equal(run.answer, 'Which colour?')
+      return run
+    }
+    const settle = async () => {
+      for (let i = 0; i < 400 && store.state.runs.some(busy); i++)
+        await new Promise((done) => setTimeout(done, 50))
+      return store.state.runs[0]
+    }
+    // A task waiting for this one waits for the reply too.
+    const first = store.start(p.id, 'Can you change the heading?', '')
+    const waiting = store.start(p.id, 'Later', '', undefined, undefined, { waitFor: first.id })
+    await store.execute(first)
+    assert.equal(first.status, 'answered', first.error)
+    assert.equal(waiting.waitFor, first.id)
+    store.decide(first.id, 'reply', 'And in which size?')
+    assert.throws(() => store.decide(first.id, 'reply', 'Twice'), /no longer open/)
+    const second = store.state.runs[0]
+    for (let i = 0; i < 400 && busy(second); i++) await new Promise((done) => setTimeout(done, 50))
+    assert.equal(second.status, 'answered', second.error)
+    assert.equal(calls().at(-1)!.from, calls().at(-2)!.id)
+    assert.match(
+      calls().at(-1)!.prompt,
+      /^And in which size\?\n\nYou are in a new checkout, so earlier paths no longer exist\. Do not push/,
+    )
+    assert.equal(waiting.status, 'queued')
+    assert.equal(waiting.waitFor, second.id)
+    store.decide(waiting.id, 'cancel', '')
+    store.decide(second.id, 'reply', 'Blue')
+    const built = await settle()
+    assert.equal(built.status, 'review', built.error)
+    assert.deepEqual(built.discussion, [
+      { answer: 'Which colour?', reply: 'And in which size?' },
+      { answer: 'Which colour?', reply: 'Blue' },
+    ])
+    assert.equal(objectives(store.state.runs).filter((o) => o.root === first).length, 1)
+    assert.equal(objectives(store.state.runs).find((o) => o.root === first)!.attempts.length, 3)
+
+    // Feedback can be answered as well. The review stays open until it changes.
+    const asked = await ask(built.goal, built.id, 'Is this readable?')
+    assert.equal(built.status, 'review')
+    writeFileSync(forget, '')
+    store.decide(asked.id, 'reply', 'Make it darker')
+    const revised = await settle()
+    assert.equal(revised.status, 'review', revised.error)
+    assert.equal(revised.parent, built.id)
+    assert.equal(built.status, 'revised')
+    const last = calls().at(-1)!
+    assert.equal(last.from, undefined)
+    assert.match(last.prompt, /Is this readable\?[\s\S]*You: Which colour\?\nOwner: Make it darker/)
+
+    const dropped = await ask('Is it fast?')
+    store.decide(dropped.id, 'dismiss', '')
+    assert.throws(() => store.decide(dropped.id, 'reply', 'Yes'), /no longer open/)
+  })
+
+test('an edited retry sends the edited request in full', async (t) => {
+  const { dir, store, p, calls, build } = fixture(t, 'Codex')
+  const run = await build('Rename the heading')
+  const script = readFileSync(join(dir, 'codex'), 'utf8')
+  writeFileSync(join(dir, 'codex'), '#!/usr/bin/env node\nprocess.exit(1)\n', { mode: 0o700 })
+  const failed = store.start(p.id, run.goal, '', run.id, 'Make it shorter')
+  await store.execute(failed)
+  assert.equal(failed.status, 'failed')
+  writeFileSync(join(dir, 'codex'), script, { mode: 0o700 })
+  store.decide(failed.id, 'retry', '', undefined, undefined, { goal: 'New wording', criteria: '' })
+  for (let i = 0; i < 400 && store.state.runs.some(busy); i++)
+    await new Promise((done) => setTimeout(done, 50))
+  assert.equal(calls().at(-1)!.from, undefined)
+  assert.match(calls().at(-1)!.prompt, /New wording[\s\S]*Make it shorter/)
+})
+
 test('the task page continues its conversation after a reload and forgets it when cleared', async (t) => {
   const { store, calls } = fixture(t, 'Claude Code')
   let port = 0
@@ -280,4 +362,31 @@ test('the task page continues its conversation after a reload and forgets it whe
   await message.press('Enter')
   await replies.first().waitFor()
   assert.equal(calls().at(-1)!.from, undefined)
+})
+
+test('the owner can reply to an answer in the feed', async (t) => {
+  const { store, p, calls } = fixture(t, 'Codex')
+  let port = 0
+  const server = serve({ hostname: '127.0.0.1', port, fetch: (req) => api(store, port).fetch(req) })
+  await once(server, 'listening')
+  port = (server.address() as { port: number }).port
+  const browser = await chromium.launch()
+  t.after(async () => {
+    server.close()
+    await browser.close()
+  })
+  await store.execute(store.start(p.id, 'Can you change the heading?', ''))
+  const page = await browser.newPage({ viewport: { width: 1100, height: 800 } })
+  page.setDefaultTimeout(20000)
+  await page.goto('http://127.0.0.1:' + port)
+  await page.getByText('Codex replied').waitFor()
+  await page.getByText('Which colour?', { exact: true }).waitFor()
+  assert.equal(await page.getByText('Last run failed').count(), 0)
+  if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT })
+  const reply = page.getByLabel('Reply to the agent')
+  await reply.fill('Blue')
+  await reply.press('Enter')
+  await page.getByRole('button', { name: 'Approve', exact: true }).waitFor()
+  assert.equal(await page.getByText('Codex replied').count(), 0)
+  assert.match(calls().at(-1)!.prompt, /^Blue\n\n/)
 })

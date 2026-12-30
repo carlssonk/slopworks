@@ -1,7 +1,7 @@
 import { ProjectDropdown } from './ProjectDropdown'
 import { Repositories } from './Repositories'
 import { inbox, bucket } from './ideaGroups'
-import { repoNames, permitted } from './model'
+import { openAnswer, repoNames, permitted } from './model'
 import {
   ChevronsUpDown,
   Layers,
@@ -15,6 +15,7 @@ import {
 import './projects.css'
 import { TaskPage, PlanningHistory, readPlan, savePlan, type Turn } from './Planning'
 import { Objective, GoalLength, TaskDescription } from './Objective'
+import { AnswerCard } from './AnswerCard'
 import { TaskExtras } from './TaskExtras'
 import { withRequired, type Layer } from './layers'
 import {
@@ -438,7 +439,8 @@ function App() {
     setTarget(id)
     setModal('repositories')
   }
-  const pendingCount = (id: string) => reviews.filter((r) => r.project === id).length
+  const open = [...reviews, ...runs.filter((r) => openAnswer(r, runs))]
+  const pendingCount = (id: string) => open.filter((r) => r.project === id).length
   function switchTo(
     id: string,
     destination: Page = page === 'Projects' || page === 'Agents' ? 'Review feed' : page,
@@ -576,6 +578,7 @@ function App() {
       (r): r is Run =>
         !r?.dismissed && (r?.status === 'failed' || (r?.status === 'review' && !!r.error)),
     )
+  const answers = runs.filter((r) => inScope(r.project) && openAnswer(r, runs))
   return (
     <div className="shell">
       <aside>
@@ -624,7 +627,7 @@ function App() {
                 <Layers />
               </span>
               <strong>All projects</strong>
-              <span>{reviews.length}</span>
+              <span>{open.length}</span>
               {!project && <Check size={16} />}
             </button>
           )}
@@ -673,7 +676,7 @@ function App() {
                 <Icon fill={name === 'Review feed' && page === name ? 'currentColor' : 'none'} />
                 {name}
                 {name === 'Review feed' && (
-                  <span className="count">{project ? pendingCount(project) : reviews.length}</span>
+                  <span className="count">{project ? pendingCount(project) : open.length}</span>
                 )}
               </button>
             )
@@ -816,6 +819,7 @@ function App() {
                         {status(active)} · {choose(active.project).name}
                       </strong>
                       <p>{active.goal}</p>
+                      {active.discussion && <p>{active.discussion.at(-1)!.reply}</p>}
                       <ClaudeSessions run={active} latest />
                     </div>
                     {active.status !== 'publishing' && (
@@ -835,6 +839,36 @@ function App() {
                       </Button>
                     )}
                   </section>
+                ))}
+              {!current &&
+                !reviewed &&
+                answers.map((run) => (
+                  <AnswerCard
+                    key={run.id}
+                    run={run}
+                    project={choose(run.project).name}
+                    sending={sending}
+                    blocked={
+                      choose(run.project).disconnected
+                        ? 'This project is disconnected.'
+                        : run.parent &&
+                            !runs.some((r) => r.id === run.parent && r.status === 'review')
+                          ? 'The original review is closed.'
+                          : run.parent && locked(run.project)
+                            ? 'Wait for the current run to finish.'
+                            : undefined
+                    }
+                    reply={(reason) =>
+                      send('runs/' + run.id, { action: 'reply', reason }, 'Reply sent')
+                    }
+                    dismiss={() =>
+                      void send(
+                        'runs/' + run.id,
+                        { action: 'dismiss' },
+                        'Reply dismissed. History is in Activity.',
+                      )
+                    }
+                  />
                 ))}
               {!current &&
                 !reviewed &&
@@ -870,7 +904,11 @@ function App() {
                   </section>
                 ))}
               {shown.length > 0 && <Feed>{shown.map(review)}</Feed>}
-              {((!inFeed.length && !failures.length && !inspecting.some(inScope)) || reviewed) &&
+              {((!inFeed.length &&
+                !answers.length &&
+                !failures.length &&
+                !inspecting.some(inScope)) ||
+                reviewed) &&
                 !shown.length && (
                   <section className="card empty">
                     <Inbox />
@@ -996,8 +1034,8 @@ function App() {
                       Visual repair · {r.visualRepair.view} · {r.visualRepair.kind}
                     </p>
                   )}
-                  {(r.error || r.reason || r.feedback) && (
-                    <p className="quote">{r.error || r.reason || r.feedback}</p>
+                  {(r.error || r.answer || r.reason || r.feedback) && (
+                    <p className="quote">{r.error || r.answer || r.reason || r.feedback}</p>
                   )}
                   {!!r.publicationFailures?.length && (
                     <details className="text-sm mt-2">

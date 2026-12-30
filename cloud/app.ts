@@ -1303,6 +1303,8 @@ export function application({ source, authenticate }: Services) {
         await save()
         return c.json({ ok: true })
       }
+      // Hosted runs do not keep a conversation to reply to yet.
+      if (action === 'reply') throw rejected()
       if (action === 'retry') {
         const request = retryInput(run, parentRun(state, run), edit)
         assertScope(p, run)
