@@ -1,6 +1,6 @@
 import { posix } from 'node:path'
 import { clean, inspect, sourceBatch, tree } from './git.ts'
-import { fitSources, prioritized } from './source-scope.ts'
+import { fitSources, prioritized, rotateSources } from './source-scope.ts'
 import { inventory } from './profile.ts'
 import type { ContextFile, ContextPlan, Project } from '../src/model.ts'
 
@@ -269,7 +269,15 @@ function selectReads(rows: Ranked[]) {
 }
 
 const cache = new WeakMap<Project, { key: string; graph: Index }>()
-export function projectContext(p: Project, base: string, goal: string) {
+export function projectContext(p: Project, base: string, goal: string, rotation?: string) {
+  if (p.repository) {
+    const readOnly = new Set(p.contextFiles)
+    p = {
+      ...p,
+      editable: inventory(tree(p.path, base)).files.filter((path) => !readOnly.has(path)),
+    }
+  }
+  if (p.repository && rotation) p = { ...p, editable: rotateSources(p.editable, rotation) }
   const key = JSON.stringify([p.path, base, p.version, p.editable, p.contextFiles])
   // A single batch must fit the Git reader even at the per-file size limit.
   // For large trees, reserve the explicitly selected references first.
@@ -359,7 +367,7 @@ export function projectContext(p: Project, base: string, goal: string) {
   return { plan, readOnly, editable }
 }
 
-// A separate, explicit local scan in Settings. Only paths and reasons are
+// A separate, explicit scan in Settings. Only paths and reasons are
 // returned, never a new permission grant. Saving the reviewed draft does that.
 export function discoverContext(input: {
   path: string
@@ -372,10 +380,18 @@ export function discoverContext(input: {
   const scan = inspect(input.path, input.entry)
   if (scan.base !== input.base || !scan.files.includes(input.entry))
     throw Error('Project changed. Inspect it again.')
-  const eligible = scan.files.filter((path) => code.test(path))
+  const plan = discoverAt({ ...input, path: scan.path })
+  if (clean(scan.path).base !== scan.base) throw Error('Project changed. Inspect it again.')
+  return plan
+}
+
+export function discoverAt(input: Parameters<typeof discoverContext>[0]): ContextPlan {
+  const files = inventory(tree(input.path, input.base)).files
+  if (!files.includes(input.entry)) throw Error('Project changed. Inspect it again.')
+  const eligible = files.filter((path) => code.test(path))
   if (eligible.length > 1500)
-    throw Error('Too many files for a local scan. Choose project files manually.')
-  const graph = index(sourceBatch(scan.path, scan.base, eligible))
+    throw Error('Too many files for a scan. Choose project files manually.')
+  const graph = index(sourceBatch(input.path, input.base, eligible))
   const ranked = rank(graph, input.goal, input.entry, [])
   const proposed: ContextFile[] = []
   let budget = 85000
@@ -418,6 +434,5 @@ export function discoverContext(input: {
     ? reads.filter((r) => !r.source.test || r.relation)
     : reads
   for (const row of selectReads(suggestions)) proposed.push(describe(row, 'read'))
-  if (clean(scan.path).base !== scan.base) throw Error('Project changed. Inspect it again.')
-  return { base: scan.base, entry: input.entry, files: proposed, scanned: graph.size }
+  return { base: input.base, entry: input.entry, files: proposed, scanned: graph.size }
 }

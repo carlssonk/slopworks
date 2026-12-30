@@ -46,6 +46,7 @@ export function needsChallenge(run: Run) {
   return (
     !!run.autoEffort &&
     !run.localReviewer &&
+    !run.reviewer &&
     (!!run.screenshots || visibilityOnly(run.feature).size > 0)
   )
 }

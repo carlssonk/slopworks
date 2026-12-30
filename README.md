@@ -12,6 +12,8 @@ One project can include a frontend, API and other [linked repositories](docs/gui
 
 **Connect only projects you trust.** [Native builds](docs/guide.md#native-builds) run Claude Code or Codex with command approvals disabled. The agent can use the runner account’s tools, files and network. A disposable checkout keeps task changes separate. Approval governs what Slopworks merges or publishes.
 
+Local and hosted runs share [one task engine](docs/task-engine.md). The same project, request and agent capabilities should produce the same instructions, verification and review options. Local approval fast-forwards your checkout. Hosted approval publishes the reviewed commit to GitHub.
+
 ## Try it locally
 
 Use Node.js 24, pnpm 10 and Git on macOS or Linux.
@@ -29,7 +31,7 @@ Open [Slopworks](http://127.0.0.1:4317) and choose **Compare** on the sample rev
 
 1. [Configure a coding agent](docs/guide.md#choose-a-coding-agent).
 2. Open **Projects → Connect project** and [inspect a trusted repository](docs/guide.md#connect-a-project). No setup files required.
-3. Review the suggested settings and choose **Test setup**. Connect the project, then open **New task → Direct** to start directly or talk through the change with a planning-capable local builder.
+3. Review the suggested settings and choose **Test setup**. Connect the project, then open **New task → Direct** to start directly or talk through the change with a planning-capable builder.
 
 [Try a scripted crash fix](docs/guide.md#try-a-crash-fix-without-a-provider) or [review two connected changes](docs/guide.md#try-a-complete-session-offline) with a disposable project and no provider calls.
 

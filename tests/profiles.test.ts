@@ -345,5 +345,9 @@ test('Cloudflare server settings default off and submit reproducible commands on
     (body as unknown as { profile: { runner: { web: object } } }).profile.runner.web,
     { port: 4321, path: '/hikes', build: ['npm', 'run', 'build'], start: ['node', 'serve.mjs'] },
   )
-  await assert.rejects(h.api('projects/' + id + '/settings', body), /Cloudflare verifier/)
+  await h.api('projects/' + id + '/settings', body)
+  assert.deepEqual(
+    (await h.state()).projects[0].runner,
+    (body as unknown as { profile: { runner: object } }).profile.runner,
+  )
 })

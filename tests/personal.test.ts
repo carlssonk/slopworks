@@ -330,18 +330,18 @@ test('two projects run concurrently with independent Cloud callbacks and cancell
   await h.api('runs/' + runs[0].id, { action: 'cancel' })
   await assert.rejects(post({ ...c, secret: first.secret }, 'claim', { id: first.id }), /403/)
   let current = second
-  for (const stage of ['criteria', 'build', 'plan']) {
+  for (const stage of ['criteria', 'build', 'plan', 'challenge']) {
     const client = { ...c, secret: current.secret }
     const { packet } = await (await post(client, 'claim', { id: current.id })).json()
     assert.deepEqual(packet.editable, stage === 'build' ? ['index.html'] : ['verification.json'])
-    const files = JSON.parse(packet.prompt.split('\n').at(-1))
+    const files = stage === 'build' ? JSON.parse(packet.prompt.split('\n').at(-1)) : {}
     const edits =
       stage === 'build'
         ? { 'index.html': files['index.html'] + examples.browser.addition }
         : proofResponse(packet.prompt)
     const length: number = h.fires.length
     await post(client, 'complete', { id: current.id, edits })
-    if (stage === 'plan') break
+    if (stage === 'challenge') break
     for (let i = 0; i < 200 && h.fires.length === length; i++) await sleep(100)
     assert.equal(h.fires.length, length + 1)
     await assert.rejects(post(client, 'claim', { id: current.id }), /403/)
@@ -355,10 +355,10 @@ test('two projects run concurrently with independent Cloud callbacks and cancell
   const sessions = state.runs.find((r) => r.id === runs[1].id)!.sessions!
   assert.deepEqual(
     sessions.map((s) => s.stage),
-    ['criteria', 'build', 'plan'],
+    ['criteria', 'build', 'plan', 'challenge'],
   )
   assert.ok(sessions.every((s) => s.status === 'complete' && s.id?.startsWith('session_test')))
-  assert.equal(new Set(sessions.map((s) => s.id)).size, 3)
+  assert.equal(new Set(sessions.map((s) => s.id)).size, 4)
   await assert.rejects(post(c, 'claim', { id: second.id }), /403/)
 })
 

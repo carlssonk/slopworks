@@ -153,3 +153,17 @@ export function planningAnswer(raw: string, chat: boolean, interview: boolean) {
   }
   return parseRefinement(raw, interview)
 }
+
+// Older routines and paired agents transport structured answers using the
+// existing verification file. The runner decodes the single object before
+// applying the same strict schema as a native local CLI.
+export function objectPacket(prompt: string) {
+  return (
+    prompt +
+    '\nReturn only {"edits":[{"path":"verification.json","content":"..."}]}. Encode a JSON array containing exactly one response object in content. The virtual file is the answer, never a project edit.'
+  )
+}
+export function unpackObject(raw: string) {
+  const value = decode(raw)
+  return JSON.stringify(Array.isArray(value) && value.length === 1 ? value[0] : value)
+}

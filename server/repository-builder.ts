@@ -3,8 +3,8 @@ import { memoryInstructions } from './memory.ts'
 import { visualRepairInstructions } from './visual.ts'
 import { execFileSync } from 'node:child_process'
 import { workspaceMaxParts, workspacePartBytes } from './repository.ts'
-import type { Checkout } from './native.ts'
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { pinHistory, originalImage, type Checkout } from './native.ts'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import type { Project, Run } from '../src/model.ts'
@@ -16,6 +16,8 @@ export async function archive(
   signal: AbortSignal,
   native = false,
   linked?: Checkout[],
+  prepare?: (directory: string) => void,
+  onSnapshot?: () => void,
 ) {
   const dir = mkdtempSync(join(tmpdir(), 'slopworks-export-'))
   try {
@@ -26,11 +28,35 @@ export async function archive(
         await snapshot({ ...p, path: row.path }, row.start, root, signal)
       }
     } else await snapshot(p, start, dir, signal, !native)
-    return execFileSync('tar', ['-czf', '-', '-C', dir, '.'], {
-      env: { PATH: process.env.PATH, COPYFILE_DISABLE: '1' },
-      maxBuffer: native ? workspacePartBytes * workspaceMaxParts : 64 * 1024 * 1024,
-      timeout: 60000,
-    })
+    if (native) {
+      if (linked) {
+        // Keep one root for legacy routine edit maps. The paired client uses
+        // the manifest to restore the exact Git checkout of each repository.
+        for (const row of linked)
+          await pinHistory(join(dir, '.git', 'history', row.key!), row, signal, true)
+        writeFileSync(
+          join(dir, '.git', 'slopworks-repositories.json'),
+          JSON.stringify(linked.map(({ key, start, readOnly }) => ({ key, start, readOnly }))),
+        )
+      } else await pinHistory(dir, { path: p.path, start }, signal)
+    }
+    signal.throwIfAborted()
+    prepare?.(dir)
+    const pack = () =>
+      execFileSync('tar', ['-czf', '-', '-C', dir, '.'], {
+        env: { PATH: process.env.PATH, COPYFILE_DISABLE: '1' },
+        maxBuffer: native ? workspacePartBytes * workspaceMaxParts : 64 * 1024 * 1024,
+        timeout: 60000,
+      })
+    try {
+      return pack()
+    } catch (error) {
+      if (!native || !onSnapshot || (error as NodeJS.ErrnoException).code !== 'ENOBUFS') throw error
+      // History must not make a previously transferable checkout unusable.
+      rmSync(join(dir, '.git'), { recursive: true, force: true })
+      onSnapshot()
+      return pack()
+    }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOBUFS')
       throw Error(
@@ -52,6 +78,10 @@ export function repositoryInstructions(p: Project, run: Run) {
     p.runner && p.runner.kind !== 'cli' && p.runner.web
       ? 'Slopworks independently builds and serves each revision. Use a root package.json and commit one package-lock.json or pnpm-lock.yaml with public npm dependencies. Install lifecycle scripts are disabled. Preserve the tracked entry file. By default run the build script and emit dist/index.html (Vite), build/index.html or out/index.html, or provide a start script listening on PORT. Respect owner overrides in verification.web. Bundle assets locally and preserve regression steps.'
       : 'Keep the independent verifier working offline. It cannot access your installed packages or running servers.',
+    run.screenshots ? originalImage : '',
+    run.effort === 'high'
+      ? 'Use high reasoning effort and look for counterexamples before implementing the change.'
+      : '',
     preferenceInstructions(run),
     memoryInstructions(run),
     visualRepairInstructions(run),
@@ -66,6 +96,8 @@ export function repositoryInstructions(p: Project, run: Run) {
       requiredText: run.criteria,
       readOnly: p.guidance,
       feedback: run.feedback,
+      evidence: run.evidence,
+      observedApp: p.observation,
       region: run.region,
       moment: run.moment,
       repairDiagnostic: run.repairReason,

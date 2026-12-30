@@ -12,6 +12,12 @@ The owner should be able to steer projects by judging a small number of useful o
 
 See the [guide](docs/guide.md) for the current interface, the [evidence](docs/milestone-validation.md) for what has been tested and the [handoff](docs/handoff.md) for deployment notes.
 
+## Engineering principle · One product across local and hosted execution
+
+**Local and hosted Slopworks should behave the same for the same project, task and agent capabilities.** Share task policy, prompts, verification and review decisions. Keep Git access, storage, dispatch and provider connections in adapters. Gate features by the capability they need. Document infrastructure limits and show an actionable explanation when a capability is unavailable.
+
+Every feature ships with both paths. Run the same workflow against the local server and hosted Worker, including retries, errors and cancellation. A green local test alone cannot establish parity. See the [shared task engine and regression tests](docs/task-engine.md).
+
 ## Current priority · Verified outcomes
 
 Give Slopworks an outcome and access to a project. The builder chooses how to implement it. Slopworks checks the resulting changes against the pinned revisions and gives the owner one decision on the exact commits for that outcome. The same contract applies to Direct, Explore, Autopilot and tasks started from Ideas.
@@ -83,7 +89,7 @@ Try all three with `pnpm demo`. Relay uses two local tabs. Connecting Headlights
 
 - [x] Discover GitHub App repositories, refresh access and disconnect projects without losing review history.
 - [x] Discover entry points, editable files, guidance and proof settings from a pinned Git tree locally and on GitHub.
-- [x] Let owners grant file access, describe success, test detected checks locally and explicitly authorize runtime commands. Preserve existing checks on unrelated edits.
+- [x] Let owners grant file access, describe success, test detected checks on either runner and explicitly authorize runtime commands. Preserve existing checks on unrelated edits.
 - [x] Build and run browser apps in isolated Cloudflare containers with locked npm or pnpm installs, custom servers and independent Playwright recordings.
 
 ## 7. Parallel execution
@@ -97,7 +103,7 @@ Try all three with `pnpm demo`. Relay uses two local tabs. Connecting Headlights
 - [x] Offer Direct, Explore and Autopilot under **New task → Approach**. Share one prompt between Direct and Explore. Support one-time and daily scheduling for each. Send scheduled Direct tasks directly to the builder with the selected repositories.
 - [x] Group runs, schedules, session history and ideas in **Activity**.
 
-- [x] Offer an editable prompt, optional interview, local preview and attachments. Use the same approval path for all proposals.
+- [x] Offer an editable prompt, optional interview, app preview and attachments. Use the same approval path for all proposals.
 - [x] Infer checks from the project and objective. Capture failures on the original, verify the proposed fix and let the owner keep useful regression examples.
 - [x] Share project goals, design principles, constraints and confirmed memory. Recheck permissions before using approved files. Exclude runtime output from autonomous discovery.
 - [x] Support discovery in Explore and Autopilot. Inspect evidence for each idea. Implement up to one qualifying change for the active project in a session. Explain skipped work.

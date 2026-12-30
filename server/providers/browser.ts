@@ -20,6 +20,7 @@ export type WebHost = (
   sha: string,
   visit: (app: WebApp) => Promise<void>,
   record?: (stage: string, args: string[], code: number, output: string) => void,
+  prepare?: (directory: string) => void,
 ) => Promise<string[]>
 async function serveApp(context: BrowserContext, app: WebApp) {
   const failed = new Set<string>()

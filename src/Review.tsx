@@ -543,7 +543,7 @@ export function Review({
                         <b>Auto effort</b> · {effort}
                       </p>
                     )}
-                    {!state.cloud && !preview && state.pendingOpinions && (
+                    {!preview && state.pendingOpinions && (
                       <OpinionPanel
                         run={run}
                         opinion={opinion}

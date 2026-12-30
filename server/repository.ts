@@ -31,6 +31,7 @@ const png = z
   .regex(/^[A-Za-z0-9+/]+={0,2}$/)
 export const capturePair = z.strictObject({ before: png, after: png })
 export type CapturePair = z.infer<typeof capturePair>
+export const sceneSource = z.string().trim().min(1).max(16000)
 export const reportSchema = z.strictObject({
   commands: z.array(z.string().trim().min(1).max(240)).min(1).max(12),
   observation: z.string().trim().min(1).max(800),

@@ -8,7 +8,7 @@ import { Textarea } from './components/ui/textarea'
 import { FindProjectFiles } from './ProjectContext'
 import { RepositoryPicker } from './RepositoryPicker'
 import { Modal } from './shared'
-import { request } from './request'
+import { inspectRequest, request } from './request'
 
 type Props = {
   state: State
@@ -509,7 +509,7 @@ export function ProjectEditor({ state, project, owner, manage, disconnect, close
                   commands before saving.
                 </p>
               )}
-              {state.cloud && !state.preview && !owner && !project?.linked?.length && (
+              {!state.preview && !owner && !project?.linked?.length && (
                 <>
                   <div className="profile-files">
                     <label>
@@ -527,8 +527,8 @@ export function ProjectEditor({ state, project, owner, manage, disconnect, close
                     </label>
                   </div>
                   <p>
-                    Require a repository workspace even for older Claude Code Cloud connections.
-                    Updated native builders already receive the whole repository.
+                    Require a builder that can work in a full Git checkout. Native builders already
+                    receive the whole repository.
                   </p>
                 </>
               )}
@@ -576,8 +576,9 @@ export function ProjectEditor({ state, project, owner, manage, disconnect, close
                   </p>
                 </div>
               )}
-              {!state.cloud && !d.repository && (
+              {!state.preview && !d.repository && (
                 <FindProjectFiles
+                  hosted={!!state.cloud}
                   key={JSON.stringify([base, d.entry, d.kind])}
                   path={scan.path}
                   base={base}
@@ -627,7 +628,7 @@ export function ProjectEditor({ state, project, owner, manage, disconnect, close
                   </div>
                 </>
               )}
-              {!state.cloud && (
+              {!state.preview && !d.repository && (
                 <details>
                   <summary>Read-only sources · {d.contextFiles.length} selected</summary>
                   <p>
@@ -653,7 +654,7 @@ export function ProjectEditor({ state, project, owner, manage, disconnect, close
                   </div>
                 </details>
               )}
-              {!state.cloud && (
+              {!state.preview && (
                 <>
                   {!owner && !project?.linked?.length && (
                     <>
@@ -780,7 +781,7 @@ export function ProjectEditor({ state, project, owner, manage, disconnect, close
                     browser is required.
                   </p>
                 )}
-                {isBrowser && state.backend === 'Sandbox' && (
+                {isBrowser && (
                   <>
                     <div className="profile-files">
                       <label>
@@ -789,14 +790,23 @@ export function ProjectEditor({ state, project, owner, manage, disconnect, close
                           checked={d.useServer}
                           onChange={(e) => patch({ useServer: e.target.checked })}
                         />
-                        Build and serve in Cloudflare
+                        {state.backend === 'Sandbox'
+                          ? 'Build and serve in Cloudflare'
+                          : state.cloud
+                            ? 'Build and serve in GitHub Actions'
+                            : 'Build and serve locally'}
                       </label>
                     </div>
                     {d.useServer && (
                       <>
                         <p>
-                          Runs each version in a fresh container. Public npm or pnpm dependencies
-                          need a lockfile. Install scripts are disabled. Use trusted projects only.
+                          {state.backend === 'Sandbox'
+                            ? 'Runs each version in a fresh container.'
+                            : state.cloud
+                              ? 'Runs commands in a fresh directory on the GitHub Actions runner with network access.'
+                              : 'Runs commands on this computer in a fresh temporary directory with network access.'}{' '}
+                          Public npm or pnpm dependencies need a lockfile. Install scripts are
+                          disabled. Use trusted projects only.
                         </p>
                         <label>
                           Build command (optional)
@@ -891,17 +901,18 @@ export function ProjectEditor({ state, project, owner, manage, disconnect, close
               ))}
             </div>
           )}
-          {!state.cloud && !state.preview && (
+          {!state.preview && (
             <div className="grid gap-2">
               <Button
                 variant="outline"
                 onClick={() =>
                   void work('Testing setup', async () => {
                     setTested(undefined)
-                    const result = await request(
+                    const result = await inspectRequest(
                       'projects/test',
                       { path, profile: settings(d), base, keep },
                       controller.current.signal,
+                      !!state.cloud,
                     )
                     setTested({
                       draft: d,

@@ -18,6 +18,7 @@ export type Records = Omit<State, 'machines'> & {
   jobs: Job[]
   // Transaction-local cleanup, never persisted or returned to the browser.
   discard?: Job[]
+  originals?: Run[]
   claudeTrigger?: StoredTrigger
   claudeProbe?: Probe
   machines: (Machine & { digest: string })[]
@@ -100,6 +101,7 @@ export async function read(db: D1Database, polling = false) {
         : (this.machines.find((m) => m.id === this.target?.machine)?.slots ?? 1)
     },
   }
+  state.originals = state.runs.filter((run) => run.screenshots && busy(run))
   const { archived, removed } = polling
     ? { archived: [], removed: new Set<string>() }
     : restoreHistory(state, (id) => JSON.parse(previous.get('option:' + id) ?? 'null'))

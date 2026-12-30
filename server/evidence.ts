@@ -82,7 +82,7 @@ export async function proposedCheck(
   report: Verification,
 ) {
   const command = run.proposal?.command
-  if (!command || !p.agentChecks || p.github) return
+  if (!command || !p.agentChecks || run.repositories) return
   for (const side of ['before', 'after'] as const) {
     if (side === 'before' && !run.proposal?.compare) continue
     const record = recorder(report, side)

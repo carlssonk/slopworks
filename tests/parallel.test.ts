@@ -294,6 +294,9 @@ test('local feed uses available capacity, queues another project and stops jobs 
   assert.match(stale.error!, /branch changed while queued/)
   assert.deepEqual([...started].sort(), ['North', 'South', 'West'])
   for (const id of store.active.keys()) store.decide(id, 'cancel', '')
+  // Wait for the aborted builders to finish persisting their final state before cleanup.
+  await new Promise<void>((done) => setImmediate(done))
+  assert.equal(store.active.size, 0)
 })
 
 test('hosted project limits, settings snapshots and dependencies survive queue transitions', async (t) => {

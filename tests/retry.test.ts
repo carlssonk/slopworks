@@ -50,7 +50,11 @@ test('Retry reuses accepted criteria, then verifies and publishes the saved comm
   const { id: project } = await h.api('projects', { path: 'test/trails' })
   const { goal, criteria, addition } = examples.browser
   await h.api('runs', { project, goal, criteria })
-  async function answer(index: number, kind: 'criteria' | 'build' | 'plan', fail = false) {
+  async function answer(
+    index: number,
+    kind: 'criteria' | 'build' | 'plan' | 'challenge',
+    fail = false,
+  ) {
     for (let i = 0; i < 300 && !h.fires[index]; i++) await sleep(100)
     assert.ok(h.fires[index], 'Expected ' + kind + ' task #' + index)
     const { id, secret } = h.fires[index]
@@ -67,6 +71,19 @@ test('Retry reuses accepted criteria, then verifies and publishes the saved comm
     assert.equal(packet.editable.includes('index.html'), kind === 'build')
     assert.equal(packet.prompt.includes('Before implementation'), kind === 'criteria')
     if (fail) return send('failed')
+    if (kind === 'challenge') {
+      assert.match(packet.prompt, /Independently attempt/)
+      assert.equal(packet.effort, 'high')
+      return send('complete', {
+        'verification.json': JSON.stringify([
+          {
+            verdict: 'concern',
+            finding: 'A visible item may be an old entry.',
+            check: 'Check the actual new entry text.',
+          },
+        ]),
+      })
+    }
     return send(
       'complete',
       kind === 'build'
@@ -95,6 +112,7 @@ test('Retry reuses accepted criteria, then verifies and publishes the saved comm
   await h.api('runs/' + verify.id, { action: 'retry' })
   const last = start()
   await answer(4, 'plan')
+  await answer(5, 'challenge')
   assert.equal(await last, undefined)
   const [review, ...previous] = (await h.state()).runs
   assert.equal(review.status, 'review', review.error)
@@ -107,7 +125,8 @@ test('Retry reuses accepted criteria, then verifies and publishes the saved comm
     previous.map((r) => r.status),
     ['failed', 'failed'],
   )
-  assert.equal(h.fires.length, 5)
+  assert.equal(h.fires.length, 6)
+  assert.equal(review.challenge?.verdict, 'concern')
   await h.api('runs/' + review.id, { action: 'approve' })
   await h.work()
   assert.equal(h.head(), verify.saved.sha)

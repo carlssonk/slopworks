@@ -96,17 +96,30 @@ export function discover(
     // HTML describes the entry point, not the user's intended interaction.
     if (/<script\b|\son\w+=/i.test(source)) {
       runner = { kind: 'browser', steps: [] }
-      if (
-        !github &&
-        entry === 'index.html' &&
-        (pkg?.devDependencies?.vite || pkg?.dependencies?.vite)
-      )
-        note.push(
-          'Local Vite project. Leave Setup empty to build offline with this checkout’s installed dependencies. Use Test setup to check the original before starting a task.',
+      if (entry === 'index.html' && (pkg?.devDependencies?.vite || pkg?.dependencies?.vite)) {
+        const locked = entries.some((f) =>
+          ['pnpm-lock.yaml', 'package-lock.json', 'npm-shrinkwrap.json'].includes(f.path),
         )
-      else if (/\.(tsx?|jsx)(?:["'?])/i.test(source))
+        if (locked) {
+          runner.web = {
+            path: '/',
+            port: 4173,
+            ...(!pkg?.scripts?.build
+              ? { build: ['node', 'node_modules/vite/bin/vite.js', 'build', '--outDir', 'dist'] }
+              : {}),
+          }
+          note.push(
+            'Vite project with a lockfile. Build and serve will install locked dependencies and build each revision. Use Test setup before starting a task.',
+          )
+        } else
+          note.push(
+            github
+              ? 'Vite project. Commit an npm or pnpm lockfile and enable Build and serve before testing setup.'
+              : 'Local Vite project. Leave Setup empty to build offline with this checkout’s installed dependencies. Use Test setup to check the original before starting a task.',
+          )
+      } else if (/\.(tsx?|jsx)(?:["'?])/i.test(source))
         note.push(
-          'This looks like an unbuilt app. Enable Build and serve in Cloudflare under Runtime commands if available, or provide runnable HTML and local assets.',
+          'This looks like an unbuilt app. Enable Build and serve under Runtime commands if available, or provide runnable HTML and local assets.',
         )
     }
     if (files.filter((f) => f.endsWith('index.html')).length > 1)
@@ -200,11 +213,5 @@ export function configure(
   if (base && base !== scan.base) throw new Error('The branch changed. Scan the project again.')
   const { path, github, files, guides } = scan
   const profile = validatedProfile(input, files, guides)
-  if (profile.runner && profile.runner.kind !== 'cli' && profile.runner.web && !github)
-    throw new Error('App servers require a Cloudflare verifier.')
-  if ((profile.contextFiles?.length || profile.shareRuntime || profile.agentChecks) && github)
-    throw Error('Additional read access is local only.')
-  if (profile.repository && !github)
-    throw new Error('Repository execution requires Claude Code Cloud on a hosted project.')
   return { id, version: crypto.randomUUID(), path, github, ...profile }
 }

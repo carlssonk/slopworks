@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { FileSearch } from 'lucide-react'
 import type { ContextPlan } from './model'
 import { goalLimit } from './model'
-import { request } from './request'
+import { inspectRequest } from './request'
 import { Button } from './components/ui/button'
 import { Input } from './components/ui/input'
 
@@ -75,12 +75,14 @@ export function FindProjectFiles({
   base,
   entry,
   staticSite,
+  hosted,
   readOnly,
   apply,
 }: {
   path: string
   base: string
   entry: string
+  hosted: boolean
   staticSite: boolean
   readOnly: string[]
   apply: (editable: string[], contextFiles: string[]) => void
@@ -104,10 +106,11 @@ export function FindProjectFiles({
     setApplied(false)
     setError('')
     try {
-      const data = await request(
+      const data = await inspectRequest(
         'projects/discover',
         { path, base, goal, entry, staticSite, readOnly },
         c.signal,
+        hosted,
       )
       if (!c.signal.aborted) setPlan(data)
     } catch (e) {
@@ -122,8 +125,8 @@ export function FindProjectFiles({
         <FileSearch size={15} /> Find files for a task
       </summary>
       <p>
-        Scan eligible source and test files in this commit locally, including unselected files. No
-        agent call or permission change.
+        Scan eligible source and test files in this commit, including unselected files. No agent
+        call or permission change.
       </p>
       <label>
         Example prompt
@@ -147,7 +150,7 @@ export function FindProjectFiles({
         />
       </label>
       <Button size="sm" variant="outline" disabled={busy || !goal.trim()} onClick={find}>
-        {busy ? 'Scanning…' : 'Scan locally'}
+        {busy ? 'Scanning…' : hosted ? 'Scan project' : 'Scan locally'}
       </Button>
       {error && <p role="alert">{error}</p>}
       {plan && (

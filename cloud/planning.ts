@@ -1,145 +1,300 @@
-import { confirmed } from '../src/memory.ts'
-import { atReviewLimit, canSubmit, type Run } from '../src/model.ts'
+import { hostedCapabilities } from './capabilities.ts'
+import { z } from 'zod'
+import { online, type Project, type Run, type Target } from '../src/model.ts'
 import { connected } from '../server/projects.ts'
-import { decode, planningAnswer, planningPrompt, refineRequest } from '../server/planning.ts'
+import { planningAnswer, refineRequest } from '../server/planning.ts'
+import {
+  canPlan,
+  checkOpinion,
+  inspectionMinutes,
+  contextRequest,
+  findFilesRequest,
+  opinionRequest,
+  opinionVerdict,
+  preferencesFor,
+  previewable,
+  previewRequest,
+  testRequest,
+  type InspectionRequest,
+  type OpinionRequest,
+} from '../server/inspection.ts'
+import { configure } from '../server/profile.ts'
+import { keepRegressions } from '../server/proof.ts'
+import { pathRule } from '../server/contract.ts'
 import { credential, reserved } from './autonomy.ts'
+import { remoteHead } from './links.ts'
 import type { Records } from './database.ts'
 import type { Source } from './github.ts'
 import { machineFor } from './personal.ts'
 
-// A transient inspection uses the same checkout and verification.json channel as
-// discovery. It never becomes a task, an idea, a review or a publishable ref.
+// Inspection records are private, expire, and cannot be promoted or published.
+// Drop the question and conversation on claim. Only the requesting browser
+// receives the answer, and screenshots live in private object storage.
 export type Planning = {
   run: Run
+  kind: InspectionRequest['kind']
+  request?: InspectionRequest
+  setup?: Project
+  opinion?: { id: string; input: OpinionRequest }
   context: string
-  chat: boolean
-  interview: boolean
-  prompt?: string
-  answer?: ReturnType<typeof planningAnswer>
+  chat?: boolean
+  interview?: boolean
+  screenshot?: string
+  answer?: object
   expires: number
 }
 
-export function canInspect(state: Records) {
-  const target = state.target
-  if (!target || target.agent === 'Codex Cloud') return false
-  if (target.machine === 'routine')
-    return (
-      target.agent === 'Claude Code Cloud' &&
-      state.claudeProbe?.status === 'passed' &&
-      !!state.claudeProbe.inspect &&
-      !!state.claudeProbe.native
-    )
-  const agent = target.agent
-  return (
-    agent !== 'Claude Code Cloud' &&
-    state.machines.some(
-      (m) => m.id === target.machine && m.native && m.inspect && m.agents.includes(agent),
-    )
-  )
+export function reviewerTarget(state: Records, agent: OpinionRequest['agent']): Target | undefined {
+  const available = state.machines.filter((m) => online(m) && !m.paused && m.agents.includes(agent))
+  const machine =
+    available.find((m) => m.id === state.reviewer?.machine) ??
+    available.find((m) => m.id === state.target?.machine) ??
+    available[0]
+  if (machine) return { machine: machine.id, agent }
+  if (agent === 'Claude Code' && state.claudeProbe?.status === 'passed')
+    return { machine: 'routine', agent: 'Claude Code Cloud' }
 }
 
-function context(state: Records, source: Source, project: string) {
-  const p = connected(state, project)
-  if (
-    !p.github ||
-    p.linked?.length ||
-    !canInspect(state) ||
-    reserved(state, project) ||
-    !canSubmit(state, p) ||
-    atReviewLimit(state, project)
-  )
+function context(state: Records, source: Source, p: Project, kind: Planning['kind']) {
+  const project = p.id
+  const planning = kind === 'refine' || kind === 'preview'
+  const access = hostedCapabilities(state, source)
+  if (!p.github || (planning && !canPlan(state, p, access, reserved(state, project), kind)))
     throw Error('Project or agent unavailable. Reopen the task.')
   return JSON.stringify([
     p.version ?? p.id,
     p.github.branch,
-    credential(state, source),
-    state.memory?.[project]?.version,
-    state.preferences?.[project]?.version,
+    planning ? credential(state, source) : undefined,
+    planning ? access.planning : undefined,
+    planning ? state.memory?.[project]?.version : undefined,
+    planning ? state.preferences?.[project]?.version : undefined,
   ])
 }
 
-export function checkPlanning(state: Records, source: Source, item: Planning) {
-  if (context(state, source, item.run.project) !== item.context)
-    throw Error('The project or agent changed. Reopen the task.')
+export function subject(state: Records, item: Planning) {
+  if (!item.opinion) return
+  const { id, input } = item.opinion
+  const review = state.runs.find((r) => r.id === id && r.project === item.run.project)
+  if (!review) throw Error('This review is unavailable.')
+  checkOpinion(state, review, input)
+  return review
 }
 
-export async function beginPlanning(
+export function checkPlanning(state: Records, source: Source, item: Planning) {
+  const p = item.setup ?? connected(state, item.run.project)
+  if (context(state, source, p, item.kind) !== item.context)
+    throw Error('The project or agent changed. Reopen the task.')
+  if (item.opinion) {
+    subject(state, item)
+    if (item.run.target?.machine === 'routine' && state.claudeProbe?.status !== 'passed')
+      throw Error('Reviewer connection changed.')
+  }
+  return p
+}
+
+export async function freshInspection(state: Records, source: Source, item: Planning) {
+  const p = checkPlanning(state, source, item)
+  const review = subject(state, item)
+  if ((review ? await remoteHead(source, p, review, true) : await source.head(p)) !== item.run.base)
+    throw Error('The project changed. Ask again for a fresh reply.')
+}
+
+export async function beginInspection(
   state: Records,
   source: Source,
-  project: string,
+  kind: Planning['kind'],
+  id: string,
   body: unknown,
 ) {
-  const input = refineRequest.parse(body)
-  const p = connected(state, project)
-  const target = state.target
-  const key = context(state, source, project)
-  if (!target || target.agent !== input.agent || input.version !== (p.version ?? p.id))
-    throw Error('The project or agent changed. Reopen the task.')
-  if (input.screenshot) throw Error('Local screenshots cannot be used for hosted chat.')
-  if (target.machine !== 'routine') machineFor(state, target)
+  let request: InspectionRequest
+  let setup: Project | undefined
+  let target: Target | undefined
+  let opinion: Planning['opinion']
+  let base: string | undefined
+  if (kind === 'test' || kind === 'discover') {
+    const input = kind === 'test' ? testRequest.parse(body) : findFilesRequest.parse(body)
+    base = input.base
+    const scan = await source.inspect(input.path, 'entry' in input ? input.entry : undefined)
+    if ('profile' in input) {
+      setup = configure(scan, crypto.randomUUID(), input.profile, base)
+      keepRegressions(
+        setup,
+        state.projects.find((p) => p.path === setup!.path && !p.disconnected),
+        input.keep,
+      )
+      request = { kind: 'test' }
+    } else {
+      setup = configure(scan, crypto.randomUUID(), scan.profile, base)
+      request = { kind: 'discover', input }
+    }
+    id = setup.id
+  } else if (kind === 'opinion') {
+    const input = opinionRequest.parse(body)
+    const review = state.runs.find((r) => r.id === id)
+    if (!review) throw Error('This review is unavailable.')
+    checkOpinion(state, review, input)
+    target = reviewerTarget(state, input.agent)
+    if (!target) throw Error('Connect ' + input.agent + ' in Agents to request a second opinion.')
+    opinion = { input, id }
+    request = { kind, ...opinion }
+    base = review.base
+    id = review.project
+  } else if (kind === 'context') {
+    request = { kind, input: contextRequest.parse(body) }
+  } else {
+    const parsed = kind === 'refine' ? refineRequest.parse(body) : undefined
+    const input = parsed ?? previewRequest.parse(body)
+    const p = connected(state, id)
+    if (
+      input.version !== (p.version ?? p.id) ||
+      input.agent !== (state.target?.agent ?? 'Cloud agent')
+    )
+      throw Error('The project or agent changed. Reopen the task.')
+    if (parsed) {
+      request = { kind: 'refine', input: parsed, preferences: preferencesFor(state, id) }
+      target = state.target
+    } else {
+      previewable(p)
+      request = { kind: 'preview' }
+    }
+  }
+  const p = setup ?? connected(state, id)
+  const key = context(state, source, p, kind)
+  if (request.kind === 'context' && request.input.version !== (p.version ?? p.id))
+    throw Error('Project settings changed. Reopen the task.')
+  if (target && target.machine !== 'routine') machineFor(state, target)
   if (
     state.planning?.some(
-      (item) => item.run.project === project && !item.answer && item.run.status !== 'failed',
+      (item) =>
+        item.run.project === id &&
+        item.kind === kind &&
+        (!item.answer || (item.opinion && item.opinion.id === opinion?.id)) &&
+        item.run.status !== 'failed',
     )
   )
-    throw Error('A planning request is already in progress on this project.')
-  const base = await source.head(p)
-  if (input.contextBase && input.contextBase !== base)
+    throw Error('A request is already in progress on this project.')
+  base ??= await source.head(p)
+  const input = request.kind === 'refine' ? request.input : undefined
+  if (input?.contextBase && input.contextBase !== base)
     throw Error('Project changed. Refresh the project context.')
-  const preferences = [
-    ...(state.preferences?.[project]?.rules.map((r) => r.text) ?? []),
-    ...confirmed(state, project),
-  ]
-  const history = [...(input.history ?? [])]
-  let prompt: string
-  do {
-    prompt =
-      planningPrompt(p, { ...input, history }, preferences, p.guidance ?? []) +
-      '\n' +
-      'This is a planning request. Do not implement anything. Return only {"edits":[{"path":"verification.json","content":"..."}]}. Encode a JSON array containing exactly one response object in content. The virtual file is the answer, never a project edit.'
-    if (prompt.length <= 200000) break
-    if (!history.length)
-      throw Error('The planning request is too long. Shorten the message or evidence.')
-    history.shift()
-  } while (true)
+  if (input?.screenshot) previewFor(state, source, input.screenshot, p, base)
+
   const run: Run = {
-    project,
+    project: id,
     id: crypto.randomUUID(),
     base,
     branch: p.github!.branch,
-    provider: target.agent,
+    provider: target?.agent ?? 'Cloud agent',
     target,
-    profileVersion: input.version,
-    native: true,
+    profileVersion: p.version ?? p.id,
+    native: kind === 'refine' && hostedCapabilities(state, source).planning === 'checkout',
     discovering: true,
     revision: 1,
     time: Date.now(),
     status: 'queued',
-    goal: 'Planning conversation',
+    goal: 'Project inspection',
     criteria: '',
-    timeout: Math.min(10, state.timeout),
+    timeout: inspectionMinutes(state.timeout),
   }
   const item: Planning = {
     run,
+    request,
+    kind,
+    setup,
+    opinion,
     context: key,
-    prompt,
-    chat: !!input.message,
-    interview: input.interview,
+    screenshot: input?.screenshot,
+    chat: !!input?.message,
+    interview: input?.interview,
     expires: Date.now() + ((run.timeout ?? 5) + 6) * 60000,
   }
+  if (opinion) await freshInspection(state, source, item)
   state.planning ??= []
   state.planning.push(item)
   return item
 }
 
-export function finishPlanning(item: Planning, raw: string) {
-  try {
-    const value = decode(raw)
-    const result = Array.isArray(value) && value.length === 1 ? value[0] : value
-    item.answer = planningAnswer(JSON.stringify(result), item.chat, item.interview)
-  } catch {
-    item.run.status = 'failed'
-    item.run.error = 'Could not read the planning reply. Your draft is unchanged. Try again.'
-  }
+export const previewKey = (id: string) => 'handoffs/previews/' + id
+export const originalKey = (id: string) => 'handoffs/original/' + id
+export function previewFor(state: Records, source: Source, id: string, p: Project, base?: string) {
+  const item = state.planning?.find(
+    (i) => i.kind === 'preview' && i.screenshot === id && i.run.project === p.id,
+  )
+  if (
+    !item ||
+    !item.answer ||
+    item.expires <= Date.now() ||
+    (base && base !== item.run.base) ||
+    context(state, source, p, 'preview') !== item.context
+  )
+    throw Error(
+      'Screenshot preview expired or the project or agent changed. Preview the app again.',
+    )
+  return item
+}
+
+const contextPlan = z.strictObject({
+  base: z.string(),
+  entry: pathRule,
+  scanned: z.int().nonnegative(),
+  files: z.array(
+    z.strictObject({
+      path: pathRule,
+      access: z.enum(['edit', 'read', 'guide']),
+      reason: z.string().max(512),
+      line: z.int().nonnegative().optional(),
+      test: z.boolean().optional(),
+    }),
+  ),
+  check: z.array(z.string()).optional(),
+  runtime: z
+    .strictObject({
+      matched: z.array(z.string()),
+      added: z.array(pathRule),
+      omitted: z.array(pathRule),
+    })
+    .optional(),
+})
+
+export function finishInspection(item: Planning, value: unknown) {
+  const base = item.run.base
   item.expires = Date.now() + 5 * 60000
+  switch (item.kind) {
+    case 'refine': {
+      const { base: _, ...reply } = z.looseObject({ base: z.literal(base) }).parse(value)
+      item.answer = planningAnswer(JSON.stringify(reply), !!item.chat, !!item.interview)
+      break
+    }
+    case 'opinion': {
+      const answer = opinionVerdict.extend(opinionRequest.shape).parse(value)
+      if (
+        !item.opinion ||
+        answer.candidate !== item.opinion.input.candidate ||
+        answer.screenshots !== item.opinion.input.screenshots ||
+        answer.agent !== item.opinion.input.agent
+      )
+        throw Error('This review has changed. Reopen Checks.')
+      item.answer = opinionVerdict.strip().parse(answer)
+      break
+    }
+    case 'preview': {
+      const { image } = z
+        .strictObject({
+          base: z.literal(base),
+          image: z.string().max(12000000).startsWith('iVBORw0KGgo'),
+        })
+        .parse(value)
+      item.screenshot = crypto.randomUUID()
+      item.expires = Date.now() + 15 * 60000
+      item.answer = { id: item.screenshot }
+      return image
+    }
+    case 'test':
+      item.answer = z
+        .strictObject({ base: z.literal(base), checks: z.array(z.string().max(4000)).max(500) })
+        .parse(value)
+      break
+    default:
+      item.answer = contextPlan.extend({ base: z.literal(base) }).parse(value)
+  }
 }

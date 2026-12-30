@@ -1,10 +1,11 @@
+import { appHost } from './local-web.ts'
 import { mkdtempSync, realpathSync, rmSync, writeFileSync, renameSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { chromium, type Browser } from 'playwright'
 import type { Project, Run } from '../src/model.ts'
 import { snapshot } from './git.ts'
-import { openPage, serveSnapshot } from './providers/browser.ts'
+import { openPage, serveSnapshot, type WebHost, type WebApp } from './providers/browser.ts'
 import { buildVite } from './vite.ts'
 import { execute } from './workspace.ts'
 
@@ -16,10 +17,9 @@ async function frame(
   sha: string,
   source: string,
   signal: AbortSignal,
+  host?: WebHost,
 ) {
-  const root = mkdtempSync(join(realpathSync(tmpdir()), 'slopworks-scene-'))
-  try {
-    await snapshot(p, sha, root, signal, 'scene')
+  const prepare = (root: string) => {
     writeFileSync(join(root, 'slopworks-scene.js'), source, { flag: 'wx' })
     writeFileSync(
       join(root, 'slopworks-view.js'),
@@ -33,7 +33,8 @@ async function frame(
       join(root, 'index.html'),
       '<!doctype html><body style="margin:0;overflow:hidden"><script type="module" src="/slopworks-view.js"></script></body>',
     )
-    const directory = await buildVite(p, root, signal, execute)
+  }
+  const render = async (directory: string | WebApp) => {
     signal.throwIfAborted()
     const ctx = await browser.newContext({
       viewport: { width: 1280, height: 720 },
@@ -48,7 +49,7 @@ async function frame(
       page.on('pageerror', () => {
         failed = true
       })
-      await openPage(page, 'index.html')
+      await openPage(page, typeof directory === 'string' ? 'index.html' : directory.entry)
       await page.locator('body[data-ready="true"]').waitFor({ state: 'attached', timeout: 15000 })
       const image = await page.screenshot({ timeout: 5000 })
       check()
@@ -57,6 +58,25 @@ async function frame(
     } finally {
       await ctx.close()
     }
+  }
+  if (p.runner && p.runner.kind !== 'cli' && p.runner.web) {
+    let rendered: Buffer | undefined
+    await appHost(p, signal, host)(
+      sha,
+      async (app) => {
+        rendered = await render(app)
+      },
+      undefined,
+      prepare,
+    )
+    if (!rendered) throw Error('Missing scene.')
+    return rendered
+  }
+  const root = mkdtempSync(join(realpathSync(tmpdir()), 'slopworks-scene-'))
+  try {
+    await snapshot(p, sha, root, signal, 'scene')
+    prepare(root)
+    return await render(await buildVite(p, root, signal, execute))
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
@@ -68,17 +88,16 @@ export async function captureAgentScene(
   dir: string,
   parent: AbortSignal,
   budget = 90000,
+  host?: WebHost,
 ) {
   if (
     !run.sceneModule ||
     !run.candidate ||
     !run.verification?.manual ||
     !run.checks?.length ||
-    p.github ||
     run.repositories ||
     p.entry !== 'index.html' ||
-    p.runner?.kind !== 'browser' ||
-    p.runner.web
+    p.runner?.kind !== 'browser'
   )
     return
   const signal = AbortSignal.any([parent, AbortSignal.timeout(Math.min(budget, 90000))])
@@ -87,13 +106,14 @@ export async function captureAgentScene(
     const close = () => void browser.close().catch(() => {})
     signal.addEventListener('abort', close, { once: true })
     try {
-      const before = await frame(browser, p, run.base, run.sceneModule, signal)
-      const after = await frame(browser, p, run.candidate, run.sceneModule, signal)
+      const before = await frame(browser, p, run.base, run.sceneModule, signal, host)
+      const after = await frame(browser, p, run.candidate, run.sceneModule, signal, host)
       signal.throwIfAborted()
       if (before.equals(after)) {
         run.checks.push('Agent scene was identical on both commits. Inspect the change manually.')
         return
       }
+      const scene = { id: 'agent', label: 'Agent scene', width: 1280, height: 720, video: false }
       writeFileSync(join(dir, 'scene-agent-before.png'), before)
       writeFileSync(join(dir, 'scene-agent-after.png'), after)
       writeFileSync(
@@ -101,11 +121,12 @@ export async function captureAgentScene(
         JSON.stringify({
           base: run.base,
           candidate: run.candidate,
-          scenes: [{ id: 'agent', label: 'Agent scene', width: 1280, height: 720, video: false }],
+          scenes: [scene],
         }),
       )
       renameSync(join(dir, 'scenes.tmp'), join(dir, 'scenes.json'))
       run.checks.push('Agent scene rendered on both commits. Check the result by eye.')
+      return scene
     } finally {
       signal.removeEventListener('abort', close)
       await browser.close()

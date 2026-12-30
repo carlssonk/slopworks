@@ -1,11 +1,11 @@
+import { localCapabilities } from './capabilities.ts'
 import { readScenes } from './scenes.ts'
 import { hasMedia, hasVideo } from '../src/verification.ts'
-import { evidence } from './objective.ts'
+import { directTask } from './tasks.ts'
 import { changeIdeas } from './backlog.ts'
-import { membership, modify, selection } from './links.ts'
+import { membership, modify } from './links.ts'
 import { localHead } from './multi.ts'
 import { connect as connectRepository } from './git.ts'
-import { ownerProof } from './proof.ts'
 import { updateMemory, followup } from './memory.ts'
 import { updatePreferences } from './preferences.ts'
 import { Hono } from 'hono'
@@ -16,10 +16,17 @@ import { join } from 'node:path'
 import { z } from 'zod'
 import { codex } from './builder.ts'
 import { errorText, Store } from './store.ts'
-import { discoverContext, projectContext } from './project-map.ts'
-import { observedProject } from './verify.ts'
+import { discoverContext } from './project-map.ts'
+import { inspectProject } from './inspect.ts'
+import {
+  contextRequest,
+  testRequest,
+  previewRequest,
+  findFilesRequest,
+  opinionRequest,
+} from './inspection.ts'
 import { inspect, clean, validateProject } from './git.ts'
-import { connection, inspection, settings, objectiveGoal, pathRule } from './contract.ts'
+import { connection, inspection, settings } from './contract.ts'
 import { preview } from './profile.ts'
 import { projectLists, disconnect } from './projects.ts'
 import { decision } from './decision.ts'
@@ -59,7 +66,8 @@ export function api(store: Store, port: number) {
       ...projectLists(store.state),
       agent: store.agent,
       autonomyAvailable: true,
-      refinementAvailable: !!store.builder.ask,
+      capabilities: localCapabilities(store.builder),
+      refinementAvailable: localCapabilities(store.builder).planning !== 'unavailable',
       pendingOpinions:
         store.builder === codex
           ? store.state.runs.filter((r) => store.active.has('opinion/' + r.id)).map((r) => r.id)
@@ -89,49 +97,30 @@ export function api(store: Store, port: number) {
     return c.json(preview(inspect(path, entry)))
   })
   app.post('/api/projects/discover', async (c) => {
-    const input = z
-      .strictObject({
-        path: z.string(),
-        base: z.string(),
-        entry: pathRule,
-        goal: objectiveGoal,
-        staticSite: z.boolean(),
-        readOnly: z.array(pathRule).max(64),
-      })
-      .parse(await c.req.json())
+    const input = findFilesRequest.parse(await c.req.json())
     return c.json(discoverContext(input))
   })
   app.post('/api/projects/:id/context', async (c) => {
-    const { version, goal, observe } = z
-      .strictObject({ version: z.string(), goal: objectiveGoal, observe: z.boolean().optional() })
-      .parse(await c.req.json())
+    const input = contextRequest.parse(await c.req.json())
     const p = store.project(c.req.param('id'))
-    if (version !== (p.version ?? p.id) || p.repository || p.github)
-      throw Error('Project settings changed. Reopen the task.')
     const { base } = clean(p.path)
     validateProject(p, base)
-    if (observe) {
-      if (!p.shareRuntime) throw Error('Enable runtime sharing in project settings first.')
-      return store.prepare('map/' + p.id, c.req.raw.signal, async (signal) => {
-        const observed = await observedProject(p, base, signal)
-        if (store.project(p.id) !== p || clean(p.path).base !== base)
-          throw Error('Project changed. Refresh the project context.')
-        return c.json(projectContext(observed, base, goal).plan)
-      })
+    const map = async (signal: AbortSignal) => {
+      const plan = await inspectProject(p, base, { kind: 'context', input }, signal)
+      if (store.project(p.id) !== p || clean(p.path).base !== base)
+        throw Error('Project changed. Refresh the project context.')
+      return c.json(plan)
     }
-    return c.json(projectContext(p, base, goal).plan)
+    return input.observe
+      ? store.prepare('map/' + p.id, c.req.raw.signal, map)
+      : map(c.req.raw.signal)
   })
   app.post('/api/projects/test', async (c) => {
-    const { path, profile, base, keep } = connection
-      .required()
-      .extend({ keep: z.array(z.string().uuid()).max(8).optional() })
-      .parse(await c.req.json())
+    const { path, profile, base, keep } = testRequest.parse(await c.req.json())
     return c.json(await store.rehearse(path, profile, base, c.req.raw.signal, keep))
   })
   app.post('/api/projects/:id/preview', async (c) => {
-    const { version, agent } = z
-      .strictObject({ version: z.string(), agent: z.string() })
-      .parse(await c.req.json())
+    const { version, agent } = previewRequest.parse(await c.req.json())
     return c.json(await store.previewApp(c.req.param('id'), version, agent, c.req.raw.signal))
   })
   app.get('/api/projects/:id/preview/:token', (c) => {
@@ -209,51 +198,11 @@ export function api(store: Store, port: number) {
     return c.json({ timeout: store.state.timeout })
   })
   app.post('/api/runs', async (c) => {
-    const {
-      project,
-      waitFor,
-      repositories,
-      version,
-      goal,
-      criteria,
-      defect,
-      proof,
-      screenshot,
-      evidence: notes,
-      effort,
-      recommendedHigh,
-      contextPin,
-    } = z
-      .strictObject({
-        project: z.string(),
-        waitFor: z.uuid().optional(),
-        repositories: selection,
-        version: z.string().optional(),
-        defect: z.boolean().optional(),
-        proof: ownerProof.optional(),
-        screenshot: z.string().uuid().optional(),
-        evidence: evidence.optional(),
-        effort: z.enum(['auto', 'standard', 'high']).optional(),
-        recommendedHigh: z.boolean().optional(),
-        contextPin: z
-          .strictObject({ base: z.string().regex(/^[a-f0-9]{40}$/), version: z.string() })
-          .optional(),
-        goal: objectiveGoal,
-        criteria: z.string().trim().max(120).default(''),
-      })
-      .parse(await c.req.json())
-    const run = store.start(project, goal, criteria, undefined, undefined, {
-      repositories,
-      waitFor,
-      version,
-      defect,
-      proof,
-      screenshot,
-      evidence: notes,
-      effort: effort ?? (store.builder.ask && !store.state.preview ? 'auto' : undefined),
-      recommendedHigh,
-      contextPin,
-    })
+    const { project, goal, criteria, ...options } = directTask(
+      await c.req.json(),
+      !!store.builder.ask && !store.state.preview,
+    )
+    const run = store.start(project, goal, criteria, undefined, undefined, options)
     void store.execute(run)
     return c.json({ id: run.id }, 202)
   })
@@ -266,13 +215,7 @@ export function api(store: Store, port: number) {
     return c.json({ head: base })
   })
   app.post('/api/runs/:id/opinion', async (c) => {
-    const input = z
-      .strictObject({
-        candidate: z.string().regex(/^[0-9a-f]{40}$/),
-        agent: z.enum(['Codex', 'Claude Code']),
-        screenshots: z.boolean(),
-      })
-      .parse(await c.req.json())
+    const input = opinionRequest.parse(await c.req.json())
     return c.json(await store.secondOpinion(c.req.param('id'), input, c.req.raw.signal))
   })
   app.post('/api/runs/:id', async (c) => {

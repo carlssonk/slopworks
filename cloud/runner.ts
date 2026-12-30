@@ -1,8 +1,8 @@
-import { publishCapture, rememberCapture } from '../server/captures.ts'
+import { objectPacket, unpackObject } from '../server/planning.ts'
 import { nativeInstructions, type Checkout } from '../server/native.ts'
 import { hasMedia } from '../src/verification.ts'
 import { pinned } from '../server/links.ts'
-import { produceLinked, childRun } from '../server/multi.ts'
+import { childRun } from '../server/multi.ts'
 import { visualSheet } from '../server/providers/visual.ts'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs'
@@ -10,15 +10,29 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { git, validateChanges, validateProject } from '../server/git.ts'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { askDiscovery, buildPacket, type Builder } from '../server/builder.ts'
+import {
+  askDiscovery,
+  implementFiles,
+  nativeOptions,
+  receiveNative,
+  type Builder,
+} from '../server/builder.ts'
 import { measured, reports } from '../server/meter.ts'
-import { extractMoment } from '../server/providers/moment.ts'
-import { produce } from '../server/pipeline.ts'
+import { inspectProject } from '../server/inspect.ts'
+import { discoverySources } from '../server/discovery.ts'
+import { executeTask } from '../server/execute.ts'
 import { proofFile } from '../server/feature.ts'
-import { bundle, evidence, repositoryName, type Assignment, type Role } from './protocol.ts'
+import {
+  bundle,
+  candidateNotes,
+  evidence,
+  repositoryName,
+  type Assignment,
+  type Role,
+} from './protocol.ts'
 import { webHost } from './web-host.ts'
 import { archive, repositoryInstructions } from '../server/repository-builder.ts'
-import { workspacePartBytes, checkedChanges, reportSchema } from '../server/repository.ts'
+import { workspacePartBytes, checkedChanges } from '../server/repository.ts'
 import type { Run, Project } from '../src/model.ts'
 
 type Options = {
@@ -98,7 +112,16 @@ export async function executeJob(options: Options) {
       throw new Error('Runner request ' + step + ' failed (' + response.status + ').')
     return response
   }
-  const { job, project, run, parent, discovery }: Assignment = await (await call('claim')).json()
+  const {
+    job,
+    project,
+    run,
+    parent,
+    discovery,
+    inspection: request,
+    runtime,
+    review,
+  }: Assignment = await (await call('claim')).json()
   const usage = { calls: 0 }
   const root = mkdtempSync(join(tmpdir(), 'slopworks-job-'))
   const timer = setTimeout(() => controller.abort(), Math.max(1, job.deadline - Date.now()))
@@ -149,6 +172,16 @@ export async function executeJob(options: Options) {
       }
     }
     const transfer = (...args: string[]) => transferAt(root, token, ...args)
+    const history =
+      role === 'build' &&
+      !!(run.native || (!run.target && options.builder?.native)) &&
+      (!request || request.kind === 'refine') &&
+      !run.rerecord &&
+      !run.refresh &&
+      run.resume !== 'verification'
+    const fetchOptions = history
+      ? ['--no-tags', '--no-recurse-submodules']
+      : ['--depth=1', '--no-tags']
     const paths = new Map<string, string>()
     if (run.repositories) {
       const parts = pinned(project, run)
@@ -168,7 +201,7 @@ export async function executeJob(options: Options) {
         const send = (...args: string[]) => transferAt(location, credential, ...args)
         git(location, 'init', '--bare')
         git(location, 'check-ref-format', branch)
-        send('fetch', '--depth=1', '--no-tags', destination, branch)
+        send('fetch', ...fetchOptions, destination, branch)
         const actual = git(location, 'rev-parse', 'FETCH_HEAD')
         const landed = role === 'publish' && actual === rev.candidate
         if (!landed && actual !== rev.base)
@@ -203,8 +236,8 @@ export async function executeJob(options: Options) {
         await call('published')
         return
       }
-    } else {
-      transfer('fetch', '--depth=1', '--no-tags', remote, ref)
+    } else if (request?.kind !== 'opinion') {
+      transfer('fetch', ...fetchOptions, remote, ref)
       const head = git(root, 'rev-parse', 'FETCH_HEAD')
       if (role === 'publish' && head === run.candidate) {
         await call('published')
@@ -248,18 +281,6 @@ export async function executeJob(options: Options) {
         restore(root, await download(bundle), parent, p)
     }
     const p = { ...project, path: root }
-    let image: string | undefined
-    if (run.resume !== 'verification' && run.visualRepair)
-      image = await download(run.visualRepair.view + '-after.png')
-    if (run.resume !== 'verification' && run.region)
-      image = await download(run.region.device + '-after.png')
-    if (run.resume !== 'verification' && run.moment)
-      image = await extractMoment(
-        await download(run.moment.device + '-after.webm'),
-        join(root, 'feedback.png'),
-        run.moment,
-        signal,
-      )
     let builder: Builder =
       options.builder ??
       (async () => {
@@ -282,6 +303,8 @@ export async function executeJob(options: Options) {
         start?: string,
         editable?: string[],
         linked?: Checkout[],
+        effort = run.effort,
+        encoded?: string,
       ) {
         if (stage === 'criteria' && job.verificationRetry && job.requirements)
           return { [proofFile]: JSON.stringify(job.requirements) }
@@ -290,7 +313,18 @@ export async function executeJob(options: Options) {
             if (!run.native && (run.target?.agent !== 'Claude Code Cloud' || !p.repository))
               throw new Error('Repository access requires Claude Code Cloud.')
             const step = 'workspace-' + stage
-            const data = await archive(p, start, signal, run.native, linked)
+            let snapshot = false
+            const data = await archive(p, start, signal, run.native, linked, undefined, () => {
+              snapshot = true
+            })
+            if (snapshot && stage !== 'discover')
+              prompt =
+                'Only a snapshot is available. The project history exceeded the archive transfer limit.\n' +
+                prompt
+            else if (run.native && linked && stage !== 'discover')
+              prompt =
+                'Each directory has its original Git history in the checkout or under .git/history/<directory>. Use git --git-dir=.git/history/<directory> log when present.\n' +
+                prompt
             if (!run.native || data.length <= workspacePartBytes) await call(step, 'PUT', data)
             else {
               await call(step, 'POST', {})
@@ -306,15 +340,28 @@ export async function executeJob(options: Options) {
               await call(step, 'POST', { parts })
             }
           }
+          if (start && run.native && run.target?.machine === 'routine' && stage !== 'discover') {
+            const options = nativeOptions(p, run)
+            if (options.scene)
+              prompt +=
+                '\nIf you create .git/slopworks-scene.js, include its UTF-8 text as a top-level sceneModule field in your JSON completion body. Keep it outside edits.'
+            if (options.agentChecks)
+              prompt +=
+                '\nIf you create .git/slopworks-check.json, include its parsed object as a top-level proposal field in your JSON completion body. Keep it outside edits.'
+          }
           await call('prepare', 'POST', {
             editable,
             stage,
+            effort,
             prompt,
             requirements: stage === 'build' ? run.requirements : undefined,
-            image: attachment ? readFileSync(attachment).toString('base64') : undefined,
+            image: attachment ? readFileSync(attachment).toString('base64') : encoded,
           })
         }
         for (;;) {
+          if (stage === 'challenge' && Date.now() > job.deadline - 25000) {
+            throw Error('Review time limit reached.')
+          }
           await sleep(800, undefined, { signal })
           const reply = await call('edits', 'GET')
           if (reply.status !== 204) return reply.json()
@@ -323,48 +370,73 @@ export async function executeJob(options: Options) {
       builder = async (...args) => {
         const stage = run.phase === 'repair' ? 'repair' : 'build'
         if (!run.repository && !run.native) {
-          const packet = buildPacket(...args)
-          const edits = await handoff(
-            stage,
-            packet.prompt,
-            args[4],
-            undefined,
-            run.repositories || packet.editable.length < args[0].editable.length
-              ? packet.editable
-              : undefined,
+          return implementFiles(
+            args,
+            async (prompt, paths) => {
+              const edits = await handoff(stage, prompt, args[4], undefined, paths)
+              if (Object.keys(edits).some((path) => !paths.includes(path)))
+                throw Error('Edit outside the files supplied for this task.')
+              return edits
+            },
+            async (prompt) => (await handoff('investigate', prompt))[proofFile],
           )
-          if (Object.keys(edits).some((path) => !packet.editable.includes(path)))
-            throw Error('Edit outside the files supplied for this task.')
-          return edits
         }
         const output = await handoff(
           stage,
-          run.native ? nativeInstructions(p, run) : repositoryInstructions(p, run),
+          run.native ? nativeInstructions(args[0], run) : repositoryInstructions(args[0], run),
           args[4],
           args[2],
           undefined,
           args[5]?.checkouts,
         )
-        run.builderReport = reportSchema.parse(output.report)
-        rememberCapture(run, output.capture)
+        receiveNative(args[0], run, output)
         return checkedChanges(p, output.edits, run.native)
       }
       builder.native = run.native
       if (run.discovering)
-        builder.ask = async (prompt) =>
-          (
-            await handoff(
-              'discover',
-              prompt,
-              undefined,
-              run.native ? run.base : undefined,
-              undefined,
-              inspection,
-            )
-          )[proofFile]
+        builder.ask = async (prompt, _signal, effort, schema, encoded) => {
+          const message =
+            request?.kind === 'refine'
+              ? 'This is a planning request. Do not implement anything.\n' + prompt
+              : prompt
+          const output = await handoff(
+            'discover',
+            schema ? objectPacket(message) : message,
+            undefined,
+            run.native ? run.base : undefined,
+            undefined,
+            inspection,
+            effort,
+            encoded,
+          )
+          const answer = output[proofFile]
+          if (!schema) return answer
+          try {
+            return unpackObject(answer)
+          } catch {
+            return ''
+          }
+        }
       else if (!job.verificationRetry || job.requirements)
-        builder.ask = async (prompt) =>
-          (await handoff(run.phase === 'criteria' ? 'criteria' : 'plan', prompt))[proofFile]
+        builder.ask = async (prompt, _signal, effort, schema, encoded) => {
+          const stage =
+            run.phase === 'challenge' ? 'challenge' : run.phase === 'criteria' ? 'criteria' : 'plan'
+          const response = await handoff(
+            stage,
+            schema ? objectPacket(prompt) : prompt,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            effort,
+            encoded,
+          ).catch(async (error) => {
+            if (stage === 'challenge' && !signal.aborted)
+              await call('skip-challenge').catch(() => {})
+            throw error
+          })
+          return schema ? unpackObject(response[proofFile]) : response[proofFile]
+        }
     }
     if (!run.target && options.builder) {
       const managed = measured(options.builder, { usage })
@@ -387,17 +459,60 @@ export async function executeJob(options: Options) {
           return managed.ask!(...args)
         }
     }
+    if (request) {
+      if (!run.discovering) throw Error('Unexpected inspection request.')
+      if (review && request.kind === 'opinion' && request.input.screenshots) {
+        for (const name of evidence(review).filter((f) => f.endsWith('.png'))) await download(name)
+      }
+      try {
+        const result = await inspectProject(p, run.base, request, signal, {
+          host: runtime === 'process' ? undefined : webHost(p, call, signal),
+          dir: root,
+          review,
+          builder,
+          image: async () => readFileSync(await download('original.png')).toString('base64'),
+        })
+        clearInterval(poll)
+        await call('inspected', 'POST', { result, stats: reports(usage) })
+      } catch (error) {
+        // A malformed answer is a completed call. The owner still needs the
+        // validation error, without a retry or the provider's raw response.
+        if (
+          request.kind !== 'refine' ||
+          !(error instanceof Error) ||
+          !error.message.startsWith('Could not read the planning reply.')
+        )
+          throw error
+        clearInterval(poll)
+        await call('failed', 'POST', { error: error.message, stats: reports(usage) })
+      }
+      return
+    }
     if (run.discovering) {
       if (!discovery || !builder.ask)
         throw Error('Select a hosted connection that supports discovery.')
+      const linked = run.repositories
+        ? pinned(project, run).map(({ repo, rev }) => ({
+            repo: { ...repo, path: paths.get(rev.id)! },
+            base: rev.base,
+          }))
+        : undefined
+      const inputs = discoverySources(
+        linked ? project : p,
+        run.base,
+        discovery.goal,
+        discovery.rotation,
+        linked,
+      )
+      const { prompt } = await (await call('sources', 'POST', inputs)).json()
       const raw = await askDiscovery(
         builder,
-        discovery,
+        prompt,
         signal,
         run.target ? undefined : (inspection ?? [{ path: root, start: run.base }]),
       )
       clearInterval(poll)
-      await call('discovered', 'POST', { raw, stats: reports(usage) })
+      await call('discovered', 'POST', { raw, inputs, stats: reports(usage) })
       return
     }
     async function uploadCandidate(name: string) {
@@ -405,52 +520,46 @@ export async function executeJob(options: Options) {
       git(root, 'bundle', 'create', file, 'refs/slopworks/' + run.id, '^' + run.base)
       await call(name, 'PUT', readFileSync(file))
     }
-    const timings = run.repositories
-      ? await produceLinked(
-          project,
-          run,
-          parent,
-          root,
-          signal,
-          builder,
-          image,
-          async (phase) => {
-            if (!run.target && run.phase === 'criteria' && run.requirements)
-              await call('requirements', 'POST', run.requirements)
-            run.phase = phase === 'verifying' ? undefined : phase
-            if (phase === 'verifying') await call('verifying')
-          },
-          {
-            paths,
-            host: (repo) =>
-              webHost(
+    const timings = await executeTask({
+      project: run.repositories ? project : p,
+      run,
+      parent,
+      dir: root,
+      signal,
+      builder,
+      deadline: job.deadline,
+      original: run.screenshots ? await download('original.png') : undefined,
+      artifact: download,
+      transition: async (step, previous) => {
+        if (step === 'checkpoint') {
+          if (
+            run.builderReport ||
+            run.proposal ||
+            run.sceneModule ||
+            run.repaired ||
+            run.investigated
+          )
+            await call('candidate-notes', 'POST', candidateNotes(run))
+          await uploadCandidate('checkpoint-' + run.candidate)
+        }
+        if (!run.target && previous === 'criteria' && run.requirements)
+          await call('requirements', 'POST', run.requirements)
+        if (step === 'verifying') await call('verifying')
+      },
+      host: runtime === 'process' ? undefined : webHost(p, call, signal),
+      linked: {
+        paths,
+        host: (repo) =>
+          runtime === 'process'
+            ? undefined
+            : webHost(
                 repo,
                 (step, method, data) =>
                   call(step, method, step === 'runtime-start' ? { repo: repo.id } : data),
                 signal,
               ),
-          },
-        )
-      : await produce(
-          p,
-          run,
-          parent,
-          root,
-          signal,
-          builder,
-          image,
-          async (phase) => {
-            if (phase === 'checkpoint') {
-              await uploadCandidate('checkpoint-' + run.candidate)
-              return
-            }
-            if (!run.target && run.phase === 'criteria' && run.requirements)
-              await call('requirements', 'POST', run.requirements)
-            run.phase = phase === 'verifying' ? undefined : phase
-            if (phase === 'verifying') await call('verifying')
-          },
-          webHost(p, call, signal),
-        )
+      },
+    })
     if (run.repositories) {
       const changes = run.repositories.filter((r) => r.candidate)
       const packed: Record<string, string> = {}
@@ -472,10 +581,6 @@ export async function executeJob(options: Options) {
       await call(bundle, 'PUT', Buffer.from(JSON.stringify(packed)))
     } else if (run.refresh || run.rerecord) await uploadCandidate(bundle)
     for (const name of evidence(run)) await call(name, 'PUT', readFileSync(join(root, name)))
-    if (job.deadline - Date.now() > 30000)
-      run.agentCapture = await publishCapture(run, root, signal, (name, data) =>
-        call(name, 'PUT', data),
-      )
     // Never consume the time needed to submit the verified commit for optional evidence.
     const remaining = job.deadline - Date.now() - 25000
     const sheet =
@@ -493,20 +598,24 @@ export async function executeJob(options: Options) {
     await call('verified', 'POST', {
       stats: reports(usage),
       sheet,
-      candidate: run.candidate,
+      ...candidateNotes(run),
       diff: run.diff,
       checks: run.checks,
       verification: run.verification,
       feature: run.feature,
-      repaired: run.repaired,
-      builderReport: run.builderReport,
+      challenge: run.challenge,
+      replanned: run.autoEffort?.replanned,
       agentCapture: run.agentCapture,
     })
   } catch (error) {
     const message = signal.aborted
       ? 'Job stopped or timed out.'
       : String((error as Error).message).slice(0, 600)
-    await call('failed', 'POST', { error: message, stats: reports(usage) }).catch(() => {})
+    await call('failed', 'POST', {
+      error: message,
+      stats: reports(usage),
+      replanned: run.autoEffort?.replanned,
+    }).catch(() => {})
     throw new Error(message)
   } finally {
     clearInterval(poll)

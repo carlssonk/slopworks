@@ -141,7 +141,7 @@ test('cross-provider review refuses stale requests, wrong agents, missing subscr
   const { store, run, read, input, change, record, p } = await review(t)
   const ask = (overrides: Partial<Parameters<typeof store.secondOpinion>[1]> = {}) =>
     store.secondOpinion(run.id, { ...input, ...overrides }, signal)
-  await assert.rejects(ask({ agent: 'Claude Code' }), /different local reviewer/)
+  await assert.rejects(ask({ agent: 'Claude Code' }), /different reviewer/)
   await assert.rejects(ask({ candidate: run.base }), /review has changed/)
   change('signed-out')
   await assert.rejects(ask(), /subscription login/)

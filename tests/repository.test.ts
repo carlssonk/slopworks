@@ -120,7 +120,7 @@ for (const native of [true, false])
         .finally(() => {
           stopped = true
         })
-      for (const i of [0, 1, 2]) {
+      for (const i of [0, 1, 2, 3]) {
         for (let n = 0; n < 240 && !stopped && !h.fires[i]; n++) await sleep(100)
         if (!h.fires[i])
           assert.fail((await h.state()).runs[0].error ?? 'Expected a Claude task ' + i)
@@ -148,7 +148,13 @@ for (const native of [true, false])
         execFileSync('tar', ['-xzf', '-', '-C', tmp], {
           input: Buffer.from(await archive.arrayBuffer()),
         })
-        assert.equal(existsSync(join(tmp, '.git')), false)
+        assert.equal(existsSync(join(tmp, '.git')), native)
+        if (native) {
+          assert.equal(git(tmp, 'rev-parse', 'HEAD'), scan.base)
+          assert.equal(git(tmp, 'rev-parse', 'HEAD^'), git(h.repo, 'rev-parse', 'HEAD^'))
+          assert.equal(git(tmp, 'remote'), '')
+          assert.equal(git(tmp, 'status', '--porcelain'), '')
+        }
         for (const name of ['.github', '.env', 'secret.pem'])
           assert.equal(existsSync(join(tmp, name)), native)
         assert.equal(

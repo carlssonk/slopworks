@@ -1,6 +1,6 @@
 export type TaskMode = 'standing' | 'wildcard' | 'objective'
 export function supportsDiscovery(p: Project) {
-  return !p.repository && (!!p.linked?.length || (p.runner?.kind === 'browser' && !p.runner.web))
+  return !!p.linked?.length || p.runner?.kind === 'browser'
 }
 export function taskKind(mode?: TaskMode) {
   return mode === 'objective' ? 'Direct' : mode === 'wildcard' ? 'Autopilot' : 'Explore'
@@ -201,7 +201,8 @@ export type ClaudeTest = {
 export type ClaudeSession = {
   task: string
   id?: string
-  stage: 'discover' | 'criteria' | 'build' | 'plan' | 'repair' | 'visual'
+  stage:
+    'investigate' | 'discover' | 'criteria' | 'build' | 'plan' | 'repair' | 'challenge' | 'visual'
   status: 'waiting' | 'generating' | 'complete' | 'failed' | 'stopped'
 }
 export type LocalReviewer = 'Codex' | 'Claude Code' | 'adapter'
@@ -226,9 +227,10 @@ export type SecondOpinion = {
 }
 
 export function secondReviewer(run: Run) {
-  if (run.autonomy || run.repository || run.target) return
-  if (run.provider === 'Claude Code') return 'Codex'
-  if (run.provider === 'Codex') return 'Claude Code'
+  if (run.autonomy) return
+  if (run.provider === 'Claude Code' || run.provider === 'Claude Code Cloud') return 'Codex'
+  if (run.provider === 'Codex' || run.provider === 'Codex Cloud' || run.provider === 'Cloud agent')
+    return 'Claude Code'
 }
 
 export type Usage = {
@@ -316,7 +318,7 @@ export interface Run {
   repaired?: boolean
   repairReason?: string
   requirements?: import('../server/feature.ts').Acceptance
-  phase?: 'preflight' | 'criteria' | 'plan' | 'repair' | 'challenge'
+  phase?: 'investigate' | 'preflight' | 'criteria' | 'plan' | 'repair' | 'challenge'
   feedback?: string
   region?: Region
   moment?: Moment
@@ -338,8 +340,10 @@ export interface Scene {
 }
 
 export interface State {
+  capabilities?: import('../server/capabilities.ts').Capabilities
   scenes?: Record<string, Scene[]>
   memory?: Record<string, import('./memory.ts').MemoryBook>
+  opinionAgents?: SecondOpinion['agent'][]
   pendingOpinions?: string[]
   refinementAvailable?: boolean
   autonomy?: import('../server/autonomy.ts').AutonomyState

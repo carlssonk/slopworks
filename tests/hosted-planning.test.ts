@@ -170,7 +170,7 @@ test('An abandoned hosted chat releases the slot, then expires without a task', 
   assert.equal((await h.state()).occupiedSlots, 0)
   const expired = await read(h.db)
   const item = expired.state.planning![0]
-  assert.equal(item.prompt, undefined)
+  assert.equal(item.request, undefined)
   item.expires = Date.now() - 1
   await expired.save()
   assert.equal((await h.request(path + '/' + ticket, {})).status, 404)

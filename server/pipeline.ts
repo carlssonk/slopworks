@@ -1,7 +1,7 @@
 import { git, propose, reapply, validateChanges } from './git.ts'
 import type { Builder } from './builder.ts'
 import type { Project, Run } from '../src/model.ts'
-import { planAcceptance, setAcceptance } from './feature.ts'
+import { planAcceptance, setAcceptance, verificationQuestions } from './feature.ts'
 import {
   checkBaseline,
   baselineProof,
@@ -55,7 +55,6 @@ export async function produce(
     await phase?.('preflight')
     const observe =
       !!p.shareRuntime &&
-      !host &&
       !run.autonomy &&
       !parent &&
       run.provider !== 'Sample' &&
@@ -65,18 +64,9 @@ export async function produce(
   }
   let planning: Planning | undefined
   if (p.runner?.kind === 'browser' && !run.refresh && !run.visualRepair && !run.proof && ask) {
-    const query = (prompt: string, retry?: boolean) =>
-      ask(
-        prompt,
-        signal,
-        run.autoEffort && (run.defect || run.autoEffort.replanned) ? 'high' : run.effort,
-        undefined,
-        undefined,
-        retry,
-      )
-    let planned = false
+    const questions = verificationQuestions(run, ask, signal, phase)
     if (!run.requirements) await phase?.('criteria')
-    const requirements = run.requirements ?? (await planAcceptance(query, p, run))
+    const requirements = run.requirements ?? (await planAcceptance(questions.criteria, p, run))
     setAcceptance(run, requirements)
     const proof = baselineProof(run)
     if (((proof && !initialProof) || requirements[0]?.navigation?.length) && !rehearse)
@@ -87,19 +77,7 @@ export async function produce(
         host,
         proof,
       )
-    planning = {
-      requirements,
-      ask: async (prompt: string, retry?: boolean) => {
-        if (planned && run.autoEffort) run.autoEffort.replanned = true
-        planned = true
-        await phase?.('plan')
-        try {
-          return await query(prompt, retry)
-        } finally {
-          await phase?.(undefined)
-        }
-      },
-    }
+    planning = { requirements, ask: questions.demo }
     await phase?.(undefined)
   }
   let start = run.refresh ? run.base : (parent?.candidate ?? run.base)

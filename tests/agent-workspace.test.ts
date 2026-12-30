@@ -75,6 +75,10 @@ if(input.includes('This is a planning request')){
  assert(args.includes(claude?'--dangerously-skip-permissions':'--dangerously-bypass-approvals-and-sandbox'))
  fs.writeFileSync('discard.txt','discard')
  send({edits:[{path:'verification.json',content:JSON.stringify([{skip:'already_met'}])}]})
+}else if(input.includes('The owner explicitly requested a demonstration')){
+ send({edits:[{path:'verification.json',content:JSON.stringify([{label:'Reveal the blue scene',interactive:true}])}]})
+}else if(input.includes('Design a short 5–20 second product demonstration')){
+ send({edits:[{path:'verification.json',content:JSON.stringify([{click:'#scene'},{test:1,selector:'body',style:'background-color',value:'rgb(0, 0, 255)'}])}]})
 }else if(input.includes('Before implementation')){
  send({edits:[{path:'verification.json',content:JSON.stringify([{label:'Inspect the scene',interactive:false,manual:true}])}]})
 }else{
@@ -97,6 +101,7 @@ if(input.includes('This is a planning request')){
    assert.equal(fs.readFileSync('private.txt','utf8'),'unselected')
    assert(input.includes('.git/slopworks-scene.js'))
    fs.writeFileSync('.git/slopworks-scene.js',${JSON.stringify(scene)})
+   if(input.includes('.git/slopworks-check.json'))fs.writeFileSync('.git/slopworks-check.json', JSON.stringify({claim:"Node is available",command:['node','--version'],compare:true}))
    fs.writeFileSync('color.js','export default "blue"')
    git('-c','user.name=Test','-c','user.email=test@example.com','commit','-am','Blue')
    fs.renameSync('private.txt','renamed.txt')
@@ -483,5 +488,58 @@ test('incompatible and identical agent images keep the independent evidence', as
     assert.equal(await publishCapture(run, dir, new AbortController().signal), undefined)
     assert(!existsSync(join(dir, 'scenes.json')))
     assert.equal(run.checks![0], 'Independent verification')
+  }
+})
+
+test('Hosted native scene replay and proposed checks survive re-recording a manual review', async (t) => {
+  const { dir, repo } = fixture(t)
+  fakeCli(t, dir, 'Codex')
+  const h = await harness()
+  t.after(h.close)
+  writeFileSync(
+    join(h.repo, 'index.html'),
+    `<button id="scene">Open</button><script type="module">import color from './color.js';document.querySelector('#scene').onclick=()=>document.body.style.background=color</script>`,
+  )
+  for (const name of ['color.js', 'private.txt'])
+    writeFileSync(join(h.repo, name), readFileSync(join(repo, name)))
+  git(h.repo, 'add', '.')
+  git(h.repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-m', 'Scene')
+  git(h.repo, 'push', h.remote, 'main')
+  const { controller, loop } = await connectRunner(h, true, 'Codex')
+  try {
+    const path = 'test/trails'
+    const { profile, base } = await h.api('projects/inspect', { path })
+    const p = await h.api('projects', { path, base, profile: { ...profile, agentChecks: true } })
+    await h.api('runs', { project: p.id, goal: 'Change the hidden scene to blue', criteria: '' })
+    let candidate: string | undefined
+    for (const action of ['build', 'rerecord']) {
+      await h.work()
+      const [run] = (await h.state()).runs
+      assert.equal(run.status, 'review', run.error)
+      if (action === 'build') assert.equal(run.verification?.manual, 'Inspect the scene')
+      else assert.equal(run.feature?.requirements[0].label, 'Reveal the blue scene')
+      assert.equal(run.agentCapture?.id, 'agent', run.checks?.join('\n'))
+      assert.equal(run.proposal?.claim, 'Node is available')
+      const row = run.verification?.observations.find((o) => o.label.startsWith('Proposed check'))
+      assert.equal(row?.before?.status, 'passed')
+      assert.equal(row?.after?.status, 'passed')
+      const images = await Promise.all(
+        ['before', 'after'].map(async (side) => {
+          const res = await h.request('media/' + run.id + '/scene-agent-' + side + '.png')
+          assert.equal(res.status, 200)
+          return Buffer.from(await res.arrayBuffer())
+        }),
+      )
+      assert.notDeepEqual(images[0], images[1])
+      assert.equal(images[0].readUInt32BE(16), 1280)
+      assert.equal(h.head(), base)
+      if (action === 'build') {
+        candidate = run.candidate
+        await h.api('runs/' + run.id, { action: 'rerecord' })
+      } else assert.equal(run.candidate, candidate)
+    }
+  } finally {
+    controller.abort()
+    await loop
   }
 })

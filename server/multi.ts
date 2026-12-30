@@ -18,7 +18,7 @@ import {
   guidance,
   snapshot,
 } from './git.ts'
-import { planAcceptance, setAcceptance } from './feature.ts'
+import { planAcceptance, setAcceptance, verificationQuestions } from './feature.ts'
 import { checkBaseline, verify, type DemoTimings } from './verify.ts'
 import type { WebHost } from './providers/browser.ts'
 import {
@@ -151,7 +151,7 @@ export async function produceLinked(
   builder: Builder,
   image: string | undefined,
   phase: (value: Run['phase'] | 'verifying') => Promise<void>,
-  remote?: { paths: Map<string, string>; host: (repo: Project) => WebHost },
+  remote?: { paths: Map<string, string>; host: (repo: Project) => WebHost | undefined },
 ) {
   const rows = pinned(p, run).map(({ repo, rev }) => {
     if (remote) repo.path = remote.paths.get(rev.id)!
@@ -205,14 +205,13 @@ export async function produceLinked(
     browsers.find(
       ({ rev }) => rev.id === parent?.previewRepo || evidenceFile?.startsWith(rev.key + '/'),
     ) ?? browsers[0]
-  const query = (prompt: string, retry?: boolean) =>
-    builder.ask!(prompt, signal, run.effort, undefined, undefined, retry)
-  if (surface && builder.ask && !run.refresh && !run.requirements) {
+  const questions = builder.ask && verificationQuestions(run, builder.ask, signal, phase)
+  if (surface && questions && !run.refresh && !run.requirements) {
     await phase('criteria')
     setAcceptance(
       run,
       await planAcceptance(
-        query,
+        questions.criteria,
         {
           ...surface.repo,
           wildcard: p.wildcard,
@@ -339,14 +338,8 @@ export async function produceLinked(
     part.requirements = web ? run.requirements : undefined
     part.defect = web ? run.defect : undefined
     const planning =
-      web && builder.ask && part.requirements && !run.refresh
-        ? {
-            requirements: part.requirements,
-            ask: async (prompt: string, retry?: boolean) => {
-              await phase('plan')
-              return query(prompt, retry)
-            },
-          }
+      web && questions && part.requirements && !run.refresh
+        ? { requirements: part.requirements, ask: questions.demo }
         : undefined
     try {
       rev.checks = await verify(

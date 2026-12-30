@@ -89,7 +89,14 @@ export async function listen(
         if (discovering) {
           const abort = AbortSignal.any([signal, controller.signal])
           const answer = await trackRequest(usage, () =>
-            askDiscovery(subscriptionBuilder(agent), packet.prompt, abort, archive),
+            askDiscovery(
+              subscriptionBuilder(agent),
+              packet.prompt,
+              abort,
+              archive,
+              packet.image,
+              packet.effort,
+            ),
           )
           abort.throwIfAborted()
           await post(c, 'complete', {
@@ -109,6 +116,8 @@ export async function listen(
           edits,
           report: result.report,
           capture: result.capture,
+          sceneModule: result.sceneModule,
+          proposal: result.proposal,
           stats: reports(usage),
         })
         console.log('Repository changes sent for verification.')

@@ -12,7 +12,6 @@ export async function buildVite(
   execute: (root: string, command: string[], signal: AbortSignal) => Promise<unknown>,
 ) {
   if (
-    p.github ||
     !p.runner ||
     p.runner.kind === 'cli' ||
     p.runner.web ||
@@ -29,6 +28,10 @@ export async function buildVite(
     return root
   }
   if (!pkg?.devDependencies?.vite && !pkg?.dependencies?.vite) return root
+  if (p.github)
+    throw Error(
+      'Vite build needs dependencies. Commit an npm or pnpm lockfile and enable Build and serve in project settings.',
+    )
   const modules = join(p.path, 'node_modules')
   const target = join(root, 'node_modules')
   if (existsSync(target)) throw Error('Local Vite builds require untracked node_modules.')

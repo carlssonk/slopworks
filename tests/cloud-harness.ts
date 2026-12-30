@@ -14,7 +14,7 @@ import { executeJob } from '../cloud/runner.ts'
 import type { Role } from '../cloud/protocol.ts'
 import type { State } from '../src/model.ts'
 
-export async function harness(routine = false, app = false) {
+export async function harness(routine = false, app = false, managed = false) {
   const fires: { id: string; secret: string }[] = []
   const root = mkdtempSync(join(tmpdir(), 'slopworks-remote-'))
   const repo = join(root, 'repo'),
@@ -75,6 +75,7 @@ export async function harness(routine = false, app = false) {
       r2Buckets: ['MEDIA'],
       bindings: {
         SLOPWORKS_CONNECTION_KEY: 'fe'.repeat(32),
+        MANAGED_PLANNING: managed ? '1' : '0',
         ACCESS_TEAM: 'test',
         ACCESS_AUD: 'test',
         OWNER_EMAIL: 'owner@example.com',
@@ -208,7 +209,9 @@ export async function harness(routine = false, app = false) {
     const { state } = await read(db)
     const runId = state.jobs.find((j) => j.id === input.job)?.run
     const project = jobRuns(state).find((r) => r.id === runId)?.project
-    const path = state.projects.find((p) => p.id === project)?.path
+    const path =
+      state.projects.find((p) => p.id === project)?.path ??
+      state.planning?.find((i) => i.run.id === runId)?.setup?.path
     return executeJob({
       url,
       secret: secrets[input.role],
@@ -289,6 +292,16 @@ export async function harness(routine = false, app = false) {
 }
 
 export function proofResponse(prompt: string) {
+  if (prompt.includes('Independently attempt'))
+    return {
+      'verification.json': JSON.stringify([
+        {
+          verdict: 'concern',
+          finding: 'Only visibility was checked.',
+          check: 'Check the newest row manually.',
+        },
+      ]),
+    }
   return {
     'verification.json': JSON.stringify(
       prompt.includes('Before implementation')

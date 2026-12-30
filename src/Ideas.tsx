@@ -235,7 +235,7 @@ export function Ideas({
                       This uses the regular build budget. Slopworks will check the quoted source on
                       the latest commit before asking the builder.
                     </p>
-                    <p>Editable · {permitted(p).join(', ')}</p>
+                    <p>Editable · {p.repository ? 'Full repository' : permitted(p).join(', ')}</p>
                     <div>
                       <Button
                         disabled={pending}

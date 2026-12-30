@@ -1,3 +1,4 @@
+import { appHost } from './local-web.ts'
 import { chromium, type Browser, type Page } from 'playwright'
 import { join } from 'node:path'
 import { mkdirSync, mkdtempSync, renameSync, rmSync, statSync } from 'node:fs'
@@ -549,8 +550,7 @@ export async function rehearseProject(
       }
     }
     if (p.runner && p.runner.kind !== 'cli' && p.runner.web) {
-      if (!options?.host) throw Error('App verification requires Cloudflare Containers.')
-      await options.host(sha, run, record && logCommands(record))
+      await appHost(p, signal, options?.host)(sha, run, record && logCommands(record))
     } else if (p.runner) await inSnapshot(p, sha, signal, run, record && logCommands(record))
     else await run()
     const image = frames ? await previewSheet(browser, frames) : undefined
@@ -595,9 +595,14 @@ export function baselineProof(run: Run) {
 
 // Runtime output can contain data outside the source selection. Send it only
 // after separate permission, and never cache it across commits or runs.
-export async function observedProject(p: Project, sha: string, signal: AbortSignal) {
+export async function observedProject(
+  p: Project,
+  sha: string,
+  signal: AbortSignal,
+  host?: WebHost,
+) {
   if (!p.shareRuntime) return p
-  const { observation, controls } = await rehearseProject(p, sha, signal, 'observe')
+  const { observation, controls } = await rehearseProject(p, sha, signal, 'observe', { host })
   return { ...p, observation, controls }
 }
 export type Planning = { requirements: Acceptance; ask: Ask }
@@ -828,8 +833,7 @@ export async function verify(
       }
       try {
         if (runner && runner.kind !== 'cli' && runner.web) {
-          if (!host) throw new Error('App verification requires Cloudflare Containers.')
-          const results = await host(
+          const results = await appHost(p, signal, host)(
             sha,
             check,
             replay ? undefined : logCommands(recorder(report, side)),

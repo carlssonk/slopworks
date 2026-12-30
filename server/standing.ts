@@ -23,6 +23,7 @@ const config = z
     avoid: z.string().trim().max(400),
     connection: z.enum([
       'Codex',
+      'Codex CLI',
       'Claude Code',
       'External agent',
       'Cloud agent',
@@ -30,7 +31,7 @@ const config = z
       'Codex Cloud',
     ]),
     projects: z
-      .array(z.strictObject({ id: line, version: line, files: z.array(line).min(1) }))
+      .array(z.strictObject({ id: line, version: line, files: z.array(line) }))
       .min(1)
       .max(10),
     inputs: z.array(z.enum(['guidance', 'preferences', 'decisions', 'failures'])).max(4),
@@ -340,6 +341,7 @@ export function access(
   const allowed = new Set(permitted(p, objective ? selectedRepos(p, plan.repositories) : undefined))
   if (
     (!objective && !supportsDiscovery(p)) ||
+    (!p.repository && !scope.files.length) ||
     ((objective || p.linked?.length) && scope.files.length !== allowed.size) ||
     scope.version !== (p.version ?? p.id) ||
     new Set(scope.files).size !== scope.files.length ||
@@ -380,13 +382,18 @@ const skipped = z.tuple([
   z.strictObject({ skip: z.enum(Object.keys(skipReasons) as (keyof typeof skipReasons)[]) }),
 ])
 
+export const discoverySourceSchema = z.strictObject({
+  files: z.record(z.string(), z.string()),
+  references: z.record(z.string(), z.string()).optional(),
+  guides: z.record(z.string(), z.unknown()),
+  total: z.int().nonnegative(),
+})
+export type DiscoverySources = z.infer<typeof discoverySourceSchema>
 export function discovery(
   state: State,
   plan: Plan,
   p: Project,
-  files: Record<string, string>,
-  guides: unknown,
-  references?: Record<string, string>,
+  { files, guides, references, total }: DiscoverySources,
 ) {
   const prior = state
     .autonomy!.sessions.flatMap((s) =>
@@ -448,7 +455,7 @@ export function discovery(
     parse(raw: string) {
       const paths = Object.keys(files)
       const discoverySources = {
-        total: permitted(p).length,
+        total,
         supplied: paths.length,
         paths: paths.slice(0, 20),
       }
@@ -523,5 +530,40 @@ export function reserveCall(plan: Plan, session: Session, retry: boolean) {
   if (finding) {
     finding.calls = (finding.calls ?? 0) + 1
     if (retry) finding.retries = (finding.retries ?? 0) + 1
+  }
+}
+
+// A discovered task, whether hosted or local, gets the same requirements,
+// defect criteria and memory permissions. Record every other eligible option.
+export function selectIdea(finding: Finding) {
+  const selected = finding.ideas.find((i) => !i.reason)
+  for (const i of finding.ideas) if (!i.reason) i.reason = 'Deferred for another session.'
+  return selected
+}
+export function scheduledInput(
+  plan: Plan,
+  session: Session,
+  version: string,
+  selected?: Idea,
+): import('./tasks.ts').TaskInput {
+  if (!selected)
+    return {
+      goal: plan.goal,
+      criteria: '',
+      scheduledSession: session.id,
+      effort: 'auto',
+      version,
+      evidence: plan.evidence,
+    }
+  return {
+    goal: selected.goal,
+    criteria: '',
+    version,
+    defect: plan.mode === 'wildcard' && selected.kind === 'fix' ? true : undefined,
+    autonomous: {
+      session: session.id,
+      requirements: discoveryRequirements(selected),
+      preferences: plan.inputs.includes('preferences'),
+    },
   }
 }

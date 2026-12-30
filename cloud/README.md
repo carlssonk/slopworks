@@ -12,7 +12,7 @@ Run `pnpm cloud:demo` for the [local cloud preview](http://127.0.0.1:4319). Each
 4. Approval can wait indefinitely. If the branch advances, [update the review](../docs/guide.md#when-the-branch-changes) to verify the existing edits against its latest commit before approving. D1 stores each transition in a versioned transaction. A second simultaneous decision cannot claim the same review. Redirects import the previous bundle and reuse its original base. The previous review remains available if a redirect fails.
 5. **Publish to GitHub** starts a separate job with write access. It never runs project commands or the coding agent. It checks the SHA, single parent, diff, permitted paths and file modes, then pushes the exact commit with a lease on the original SHA. The Worker reads the remote branch before marking it approved. This is a direct fast-forward to the configured branch. Push-triggered automations may run. Use a project that permits direct updates. Required PR policies can block publication.
 
-One job runs at a time per project. Capacity across projects follows the builder connection. The **Stop** button invalidates the build immediately. The runner polls every three seconds and aborts active work. A queued VM may finish setup and a synchronous Git operation may finish before the stop takes effect. Queued publications can be cancelled until the publishing job starts. See [parallel execution](../docs/guide.md#parallel-execution).
+The project task limit and available runner slots determine capacity. The **Stop** button invalidates the build immediately. The runner polls every three seconds and aborts active work. A queued VM may finish setup and a synchronous Git operation may finish before the stop takes effect. Queued publications can be cancelled until the publishing job starts. See [parallel execution](../docs/guide.md#parallel-execution).
 
 For [hosted schedules](personal.md#hosted-schedules), keep the Worker and control repository on matching job protocols. Existing private configs need the one-minute Cron Trigger from [wrangler.jsonc](../wrangler.jsonc) for scheduled work. A goal can create build jobs within its limits. Only an owner approval can create a publish job. D1 stores the goal, session, permissions and queue. R2 holds private artifacts including the verified Git bundle.
 
@@ -75,6 +75,12 @@ To use a subscription, [pair a personal runner](personal.md#4-pair-a-machine) an
 For another provider, commit a trusted executable [adapter](../docs/guide.md#choose-a-coding-agent) to the control repository. Set the Actions variable `SLOPWORKS_BUILDER` to the executable path relative to the control repo root. Supply `SLOPWORKS_BUILDER_KEY` as a **build** environment secret if needed. Omit `CODEX_API_KEY` in this configuration. Install any adapter dependencies in the build job before running `cloud/remote.ts`. Never load the adapter from an agent project.
 
 Review billing limits for Actions, model calls and Cloudflare. The time limit in **Agents** applies after the build job claims its assignment. The initial deadline allows up to five extra minutes for setup. Publication has ten minutes. Timeouts cannot enforce a dollar limit.
+
+### Planning and app verification
+
+Actions secrets live outside the Worker. Set the Worker variable `MANAGED_PLANNING` to `"1"` for managed Codex or `"files"` for a planning-capable command adapter. This tells the UI which Direct chat mode the configured builder supports. Never put the provider key in this variable. Paired runners and tested Claude connections advertise their capabilities separately. A planning request consumes a workflow run. Closing or cancelling an inspection invalidates its callbacks.
+
+**Build and serve** runs each revision in a fresh directory on the Actions runner. It uses the same [locked build and browser checks](../docs/guide.md#build-and-serve-in-cloudflare) as local and Cloudflare verification. The Actions runner uses its own network access. The Slopworks publisher runs in a separate job.
 
 ### Deploy and check
 

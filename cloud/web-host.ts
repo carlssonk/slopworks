@@ -15,8 +15,8 @@ type Status = {
 // Keep credentials on the trusted side. A new guest owns each commit, including
 // repairs. Never put project-provided URLs in the job callback URL.
 export function webHost(p: Project, call: Call, signal: AbortSignal): WebHost {
-  return async (sha, visit, record) => {
-    const files = await archive(p, sha, signal)
+  return async (sha, visit, record, prepare) => {
+    const files = await archive(p, sha, signal, false, undefined, prepare)
     await call('runtime-start')
     try {
       const deadline = Date.now() + 90000

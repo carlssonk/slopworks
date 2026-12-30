@@ -30,13 +30,15 @@ const stamp = (time: number, zone: string) =>
     timeZoneName: 'short',
   })
 const agent = (connection: Settings['connection']) =>
-  connection === 'Cloud agent'
-    ? 'Managed adapter · API charges may apply'
-    : connection === 'External agent'
-      ? 'Configured adapter'
-      : connection === 'Claude Code Cloud'
-        ? 'Claude Code Cloud · Configured routine'
-        : connection + ' · Subscription'
+  connection === 'Codex CLI'
+    ? 'Codex · Current CLI login · Provider charges may apply'
+    : connection === 'Cloud agent'
+      ? 'Managed adapter · API charges may apply'
+      : connection === 'External agent'
+        ? 'Configured adapter'
+        : connection === 'Claude Code Cloud'
+          ? 'Claude Code Cloud · Configured routine'
+          : connection + ' · Subscription'
 
 export type Mode = NonNullable<Settings['mode']>
 export type When = Settings['when']
@@ -130,7 +132,9 @@ export function DiscoveryFields({
         />
       </label>
       <p className="auto-meta">
-        {files.length} approved {files.length === 1 ? 'file' : 'files'}
+        {project.repository
+          ? 'Full repository'
+          : files.length + ' approved ' + (files.length === 1 ? 'file' : 'files')}
         {project.linked?.length ? ' across ' + repoNames(project).length + ' repositories' : ''} ·
         From project settings
       </p>

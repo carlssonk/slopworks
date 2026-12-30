@@ -104,7 +104,7 @@ test('Agents tests and saves Claude without a paired runner, then shows the sess
   await page.getByRole('button', { name: /^Review feed/ }).click()
   const session = page.getByRole('link', { name: 'Open in Claude' })
   assert.equal(await session.getAttribute('href'), 'https://claude.ai/code/session_test3')
-  for (const index of [2, 3, 4]) {
+  for (const index of [2, 3, 4, 5]) {
     for (let i = 0; i < 240 && !h.fires[index]; i++) await sleep(100)
     const { id, secret } = h.fires[index]
     const callback = async (step: string, edits?: Record<string, string>) => {
@@ -117,7 +117,7 @@ test('Agents tests and saves Claude without a paired runner, then shows the sess
       return response.json()
     }
     const { packet } = await callback('claim')
-    const files = JSON.parse(packet.prompt.split('\n').at(-1))
+    const files = index === 3 ? JSON.parse(packet.prompt.split('\n').at(-1)) : {}
     const edits =
       index === 3
         ? { 'index.html': files['index.html'] + examples.browser.addition }
@@ -132,7 +132,9 @@ test('Agents tests and saves Claude without a paired runner, then shows the sess
   await click('Activity')
   const build = page.getByRole('link', { name: 'Build', exact: true })
   assert.equal(await build.getAttribute('href'), 'https://claude.ai/code/session_test4')
-  assert.equal(await page.locator('a[href^="https://claude.ai/code/session_"]').count(), 3)
+  await page.getByRole('link', { name: 'Independent challenge', exact: true }).waitFor()
+  assert.equal(await page.locator('a[href^="https://claude.ai/code/session_"]').count(), 4)
+  assert.equal(review.challenge?.verdict, 'concern')
   await h.api('settings', { timeout: 10, target: null })
   await h.api('claude', { action: 'disconnect' })
   assert.equal((await h.state()).routine, false)

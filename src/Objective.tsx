@@ -3,7 +3,7 @@ import { Messages, type Turn } from './Planning'
 import { ArrowUp, Camera, Ellipsis, MessagesSquare, Sparkles, Paperclip } from 'lucide-react'
 import { Button } from './components/ui/button'
 import { Textarea } from './components/ui/textarea'
-import { request } from './request'
+import { inspectRequest } from './request'
 import { goalLimit, type Project } from './model'
 
 export function GoalLength({ text, limit = goalLimit }: { text: string; limit?: number }) {
@@ -97,44 +97,10 @@ type Draft = {
 }
 // A hosted inspection can take longer than one browser request. Only the
 // initial POST dispatches work. Cancel the handoff when the owner leaves the conversation.
-async function askPlanner(path: string, input: object, signal: AbortSignal, hosted: boolean) {
-  if (!hosted) return request(path, input, signal)
-  const { ticket } = await request(path, input)
-  if (!ticket) throw Error('Could not start planning. Refresh the page and try again.')
-  const session = path + '/' + ticket
-  const stop = () => {
-    void request(session, { cancel: true }).catch(() => {})
-  }
-  if (signal.aborted) {
-    stop()
-    signal.throwIfAborted()
-  }
-  const leave = () => {
-    navigator.sendBeacon(
-      '/api/' + session,
-      new Blob([JSON.stringify({ cancel: true })], { type: 'application/json' }),
-    )
-  }
-  window.addEventListener('pagehide', leave)
-  signal.addEventListener('abort', stop, { once: true })
-  try {
-    for (;;) {
-      await new Promise((resolve) => setTimeout(resolve, 1200))
-      signal.throwIfAborted()
-      const reply = await request(session, {}, signal)
-      if (!reply.ticket) return reply
-    }
-  } catch (e) {
-    if (!signal.aborted) stop()
-    throw e
-  } finally {
-    window.removeEventListener('pagehide', leave)
-    signal.removeEventListener('abort', stop)
-  }
-}
 
 export function Objective({
   hosted = false,
+  checkout,
   project,
   guidanceVersion,
   agent,
@@ -152,6 +118,7 @@ export function Objective({
   initialEvidence = '',
 }: {
   hosted?: boolean
+  checkout: boolean
   quick: boolean
   locked: boolean
   active: boolean
@@ -180,10 +147,7 @@ export function Objective({
   const [preview, setPreview] = useState<{ id: string; base: string }>()
   const [share, setShare] = useState(false)
   const screenshot = share ? preview?.id : undefined
-  const canPreview =
-    !hosted &&
-    !project.repository &&
-    (!project.runner || (project.runner.kind === 'browser' && !project.runner.web))
+  const canPreview = !project.runner || project.runner.kind === 'browser'
   const previewPath = 'projects/' + project.id + '/preview'
   const [error, setError] = useState('')
   const abort = useRef<AbortController | null>(null)
@@ -220,10 +184,11 @@ export function Objective({
     setBusy(capture ? 'preview' : action === 'chat' ? 'chat' : 'draft')
     try {
       if (capture) {
-        const result = await request(
+        const result = await inspectRequest(
           previewPath,
           { version: project.version ?? project.id, agent },
           c.signal,
+          hosted,
         )
         if (!c.signal.aborted) {
           setPreview(result)
@@ -231,7 +196,7 @@ export function Objective({
         }
         return
       }
-      const data = await askPlanner(
+      const data = await inspectRequest(
         'projects/' + project.id + '/refine',
         {
           goal: quick && action === 'chat' ? '' : goal.trim(),
@@ -280,7 +245,7 @@ export function Objective({
             <MessagesSquare />
             <h2>Talk through a change</h2>
             <p>
-              {hosted || agent === 'Codex' || agent === 'Claude Code'
+              {checkout
                 ? 'Chat can inspect the repository and run tools in a disposable checkout. Start the task when you’re ready to make changes.'
                 : 'Ask a question, explore an idea, or describe a task and start it right away.'}
             </p>
@@ -307,7 +272,7 @@ export function Objective({
           <div className="between">
             <span role="status">
               {busy === 'preview'
-                ? 'Running local checks and capturing both views…'
+                ? 'Running checks and capturing both views…'
                 : hosted
                   ? `Waiting for ${agent} to inspect the repository…`
                   : 'Examining the project…'}
@@ -553,9 +518,11 @@ export function Objective({
                 </label>
               </div>
               <p>
-                Preview stays local until you share it. Sharing includes these views in chat,
-                interviews, drafts and this build. A separate review may compare verified before and
-                after screenshots and use one more call.
+                {hosted
+                  ? 'This private preview expires in 15 minutes.'
+                  : 'Preview stays local until you share it.'}{' '}
+                Sharing includes these views in chat, interviews, drafts and this build. A separate
+                review may compare verified before and after screenshots and use one more call.
               </p>
               {screenshot && <input type="hidden" name="screenshot" value={screenshot} />}
             </div>

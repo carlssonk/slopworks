@@ -1,4 +1,4 @@
-import { discoveryInputs, localQuery, selectedRepos } from './links.ts'
+import { selectedRepos } from './links.ts'
 import { localPins } from './multi.ts'
 import {
   repoNames,
@@ -12,9 +12,8 @@ import { dismissGroup } from './backlog.ts'
 import { measured } from './meter.ts'
 import type { Checkout } from './native.ts'
 import { askDiscovery, codex, subscriptionBuilder, type Builder } from './builder.ts'
-import { rotateSources } from './source-scope.ts'
-import { projectContext } from './project-map.ts'
-import { checkSnapshotCapacity, clean, guidance, validateProject } from './git.ts'
+import { discoverySources } from './discovery.ts'
+import { checkSnapshotCapacity, clean, validateProject } from './git.ts'
 import {
   access,
   type Settings,
@@ -25,7 +24,8 @@ import {
   planCommand,
   reviewBudgetUsed,
   discovery,
-  discoveryRequirements,
+  scheduledInput,
+  selectIdea,
   firstDue,
   newSession,
   scopeProject,
@@ -56,42 +56,24 @@ async function discover(
   agent: Builder,
   signal: AbortSignal,
 ) {
-  const scope =
-    plan.mode === 'wildcard' ? { ...p, editable: rotateSources(p.editable, session) } : p
-  if (p.linked?.length) {
-    const checkouts: Checkout[] = []
-    const inputs = discoveryInputs(
-      repoNames(p).map((repo) => {
-        const { base } = clean(repo.path)
-        checkSnapshotCapacity(validateProject(repo, base))
-        checkouts.push({ path: repo.path, start: base, key: repo.key })
-        const project =
-          plan.mode === 'wildcard'
-            ? { ...repo, editable: rotateSources(repo.editable, session) }
-            : repo
-        return {
-          repo,
-          ...projectContext(project, base, localQuery(repo.key, plan.goal)),
-          guidance: guidance(repo, base),
-        }
-      }),
-      plan.goal,
-    )
-    const request = discovery(store.state, plan, p, inputs.files, inputs.guides, inputs.references)
-    const raw = await askDiscovery(agent, request.prompt, signal, checkouts)
-    signal.throwIfAborted()
-    return request.parse(raw)
-  }
-  const { editable: files, readOnly } = projectContext(scope, base, plan.goal)
-  const request = discovery(
-    store.state,
-    plan,
+  const linked = p.linked?.length
+    ? repoNames(p).map((repo) => ({ repo, base: clean(repo.path).base }))
+    : undefined
+  const checkouts: Checkout[] = linked?.map(({ repo, base }) => ({
+    path: repo.path,
+    start: base,
+    key: repo.key,
+    readOnly: repo.readOnly,
+  })) ?? [{ path: p.path, start: base }]
+  const inputs = discoverySources(
     p,
-    files,
-    guidance(p, base),
-    p.contextFiles?.length ? readOnly : undefined,
+    base,
+    plan.goal,
+    plan.mode === 'wildcard' ? session : undefined,
+    linked,
   )
-  const raw = await askDiscovery(agent, request.prompt, signal, [{ path: p.path, start: base }])
+  const request = discovery(store.state, plan, p, inputs)
+  const raw = await askDiscovery(agent, request.prompt, signal, checkouts)
   signal.throwIfAborted()
   return request.parse(raw)
 }
@@ -114,7 +96,7 @@ export class Autonomy {
   }
   get connection(): Settings['connection'] | undefined {
     const { builder, state } = this.store
-    if (builder === codex) return state.localAgent
+    if (builder === codex) return state.localAgent ?? 'Codex CLI'
     return builder.ask ? 'External agent' : undefined
   }
   get data() {
@@ -276,7 +258,9 @@ export class Autonomy {
             throw Error('Project or preferences changed during the session.')
         }
         const upstream =
-          store.builder === codex ? subscriptionBuilder(store.state.localAgent!) : store.builder
+          store.builder === codex && store.state.localAgent
+            ? subscriptionBuilder(store.state.localAgent)
+            : store.builder
         const reserve = (retry: boolean) => {
           check()
           reserveCall(plan, session, retry)
@@ -300,8 +284,7 @@ export class Autonomy {
             ),
           )
           check()
-          selected = finding.ideas.find((i) => !i.reason)
-          for (const i of finding.ideas) if (!i.reason) i.reason = 'Deferred for another session.'
+          selected = selectIdea(finding)
           if (!selected) continue
           if (plan.calls - session.calls < 2) {
             finding.note = 'Too few calls left to build and verify.'
@@ -315,29 +298,16 @@ export class Autonomy {
         session.reason = 'Building in ' + p.name
         session.objectives++
         release()
-        const run = store.start(
-          p.id,
-          selected?.goal ?? plan.goal,
-          '',
-          undefined,
-          undefined,
-          selected
-            ? {
-                defect: plan.mode === 'wildcard' && selected.kind === 'fix' ? true : undefined,
-                autonomous: {
-                  session: session.id,
-                  requirements: discoveryRequirements(selected),
-                  preferences: plan.inputs.includes('preferences'),
-                },
-              }
-            : {
-                scheduledSession: session.id,
-                effort: 'auto',
-                version: scope.version,
-                repositories: plan.repositories,
-                evidence: plan.evidence,
-              },
+        const { goal, criteria, ...options } = scheduledInput(
+          plan,
+          session,
+          scope.version,
+          selected,
         )
+        const run = store.start(p.id, goal, criteria, undefined, undefined, {
+          ...options,
+          repositories: plan.repositories,
+        })
         if (selected) {
           run.discoveryFile = selected.file
           selected.run = run.id

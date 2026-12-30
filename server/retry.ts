@@ -65,6 +65,7 @@ export function retryContext(
     attempt: (failed.attempt ?? 1) + 1,
     saved,
     requirements,
+    investigated: saved ? failed.investigated : undefined,
     proposal: saved ? failed.proposal : undefined,
     native: saved ? failed.native : undefined,
     sceneModule: saved ? failed.sceneModule : undefined,

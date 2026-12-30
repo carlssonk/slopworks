@@ -1,5 +1,6 @@
 import { visibilityOnly } from '../src/effort.ts'
 import { z } from 'zod'
+import { opinionVerdict as verdict } from './inspection.ts'
 import { type Project, type Run } from '../src/model.ts'
 import { originalImage, type Builder } from './builder.ts'
 import { projectContext } from './project-map.ts'
@@ -17,12 +18,6 @@ import {
 } from './planning.ts'
 export { evidence, refineRequest, parseRefinement } from './planning.ts'
 
-const line = z.string().trim().min(1).max(320)
-const verdict = z.strictObject({
-  verdict: z.enum(['clear', 'concern']),
-  finding: line,
-  check: line,
-})
 const reviewSchema = responseSchema(verdict)
 const pictured = verdict.extend({ code: z.string() })
 const picturedSchema = responseSchema(pictured)
@@ -40,14 +35,23 @@ export async function refine(
   const context = native
     ? undefined
     : projectContext(p, base, [input.message, input.goal].filter(Boolean).join('\n'))
-  const prompt = planningPrompt(
-    p,
-    input,
-    preferences,
-    guidance(p, base),
-    context,
-    image ? originalImage : '',
-  )
+  const history = [...(input.history ?? [])]
+  const guides = guidance(p, base)
+  let prompt: string
+  do {
+    prompt = planningPrompt(
+      p,
+      { ...input, history },
+      preferences,
+      guides,
+      context,
+      image ? originalImage : '',
+    )
+    if (prompt.length <= 199500) break
+    if (!history.length)
+      throw Error('The planning request is too long. Shorten the message or evidence.')
+    history.shift()
+  } while (true)
   const raw = await ask(
     prompt,
     signal,

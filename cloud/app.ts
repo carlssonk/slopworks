@@ -1,19 +1,35 @@
-import { beginPlanning, canInspect, checkPlanning, finishPlanning } from './planning.ts'
-import { evidence as taskEvidence } from '../server/planning.ts'
-import { verification } from '../server/evidence-schema.ts'
-import { hasMedia, hasVideo } from '../src/verification.ts'
+import { hostedCapabilities, personalAccess } from './capabilities.ts'
+import {
+  beginInspection,
+  checkPlanning,
+  freshInspection,
+  finishInspection,
+  subject,
+  previewFor,
+  previewKey,
+  originalKey,
+  reviewerTarget,
+  type Planning,
+} from './planning.ts'
+import { opinionSubject, opinionVerdict, type InspectionRequest } from '../server/inspection.ts'
+import {
+  directTask,
+  retryInput,
+  assertScope,
+  revisionInput,
+  checkFeedback,
+  checkReview,
+  interrupted,
+  recordReviewTime,
+  approved,
+  rejectReview,
+  delivered,
+} from '../server/tasks.ts'
+import { proposal, verification } from '../server/evidence-schema.ts'
+import { hasMedia } from '../src/verification.ts'
 import { permitted } from '../src/model.ts'
 import { remoteHead, remotePins, remoteStatus } from './links.ts'
-import {
-  branchStatus,
-  membership,
-  modify,
-  retainLinks,
-  selection,
-  pinned,
-  combinedDiff,
-  pendingPublication,
-} from '../server/links.ts'
+import { membership, modify, retainLinks, pinned, combinedDiff } from '../server/links.ts'
 import {
   advanceSessions,
   authorizedProject,
@@ -21,26 +37,16 @@ import {
   checkSession,
   changePlan,
   discovered,
-  discoveryPrompt,
+  discoverQuery,
+  discoveryRequest,
   reserved,
 } from './autonomy.ts'
 import { changeIdeas, linkIdea, promotion, recheckIdea } from '../server/backlog.ts'
 import { addReport } from './usage.ts'
-import { atReviewLimit, canSubmit, blocksDecision } from '../src/model.ts'
-import {
-  afterApproval,
-  checkDependency,
-  resolveDependencies,
-  refreshFailure,
-} from '../server/review-queue.ts'
+import { atReviewLimit } from '../src/model.ts'
+import { resolveDependencies } from '../server/review-queue.ts'
 import { followup, updateMemory } from '../server/memory.ts'
-import {
-  keepRegressions,
-  ownerProof,
-  pinProof,
-  regression,
-  rememberCheck,
-} from '../server/proof.ts'
+import { keepRegressions, regression } from '../server/proof.ts'
 import { updatePreferences } from '../server/preferences.ts'
 import { prepareVisual, finishVisual } from './visual.ts'
 import { assessVisual, repairDefect } from '../server/visual.ts'
@@ -48,6 +54,7 @@ import {
   workspacePartBytes,
   workspaceMaxParts,
   capturePair,
+  sceneSource,
   checkedChanges,
   reportSchema,
 } from '../server/repository.ts'
@@ -69,8 +76,8 @@ import type {
   DurableObjectNamespace,
   ReadableStream as WorkerStream,
 } from '@cloudflare/workers-types'
-import { busy, queued, viewsFor, type Run, type Project } from '../src/model.ts'
-import { connection, inspection, settings, objectiveGoal } from '../server/contract.ts'
+import { busy, queued, type Run, type Project } from '../src/model.ts'
+import { connection, inspection, settings } from '../server/contract.ts'
 import { configure, preview } from '../server/profile.ts'
 import {
   attach,
@@ -79,10 +86,19 @@ import {
   projectLists,
   preserveBuildProfiles,
 } from '../server/projects.ts'
-import { retryContext, dismiss } from '../server/retry.ts'
+import { dismiss } from '../server/retry.ts'
 import { decision } from '../server/decision.ts'
+import { discoverySourceSchema } from '../server/standing.ts'
 import { due, read, type Records } from './database.ts'
-import { captureFiles, bundle, evidence, evidenceKey, type Job, type Role } from './protocol.ts'
+import {
+  captureFiles,
+  sceneFiles,
+  bundle,
+  evidence,
+  evidenceKey,
+  type Job,
+  type Role,
+} from './protocol.ts'
 import {
   taskHeader,
   taskScope,
@@ -130,7 +146,7 @@ async function clearHandoffs(media: R2Bucket, jobs: Job[]) {
     await media.delete(keys).catch(() => console.warn('Could not clear private handoffs.'))
 }
 async function clearWorkspace(media: R2Bucket, job: Job, run: Run) {
-  if (run.discovering) await clearHandoffs(media, [job])
+  if (run.discovering || !busy(run)) await clearHandoffs(media, [job])
   if (job.role !== 'build' || (!run.repository && !run.native)) return
   if (job.upload) {
     await media
@@ -148,11 +164,6 @@ async function clearWorkspace(media: R2Bucket, job: Job, run: Run) {
       .delete(keys)
       .catch(() => console.warn('Could not remove temporary repository archive.'))
 }
-function checkRuntime(project: Project, env: Bindings) {
-  const runner = project.runner
-  if (runner && runner.kind !== 'cli' && runner.web && !env.SANDBOX)
-    throw new Error('App servers require a Cloudflare verifier.')
-}
 async function destroyRuntime(env: Bindings, job: Job) {
   if (!job.runtime || !env.SANDBOX) return
   await env.SANDBOX.getByName(job.runtime)
@@ -166,18 +177,39 @@ const result = z.strictObject({
   builderReport: reportSchema.optional(),
   agentCapture: z
     .strictObject({
-      id: z.literal('capture'),
-      label: z.literal('Agent capture'),
+      id: z.enum(['capture', 'agent']),
+      label: z.enum(['Agent capture', 'Agent scene']),
       width: z.number().int().min(1).max(4096),
       height: z.number().int().min(1).max(4096),
       video: z.literal(false),
     })
     .optional(),
+  challenge: z
+    .strictObject({
+      verdict: z.enum(['clear', 'concern', 'unavailable']),
+      finding: z.string().min(1).max(320),
+      check: z.string().min(1).max(320),
+    })
+    .optional(),
+  effort: z.enum(['standard', 'high']).optional(),
+  replanned: z.boolean().optional(),
+  investigated: z.boolean().optional(),
+  sceneModule: sceneSource.optional(),
+  proposal: proposal.optional(),
   feature: featureSchema.optional(),
   repaired: z.boolean().optional(),
   candidate: z.string().regex(/^[a-f0-9]{40}$/),
   diff: z.string().min(1).max(400000),
   checks: z.array(z.string().max(2500)).min(1).max(500),
+})
+const notes = result.pick({
+  candidate: true,
+  builderReport: true,
+  effort: true,
+  repaired: true,
+  investigated: true,
+  proposal: true,
+  sceneModule: true,
 })
 const rejected = () => new Error('This action is no longer available.')
 function find<T extends { id: string }>(items: T[], id: string) {
@@ -193,6 +225,11 @@ function updateSession(
   const session = run.sessions?.find((s) => s.task === taskId(job))
   if (session && (session.status === 'waiting' || session.status === 'generating'))
     session.status = status
+}
+function skipChallenge(run: Run, job: Job) {
+  updateSession(run, job, 'failed')
+  job.handoff = 'ready'
+  delete job.routineDigest
 }
 function probing(test?: Probe) {
   return !!test && ['waiting', 'generating'].includes(test.status) && test.deadline > Date.now()
@@ -210,36 +247,34 @@ function bundleKey(run: Run) {
 }
 function finishError(state: Records, job: Job, message: string) {
   const run = find(jobRuns(state), job.run)
-  if (job.role === 'build') run.endedAt = Date.now()
   updateSession(run, job, 'failed')
   delete run.dismissed
-  run.error = message
   const planning = state.planning?.find((item) => item.run.id === run.id)
   if (planning) {
-    delete planning.prompt
+    delete planning.request
     planning.expires = Date.now() + 5 * 60000
   }
   if (job.role === 'publish') {
+    // A publish acknowledgement may be lost after Git accepted the push.
+    // Keep the review open. Retrying compares the remote SHA.
     run.publicationFailures ??= []
     run.publicationFailures.push({ time: Date.now(), error: message })
-  }
-  // A publish acknowledgement may be lost after Git accepted the push.
-  // Never claim success on a timeout. Retrying compares the remote SHA.
-  run.status = job.role === 'publish' ? 'review' : 'failed'
-  refreshFailure(state, run)
+    run.status = 'review'
+    run.error = message
+  } else interrupted(state, run, 'failed', message)
   remove(state, job)
 }
 
 export function application({ source, authenticate }: Services) {
   const hasRoutine = (state: Records) => !!(source.routine || state.claudeTrigger)
-  function checkConnection(state: Records) {
+  function checkedSource(state: Records) {
     if (
       (state.target?.machine === 'routine' || state.reviewer?.machine === 'routine') &&
       probing(state.claudeProbe) &&
       state.claudeProbe?.pending
     )
       throw new Error('Wait for the Claude connection test or cancel it first.')
-    return hasRoutine(state)
+    return source
   }
   const app = new Hono<{ Bindings: Bindings; Variables: { user: User } }>()
   app.onError((e, c) =>
@@ -341,6 +376,8 @@ export function application({ source, authenticate }: Services) {
             handoff: 'ready',
             response: job.response,
             verificationRetry: true,
+            suppliedFiles: job.suppliedFiles,
+            investigation: job.investigation,
             machine: job.machine,
             stage: job.stage,
             requirements: job.requirements,
@@ -363,7 +400,13 @@ export function application({ source, authenticate }: Services) {
     const plans = current.state.planning
     if (plans?.some((item) => item.expires <= Date.now())) {
       current.state.planning = plans.filter((item) => item.expires > Date.now())
+      const expiredKeys = plans.flatMap((i) =>
+        i.kind === 'preview' && i.screenshot && !current.state.planning!.includes(i)
+          ? [previewKey(i.screenshot)]
+          : [],
+      )
       await current.save()
+      if (expiredKeys.length) await env.MEDIA.delete(expiredKeys)
       return read(db)
     }
     return current
@@ -386,7 +429,15 @@ export function application({ source, authenticate }: Services) {
       ...projectLists(state),
       preferences: state.preferences,
       memory: state.memory,
-      refinementAvailable: canInspect(state),
+      capabilities: hostedCapabilities(state, source),
+      refinementAvailable: hostedCapabilities(state, source).planning !== 'unavailable',
+      pendingOpinions:
+        state.planning?.flatMap((i) =>
+          i.opinion && i.run.status !== 'failed' ? [i.opinion.id] : [],
+        ) ?? [],
+      opinionAgents: (['Codex', 'Claude Code'] as const).filter((agent) =>
+        reviewerTarget(state, agent),
+      ),
       autonomyAvailable: true,
       autonomyConnection: state.target?.agent ?? 'Cloud agent',
       autonomy: {
@@ -470,21 +521,13 @@ export function application({ source, authenticate }: Services) {
         [key]: (await source.files(item.repo, item.rev.base, [file]))[file],
       })
     } else recheckIdea(proposed.idea, await source.files(p, base, [proposed.idea.file]))
-    const run: Run = {
-      ...proposed,
-      repositories,
-      id: crypto.randomUUID(),
-      time: Date.now(),
-      project: p.id,
-      branch,
-      base,
-      criteria: '',
-      revision: 1,
-      provider: 'Cloud agent',
-      status: 'queued',
-      recording: { kind: 'browser' },
-    }
-    enqueue(state, run, checkConnection(state))
+    const run = enqueue(
+      state,
+      p,
+      { repositories, base, branch },
+      { goal: proposed.goal, criteria: '', proposed },
+      checkedSource(state),
+    )
     linkIdea(plan.group, run.id)
     await schedule(c.env, state, save)
     return c.json({ id: run.id }, 202)
@@ -620,8 +663,7 @@ export function application({ source, authenticate }: Services) {
       }
       for (const run of jobRuns(state)) {
         if (run.status === 'queued' && run.target?.machine === m.id) {
-          run.status = 'failed'
-          run.error = 'Personal runner disconnected.'
+          interrupted(state, run, 'failed', 'Personal runner disconnected.')
         }
       }
       // Leave the selected target unavailable until explicitly replaced.
@@ -759,6 +801,8 @@ export function application({ source, authenticate }: Services) {
       reason?: string
       workspaceVersion?: number
       capture?: unknown
+      sceneModule?: unknown
+      proposal?: unknown
       report?: unknown
     }>()
     const review =
@@ -783,7 +827,10 @@ export function application({ source, authenticate }: Services) {
         })
       }
       if (!review.claimed || !['complete', 'failed'].includes(step)) throw rejected()
-      if (m) addReport(state, run, data.stats)
+      if (m) {
+        const inspection = state.planning?.find((i) => i.run.id === run.id)
+        addReport(state, inspection?.opinion ? subject(state, inspection)! : run, data.stats)
+      }
       if (m && step === 'failed' && (data.reason === 'limit' || data.reason === 'login'))
         m.paused = true
       const result =
@@ -802,27 +849,16 @@ export function application({ source, authenticate }: Services) {
           else {
             enqueue(
               state,
+              project,
+              { base: run.base, branch: run.branch },
               {
-                id: crypto.randomUUID(),
-                time: Date.now(),
-                project: run.project,
-                branch: run.branch,
-                base: run.base,
-                parent: run.id,
-                revision: run.revision + 1,
-                recording: run.recording,
                 goal: run.goal,
                 criteria: run.criteria,
+                parent: run,
                 feedback: run.feedback,
-                proof: run.proof,
-                defect: run.defect,
-                feature: run.feature,
-                requirements: run.feature?.requirements,
-                provider: run.provider,
-                status: 'queued',
                 visualRepair: defect,
               },
-              checkConnection(state),
+              checkedSource(state),
             )
           }
         } catch {
@@ -873,7 +909,10 @@ export function application({ source, authenticate }: Services) {
       })
     }
     if (job.handoff !== 'generating') throw rejected()
-    if (m) addReport(state, run, data.stats)
+    if (m) {
+      const inspection = state.planning?.find((i) => i.run.id === run.id)
+      addReport(state, inspection?.opinion ? subject(state, inspection)! : run, data.stats)
+    }
     if (step === 'complete') {
       const project = authorizedProject(state, source, run)
       let edits
@@ -897,6 +936,14 @@ export function application({ source, authenticate }: Services) {
                 edits: checkedChanges(project, data.edits, run.native),
                 report: reportSchema.parse(data.report),
                 capture: run.native ? capturePair.safeParse(data.capture).data : undefined,
+                sceneModule:
+                  run.native && !run.repositories && job.requirements?.[0]?.manual
+                    ? sceneSource.safeParse(data.sceneModule).data
+                    : undefined,
+                proposal:
+                  run.native && !run.repositories && project.agentChecks && job.stage === 'build'
+                    ? proposal.optional().parse(data.proposal)
+                    : undefined,
               }
             : checkedEdits(data.edits, scope(job, permitted(project, run.repositories)))
       }
@@ -908,21 +955,23 @@ export function application({ source, authenticate }: Services) {
     } else if (step === 'failed') {
       const reason = z.enum(['login', 'limit', 'stopped', 'failed']).parse(data.reason)
       if (m && (reason === 'limit' || reason === 'login')) m.paused = true
-      finishError(
-        state,
-        job,
-        routine
-          ? 'Claude Code cloud session failed. Check the routine.'
-          : {
-              login: 'Sign in on the personal runner, then resume it in Agents.',
-              limit: 'Usage limit reached. Resume the runner in Agents after the limit resets.',
-              stopped: 'Personal runner stopped.',
-              failed: 'Builder failed. Check the personal runner and retry.',
-            }[reason],
-      )
+      if (job.stage === 'challenge') skipChallenge(run, job)
+      else
+        finishError(
+          state,
+          job,
+          routine
+            ? 'Claude Code cloud session failed. Check the routine.'
+            : {
+                login: 'Sign in on the personal runner, then resume it in Agents.',
+                limit: 'Usage limit reached. Resume the runner in Agents after the limit resets.',
+                stopped: 'Personal runner stopped.',
+                failed: 'Builder failed. Check the personal runner and retry.',
+              }[reason],
+        )
     } else throw rejected()
     await schedule(c.env, state, save)
-    if (step === 'failed' && run.discovering) await clearWorkspace(c.env.MEDIA, job, run)
+    if (step === 'failed' && !state.jobs.includes(job)) await clearWorkspace(c.env.MEDIA, job, run)
     else if (workspace)
       await c.env.MEDIA.delete(workspace).catch(() =>
         console.warn('Could not remove temporary repository archive.'),
@@ -940,7 +989,6 @@ export function application({ source, authenticate }: Services) {
     const { path, profile, base } = connection.parse(await c.req.json())
     const p = configure(await source.inspect(path), crypto.randomUUID(), profile, base)
     const { state, save } = await load(c.env)
-    checkRuntime(p, c.env)
     attach(state, p)
     await save()
     return c.json(p)
@@ -957,7 +1005,6 @@ export function application({ source, authenticate }: Services) {
             input.base,
           )
         : undefined
-    if (fresh) checkRuntime(fresh, c.env)
     const { state, save } = await load(c.env)
     const next = modify(state, id, input, reserved(state, id), fresh)
     await save()
@@ -1002,7 +1049,6 @@ export function application({ source, authenticate }: Services) {
       state.runs.some((r) => r.project === p.id && busy(r) && r.autonomy)
     )
       throw new Error('Finish this project’s automated session before editing its settings.')
-    checkRuntime(updated, c.env)
     keepRegressions(updated, p, keep)
     if (initial.version !== p.version) throw Error('Project settings changed.')
     updated.taskLimit = taskLimit ?? p.taskLimit
@@ -1019,16 +1065,41 @@ export function application({ source, authenticate }: Services) {
     wake = false,
   ) {
     if (resolveDependencies(state)) changed = true
-    if (advanceReviews(state, hasRoutine(state))) changed = true
+    if (advanceReviews(state, source)) changed = true
     if (await advanceSessions(state, source, wake)) changed = true
+    // Decisions supersede advisory calls immediately, including from another tab.
+    // Release their slot in the same transaction that queues the new revision.
+    for (const item of state.planning ?? []) {
+      if (!item.opinion || item.run.status === 'failed') continue
+      try {
+        subject(state, item)
+      } catch {
+        const job = state.jobs.find((j) => j.run === item.run.id)
+        if (job) {
+          remove(state, job)
+          ;(state.discard ??= []).push(job)
+        }
+        delete item.request
+        delete item.answer
+        item.run.status = 'failed'
+        item.run.error = 'This review has changed. Reopen Checks.'
+        item.expires = Date.now() + 5 * 60000
+        changed = true
+      }
+    }
     const { starts } = await reserve(state, source.backend === 'Sandbox')
     if (state.planning?.some((item) => queued(item.run)))
-      throw Error('All runner slots are busy. Try chat again when a slot is free.')
+      throw Error('All runner slots are busy. Try again when a slot is free.')
     if (!changed && !starts.length) return
     await save()
     // A stopped session invalidates every callback with the same D1 write.
     // Wait for that write before deleting the private inputs of its tasks.
     if (state.discard?.length) await clearHandoffs(env.MEDIA, state.discard)
+    const retired = state.originals?.filter((run) => !busy(run)).map((run) => originalKey(run.id))
+    if (retired?.length)
+      await env.MEDIA.delete(retired).catch(() =>
+        console.warn('Could not remove temporary previews.'),
+      )
     // Only the writer that won the version check can dispatch a reservation.
     await Promise.all(
       starts.map(({ job, repo, personal, secret }) => dispatch(env, job, repo, personal, secret)),
@@ -1071,58 +1142,89 @@ export function application({ source, authenticate }: Services) {
       })
     }
   }
-  app.post('/api/projects/:id/refine', async (c) => {
-    const body = await c.req.json()
-    return retryConflict(async () => {
-      const { state, save } = await load(c.env)
-      checkConnection(state)
-      const item = await beginPlanning(state, source, c.req.param('id'), body)
-      await schedule(c.env, state, save)
-      return c.json({ ticket: item.run.id }, 202)
-    })
-  })
-  app.post('/api/projects/:id/refine/:ticket', async (c) => {
+  app.on(
+    'POST',
+    [
+      '/api/projects/:id/refine',
+      '/api/projects/:id/preview',
+      '/api/projects/:id/context',
+      '/api/projects/discover',
+      '/api/projects/test',
+      '/api/runs/:id/opinion',
+    ],
+    async (c) => {
+      const body = await c.req.json()
+      const kind = c.req.path.split('/').at(-1) as Planning['kind']
+      return retryConflict(async () => {
+        const { state, save } = await load(c.env)
+        if (kind === 'refine') checkedSource(state)
+        const item = await beginInspection(state, source, kind, c.req.param('id') ?? '', body)
+        await schedule(c.env, state, save)
+        return c.json({ ticket: item.run.id }, 202)
+      })
+    },
+  )
+  app.on('POST', ['/api/inspections/:ticket', '/api/projects/:id/refine/:ticket'], async (c) => {
     const { cancel } = z.strictObject({ cancel: z.boolean().optional() }).parse(await c.req.json())
     const { id, ticket } = c.req.param()
     return retryConflict(async () => {
       const { state, save } = await load(c.env)
-      const item = state.planning?.find((item) => item.run.id === ticket && item.run.project === id)
-      if (!item) return c.json({ error: 'Planning request expired. Please try again.' }, 404)
+      const item = state.planning?.find(
+        (item) =>
+          item.run.id === ticket && (!id || (item.run.project === id && item.kind === 'refine')),
+      )
+      if (!item) return c.json({ error: 'Inspection expired. Please try again.' }, 404)
       const job = state.jobs.find((job) => job.run === ticket)
       if (!cancel && job) return c.json({ ticket }, 202)
       if (job) remove(state, job)
-      state.planning = state.planning!.filter((other) => other !== item)
+      let error: string | undefined
+      let answer = item.answer
+      if (!cancel && answer) {
+        try {
+          await freshInspection(state, source, item)
+          const review = subject(state, item)
+          if (review && item.opinion) {
+            const verdict = opinionVerdict.parse(answer)
+            review.secondOpinion = { ...item.opinion.input, ...verdict }
+            answer = review.secondOpinion
+          }
+        } catch (e) {
+          error = (e as Error).message
+        }
+      }
+      const discard = cancel || error || !answer || item.kind !== 'preview'
+      if (discard) state.planning = state.planning!.filter((entry) => entry !== item)
       await schedule(c.env, state, save)
-      if (job) await clearWorkspace(c.env.MEDIA, job, item.run)
+      if (job)
+        await Promise.all([clearWorkspace(c.env.MEDIA, job, item.run), destroyRuntime(c.env, job)])
+      if (discard && item.kind === 'preview' && item.screenshot)
+        await c.env.MEDIA.delete(previewKey(item.screenshot))
       if (cancel) return c.json({ ok: true })
-      if (!item.answer)
-        return c.json({ error: item.run.error ?? 'Planning stopped. Please retry.' }, 400)
-      checkPlanning(state, source, item)
-      if ((await source.head(connected(state, id))) !== item.run.base)
-        throw Error('The project changed. Ask again for a fresh reply.')
-      return c.json({ ...item.answer, base: item.run.base })
+      if (error || !answer)
+        return c.json(
+          { error: error ?? item.run.error ?? 'Inspection stopped. Please retry.' },
+          400,
+        )
+      return c.json(item.kind === 'opinion' ? answer : { ...answer, base: item.run.base })
+    })
+  })
+  app.get('/api/projects/:id/preview/:token', async (c) => {
+    const { state } = await load(c.env)
+    const { id, token } = c.req.param()
+    previewFor(state, source, token, connected(state, id))
+    const image = await c.env.MEDIA.get(previewKey(token))
+    if (!image) return c.notFound()
+    return c.body(image.body as unknown as ReadableStream, 200, {
+      'Content-Type': 'image/png',
+      'Cache-Control': 'private, no-store',
     })
   })
   app.post('/api/runs', async (c) => {
-    const data = z
-      .strictObject({
-        project: z.string(),
-        waitFor: z.uuid().optional(),
-        repositories: selection,
-        version: z.string().optional(),
-        proof: ownerProof.optional(),
-        evidence: taskEvidence.optional(),
-        defect: z.boolean().optional(),
-        goal: objectiveGoal,
-        criteria: z.string().trim().max(120).default(''),
-      })
-      .parse(await c.req.json())
+    const data = directTask(await c.req.json())
     const initial = await load(c.env)
     const project = connected(initial.state, data.project)
-    if (data.version && data.version !== (project.version ?? project.id))
-      throw Error('Project settings changed. Reopen this task.')
+    assertScope(project, undefined, data.version)
     const repositories = await remotePins(source, project, data.repositories)
-    if (repositories && data.proof) throw Error('Owner checks require a single repository.')
     const base = repositories?.[0].base ?? (await source.head(project))
     return retryConflict(async () => {
       const { state, save } = await read(c.env.DB)
@@ -1135,28 +1237,31 @@ export function application({ source, authenticate }: Services) {
         initial.state.timeout !== state.timeout
       )
         throw new Error('Settings changed. Review them before starting.')
-      if (reserved(state, p.id) || !canSubmit(state, p))
-        throw new Error('This project already has a job in progress.')
-      if (atReviewLimit(state, p.id)) throw new Error('Resolve the pending review first.')
-      const run: Run = {
-        ...data,
-        repositories,
-        defect: p.runner?.kind === 'browser' ? data.defect : undefined,
-        id: crypto.randomUUID(),
-        time: Date.now(),
-        branch: repositories?.[0].branch ?? p.github!.branch,
-        base,
-        revision: 1,
-        provider: 'Cloud agent',
-        status: 'building',
-        recording: p.runner
-          ? { kind: p.runner.kind, seed: p.runner.kind === 'game' ? p.runner.seed : undefined }
-          : undefined,
+      if (reserved(state, p.id)) throw Error('This project already has a job in progress.')
+      const preview = data.screenshot
+        ? previewFor(state, source, data.screenshot, p, base)
+        : undefined
+      const run = enqueue(
+        state,
+        p,
+        { repositories, branch: repositories?.[0].branch ?? p.github!.branch, base },
+        data,
+        checkedSource(state),
+      )
+      if (preview?.screenshot) {
+        const image = await c.env.MEDIA.get(previewKey(preview.screenshot))
+        if (!image) throw Error('Preview the app again.')
+        await c.env.MEDIA.put(originalKey(run.id), image.body)
+        run.screenshots = true
+        state.planning = state.planning!.filter((entry) => entry !== preview)
       }
-      checkDependency(state, run)
-      pinProof(p, run, data.proof)
-      enqueue(state, run, checkConnection(state))
-      await schedule(c.env, state, save)
+      try {
+        await schedule(c.env, state, save)
+      } catch (error) {
+        if (preview) await c.env.MEDIA.delete(originalKey(run.id))
+        throw error
+      }
+      if (preview?.screenshot) await c.env.MEDIA.delete(previewKey(preview.screenshot))
       return c.json({ id: run.id, status: run.status }, 202)
     })
   })
@@ -1190,15 +1295,7 @@ export function application({ source, authenticate }: Services) {
       const run = find(state.runs, c.req.param('id'))
       if (reserved(state, run.project)) throw Error('Project reserved by a discovery session.')
       const p = connected(state, run.project)
-      const mark = region ?? moment
-      if (
-        mark &&
-        (action !== 'redirect' ||
-          !hasMedia(run) ||
-          !viewsFor(run.recording?.kind).includes(mark.device) ||
-          (moment && (!hasVideo(run) || region)))
-      )
-        throw new Error('Invalid feedback selection.')
+      checkFeedback(action, region, moment)
       const job = state.jobs.find((j) => j.run === run.id)
       if (action === 'dismiss') {
         dismiss(run)
@@ -1206,17 +1303,8 @@ export function application({ source, authenticate }: Services) {
         return c.json({ ok: true })
       }
       if (action === 'retry') {
-        if (run.autonomy) throw Error('Create a new session or start a Direct task.')
-        if (
-          !edit &&
-          !run.refresh &&
-          !run.rerecord &&
-          (run.target?.agent !== state.target?.agent ||
-            run.target?.machine !== state.target?.machine)
-        )
-          throw new Error('Builder changed. Use Edit & retry with the current builder.')
-        if ((p.linked?.length || run.repositories) && run.profileVersion !== (p.version ?? p.id))
-          throw Error('Repository permissions have changed. Start a new task.')
+        const request = retryInput(run, parentRun(state, run), edit)
+        assertScope(p, run)
         const repositories = await remotePins(
           source,
           p,
@@ -1224,29 +1312,15 @@ export function application({ source, authenticate }: Services) {
         )
         const base = repositories?.[0].base ?? (await source.head(p))
         const branch = repositories?.[0].branch ?? p.github!.branch
-        const context = retryContext(state.runs, run, p, base, branch, edit)
-        if (context.saved && !(await c.env.MEDIA.head(bundleKey(run))))
+        const next = enqueue(
+          state,
+          p,
+          { repositories, base, branch },
+          request,
+          run.refresh ? source : checkedSource(state),
+        )
+        if (next.saved && !(await c.env.MEDIA.head(bundleKey(run))))
           throw new Error('Saved candidate expired. Use Edit & retry to rebuild.')
-        const next: Run = {
-          ...context,
-          repositories,
-          id: crypto.randomUUID(),
-          time: Date.now(),
-          project: p.id,
-          branch,
-          base,
-          provider: run.provider,
-          revision: run.revision,
-          status: 'queued',
-          recording: p.runner
-            ? { kind: p.runner.kind, seed: p.runner.kind === 'game' ? p.runner.seed : undefined }
-            : undefined,
-        }
-        if (!edit) {
-          next.defect = run.defect
-          pinProof(p, next, run.proof)
-        }
-        enqueue(state, next, next.refresh ? false : checkConnection(state))
         await schedule(c.env, state, save)
         return c.json({ id: next.id, status: next.status }, 202)
       }
@@ -1264,11 +1338,12 @@ export function application({ source, authenticate }: Services) {
           return c.json({ ok: true })
         }
         if (queued(run)) {
-          run.status = run.status === 'publishQueued' ? 'review' : 'cancelled'
+          if (run.status === 'publishQueued') run.status = 'review'
+          else interrupted(state, run, 'cancelled', 'Stopped by you.')
           delete run.saveRegression
         } else {
           if (!job || job.role !== 'build') throw rejected()
-          run.status = 'cancelled'
+          interrupted(state, run, 'cancelled', 'Stopped by you.')
           updateSession(run, job, 'stopped')
           remove(state, job)
         }
@@ -1276,21 +1351,10 @@ export function application({ source, authenticate }: Services) {
         if (job)
           await Promise.all([clearWorkspace(c.env.MEDIA, job, run), destroyRuntime(c.env, job)])
       } else {
-        if (
-          state.runs.some((other) => other.project === p.id && blocksDecision(other, action)) ||
-          run.status !== 'review' ||
-          !run.candidate ||
-          !run.checks?.length
-        )
-          throw rejected()
+        checkReview(state, run, action, saveCheck)
+        if (!run.candidate || !run.checks?.length) throw rejected()
         const selected = run
-        if (
-          run.repositories &&
-          (saveCheck || action === 'rerecord' || (pendingPublication(run) && action !== 'approve'))
-        )
-          throw Error('This action is unavailable for a linked review.')
-        if (['approve', 'reject', 'redirect', 'refresh', 'rerecord'].includes(action) && reviewMs)
-          run.reviewMs = (run.reviewMs ?? 0) + reviewMs
+        recordReviewTime(run, reviewMs)
         if (action === 'approve') {
           run.saveRegression = saveCheck ? regression(p, selected) : undefined
           delete run.autoVisualRepair
@@ -1299,12 +1363,7 @@ export function application({ source, authenticate }: Services) {
           delete run.dismissed
           const sha = await remoteHead(source, p, run)
           if (sha === selected.candidate) {
-            run.status = 'approved'
-            run.decided = Date.now()
-            if (run.saveRegression) rememberCheck(state, p, run.saveRegression)
-            delete run.saveRegression
-            delete run.error
-            afterApproval(state, run)
+            approved(state, p, run)
             await schedule(c.env, state, save)
           } else {
             if (sha !== run.base)
@@ -1313,60 +1372,23 @@ export function application({ source, authenticate }: Services) {
             delete run.error
             await schedule(c.env, state, save)
           }
-        } else if (action !== 'refresh' && action !== 'rerecord' && !reason)
-          throw new Error('A reason is required.')
-        else if (action === 'reject') {
-          run.status = 'rejected'
-          run.decided = Date.now()
-          run.reason = reason
+        } else if (action === 'reject') {
+          rejectReview(run, reason)
           await schedule(c.env, state, save)
         } else {
-          const refresh = action === 'refresh'
-          const rerecord = action === 'rerecord'
-          if (
-            rerecord &&
-            (p.runner?.kind !== 'browser' || !selected.checks?.length || !selected.candidate)
-          )
-            throw rejected()
           const repositories = await remotePins(
             source,
             p,
             run.repositories?.map((r) => r.id),
           )
           const base = repositories?.[0].base ?? (await source.head(p))
-          const status = repositories ? branchStatus(run, repositories) : undefined
-          if (status?.applied) throw Error('Finish publication before changing this review.')
-          if (
-            refresh &&
-            (status ? !status.changed.length : base === run.base || base === selected.candidate)
+          enqueue(
+            state,
+            p,
+            { repositories, base, branch: repositories?.[0].branch ?? p.github!.branch },
+            revisionInput(run, action, reason, region, moment),
+            action === 'refresh' ? source : checkedSource(state),
           )
-            throw new Error('No branch update is available for this review.')
-          if (!refresh && (status ? status.changed.length > 0 : base !== run.base))
-            throw new Error('Branch changed. Open Approve to update this review.')
-          const { branch, criteria, project, goal, provider, recording } = selected
-          const next: Run = {
-            repositories,
-            branch,
-            base,
-            criteria,
-            project,
-            goal,
-            provider,
-            recording,
-            id: crypto.randomUUID(),
-            time: Date.now(),
-            status: 'building',
-            parent: run.id,
-            revision: run.revision + 1,
-            region,
-            moment,
-            refresh,
-            rerecord,
-            feedback: rerecord ? run.feedback : refresh ? undefined : reason,
-          }
-          next.defect = selected.defect
-          pinProof(p, next, selected.proof)
-          enqueue(state, next, refresh ? false : checkConnection(state))
           await schedule(c.env, state, save)
         }
       }
@@ -1423,22 +1445,29 @@ export function application({ source, authenticate }: Services) {
     // A claim can fail before the sandbox has credentials for its subsequent
     // callbacks. Close stale work here so no reservation lingers until expiry.
     let project: Project
-    let discovery: string | undefined
+    let discovery: ReturnType<typeof discoverQuery> | undefined
+    let inspection: InspectionRequest | undefined
+    let review: Run | undefined
     const planning = state.planning?.find((item) => item.run.id === run.id)
     try {
       project =
-        job.role === 'build' ? authorizedProject(state, source, run) : connected(state, run.project)
+        planning?.setup ??
+        (job.role === 'build'
+          ? authorizedProject(state, source, run)
+          : connected(state, run.project))
       if (planning && method === 'POST' && step !== 'failed') {
         checkPlanning(state, source, planning)
         if (step === 'claim' && !job.claimed) {
-          discovery = planning.prompt
-          delete planning.prompt
-          if (!discovery) throw rejected()
+          inspection = planning.request
+          delete planning.request
+          if (!inspection) throw rejected()
+          if (inspection.kind === 'opinion')
+            review = opinionSubject(subject(state, planning)!, inspection.input.screenshots)
         }
       }
       if (run.autonomy && job.role === 'build' && method === 'POST') {
         if (step === 'claim' && !job.claimed) {
-          if (run.discovering) discovery = await discoveryPrompt(state, source, run)
+          if (run.discovering) discovery = discoverQuery(state, run)
           await checkSession(state, source, run)
         } else if (step === 'verified' && job.claimed) await checkSession(state, source, run)
       }
@@ -1455,15 +1484,8 @@ export function application({ source, authenticate }: Services) {
       if (job.claimed) throw rejected()
       job.claimed = true
       if (discovery) {
-        job.discoveryDigest = await digest(discovery)
         const target = run.target
-        if (target && target.agent !== 'Codex Cloud') {
-          const capable =
-            target.machine === 'routine'
-              ? state.claudeProbe?.status === 'passed' && state.claudeProbe.inspect
-              : state.machines.some((m) => m.id === target.machine && m.native && m.inspect)
-          if (capable) run.native = true
-        }
+        if (target && personalAccess(state, target).inspect) run.native = true
       }
       if (job.role === 'build')
         job.deadline = Math.min(job.deadline, Date.now() + (job.timeout ?? state.timeout) * 60000)
@@ -1474,12 +1496,66 @@ export function application({ source, authenticate }: Services) {
         project,
         parent,
         discovery,
+        inspection,
+        runtime: c.env.SANDBOX ? 'container' : 'process',
+        review,
       })
     }
     if (!job.claimed) throw rejected()
     if (method === 'GET' && step === 'active') return c.json({ ok: true })
     if (
+      step === 'original.png' &&
+      method === 'GET' &&
+      job.role === 'build' &&
+      (run.screenshots || (planning?.kind === 'refine' && planning.screenshot))
+    ) {
+      const key = planning?.screenshot ? previewKey(planning.screenshot) : originalKey(run.id)
+      const image = await c.env.MEDIA.get(key)
+      if (!image) throw rejected()
+      return c.body(image.body as unknown as ReadableStream)
+    }
+    if (planning?.opinion?.input.screenshots && method === 'GET' && step.endsWith('.png')) {
+      const reviewed = subject(state, planning)!
+      if (!evidence(reviewed).includes(step)) throw rejected()
+      const image = await c.env.MEDIA.get(evidenceKey(reviewed, step))
+      if (!image) throw rejected()
+      return c.body(image.body as unknown as ReadableStream)
+    }
+    if (step === 'inspected' && method === 'POST' && planning) {
+      if (run.target && (job.stage !== 'discover' || job.handoff !== 'ready' || !job.response))
+        throw rejected()
+      const { result, stats } = z
+        .strictObject({ result: z.unknown(), stats: z.unknown().optional() })
+        .parse(await c.req.json())
+      if (!run.target) addReport(state, run, stats, job.requests ?? 0)
+      const image = finishInspection(planning, result)
+      if (image && planning.screenshot) {
+        const bytes = Uint8Array.from(atob(image), (c) => c.charCodeAt(0))
+        await c.env.MEDIA.put(previewKey(planning.screenshot), bytes)
+      }
+      remove(state, job)
+      await schedule(c.env, state, save)
+      await clearWorkspace(c.env.MEDIA, job, run)
+      return c.json({ ok: true })
+    }
+    if (
+      step === 'sources' &&
+      method === 'POST' &&
       run.discovering &&
+      run.autonomy &&
+      !job.discoveryDigest &&
+      !planning
+    ) {
+      const inputs = discoverySourceSchema.parse(await c.req.json())
+      const { prompt } = discoveryRequest(state, source, run, inputs)
+      job.sourceDigest = await digest(JSON.stringify(inputs))
+      job.discoveryDigest = await digest(prompt)
+      await save()
+      return c.json({ prompt })
+    }
+    if (
+      run.discovering &&
+      !(planning && planning.kind !== 'opinion' && step.startsWith('runtime-')) &&
       !['prepare', 'edits', 'discovered', 'failed', 'usage', 'workspace-discover'].includes(step)
     )
       throw rejected()
@@ -1494,19 +1570,18 @@ export function application({ source, authenticate }: Services) {
       await save()
       return c.json({ ok: true })
     }
-    if (step === 'discovered' && method === 'POST') {
-      const { raw, stats } = z
+    if (step === 'discovered' && method === 'POST' && !planning) {
+      const { raw, stats, inputs } = z
         .strictObject({
-          raw: z.string().max(planning ? 128000 : 16000),
+          inputs: discoverySourceSchema,
+          raw: z.string().max(16000),
           stats: z.unknown().optional(),
         })
         .parse(await c.req.json())
       if (!run.target) addReport(state, run, stats, job.requests ?? 0)
-      if (planning) {
-        if (job.stage !== 'discover' || job.handoff !== 'ready' || !job.response) throw rejected()
-        finishPlanning(planning, raw)
-        remove(state, job)
-      } else await discovered(state, source, job, run, raw)
+      if ((await digest(JSON.stringify(inputs))) !== job.sourceDigest) throw rejected()
+      await checkSession(state, source, run)
+      await discovered(state, source, job, run, raw, inputs)
       await schedule(c.env, state, save)
       await clearWorkspace(c.env.MEDIA, job, run)
       return c.json({ ok: true })
@@ -1675,21 +1750,38 @@ export function application({ source, authenticate }: Services) {
         if (!written) throw rejected()
         return c.json({ ok: true })
       }
+      if (method === 'POST' && step === 'skip-challenge' && job.stage === 'challenge') {
+        if (!job.response) {
+          skipChallenge(run, job)
+          await save()
+        }
+        return c.json({ ok: true })
+      }
       if (method === 'POST' && step === 'prepare') {
-        const { stage, requirements, prompt, image, editable } = z
+        const { stage, requirements, prompt, image, editable, effort } = z
           .strictObject({
-            stage: z.enum(['discover', 'criteria', 'build', 'plan', 'repair']).default('build'),
+            stage: z
+              .enum(['discover', 'criteria', 'build', 'plan', 'repair', 'challenge', 'investigate'])
+              .default('build'),
+            effort: z.enum(['standard', 'high']).optional(),
             requirements: acceptance.optional(),
             editable: z
               .array(z.string().max(400))
               .min(1)
-              .max(permitted(project, run.repositories).length)
+              .max(permitted(project, run.repositories).length + 2)
               .optional(),
             prompt: z.string().min(1).max(200000),
             image: z.string().max(12000000).optional(),
           })
           .parse(await c.req.json())
-        if (run.visualRepair && stage !== 'build') throw rejected()
+        if (
+          (run.visualRepair &&
+            stage !== 'build' &&
+            stage !== 'investigate' &&
+            stage !== 'challenge') ||
+          job.stage === 'challenge'
+        )
+          throw rejected()
         if (job.verificationRetry && stage === 'build' && run.status === 'building')
           return c.json({ ok: true })
         const browser = project.runner?.kind === 'browser' || !!run.repositories
@@ -1701,8 +1793,44 @@ export function application({ source, authenticate }: Services) {
             stage !== 'discover' ||
             !run.discovering ||
             job.handoff ||
-            image ||
-            (await digest(prompt)) !== job.discoveryDigest
+            (planning
+              ? (planning.kind !== 'refine' && planning.kind !== 'opinion') ||
+                !!image !== !!(planning.screenshot || planning.opinion?.input.screenshots)
+              : !!image || (await digest(prompt)) !== job.discoveryDigest)
+          )
+            throw rejected()
+        } else if (stage === 'investigate') {
+          if (
+            job.investigation ||
+            (job.stage !== 'build' && job.stage !== 'repair') ||
+            !job.suppliedFiles?.includes('@investigate') ||
+            !job.response ||
+            requirements ||
+            editable ||
+            image
+          )
+            throw rejected()
+          const prior = await c.env.MEDIA.get(job.response)
+          const reply = prior && (await prior.json<Record<string, string>>())
+          if (!reply || !reply['@investigate'] || Object.keys(reply).length !== 1) throw rejected()
+          job.investigation = job.stage
+          run.investigated = true
+          delete job.verificationRetry
+        } else if (job.stage === 'investigate') {
+          if (
+            stage !== job.investigation ||
+            !editable ||
+            (stage === 'build' && JSON.stringify(job.requirements) !== JSON.stringify(requirements))
+          )
+            throw rejected()
+        } else if (stage === 'challenge') {
+          if (
+            run.refresh ||
+            run.rerecord ||
+            !job.handoff ||
+            run.status !== 'verifying' ||
+            requirements ||
+            editable
           )
             throw rejected()
         } else if (stage === 'criteria') {
@@ -1728,11 +1856,14 @@ export function application({ source, authenticate }: Services) {
           if (stage === 'repair') {
             if (job.repaired || run.rerecord || run.resume === 'verification') throw rejected()
             job.repaired = true
+            if (run.autoEffort) run.effort = 'high'
           } else {
             if ((job.plans ?? 0) >= 2) throw rejected()
             job.plans = (job.plans ?? 0) + 1
+            if (job.plans > 1 && run.autoEffort) run.autoEffort.replanned = true
           }
         }
+        const previous = job.handoff ? { ...job } : undefined
         if (job.handoff) job.task = crypto.randomUUID()
         delete job.response
         delete job.routineDigest
@@ -1740,6 +1871,9 @@ export function application({ source, authenticate }: Services) {
         delete job.suppliedFiles
         if (editable) {
           const allowed = new Set(scope(job, permitted(project, run.repositories)))
+          if (run.effort === 'high' && !run.investigated) allowed.add('@investigate')
+          if (project.agentChecks && !run.repositories && stage === 'build')
+            allowed.add('@verification')
           if (
             run.repository ||
             run.native ||
@@ -1757,12 +1891,33 @@ export function application({ source, authenticate }: Services) {
           'handoffs/' + taskId(job) + '/input',
           JSON.stringify(
             archive
-              ? { prompt, image, workspace: true, inspect: run.discovering }
-              : { prompt, image, editable: scope(job, permitted(project, run.repositories)) },
+              ? {
+                  prompt,
+                  image,
+                  effort,
+                  workspace: true,
+                  inspect: run.discovering,
+                  scene:
+                    !run.repositories &&
+                    !!job.requirements?.[0]?.manual &&
+                    project.entry === 'index.html',
+                  agentChecks: !!project.agentChecks && !run.repositories && stage === 'build',
+                }
+              : {
+                  prompt,
+                  image,
+                  effort,
+                  editable: scope(job, permitted(project, run.repositories)),
+                },
           ),
         )
         job.handoff = 'waiting'
-        charge(state, run, stage === 'repair' || (stage === 'plan' && (job.plans ?? 0) > 1))
+        charge(
+          state,
+          planning?.opinion ? subject(state, planning)! : run,
+          (stage === 'repair' && previous?.stage !== 'investigate') ||
+            (stage === 'plan' && (job.plans ?? 0) > 1),
+        )
         const callback = run.target.machine === 'routine' ? randomToken() : undefined
         const task = taskId(job)
         if (callback) {
@@ -1771,6 +1926,7 @@ export function application({ source, authenticate }: Services) {
           run.sessions.push({ task, stage, status: 'waiting' })
         }
         await save()
+        if (previous) await clearHandoffs(c.env.MEDIA, [previous])
         if (callback) {
           // A D1 conflict after a successful launch must never start a second session.
           let session: string | undefined
@@ -1788,7 +1944,12 @@ export function application({ source, authenticate }: Services) {
                 (j) => j.id === job.id && taskId(j) === task && j.handoff === 'waiting',
               )
               if (!active) return
-              finishError(next.state, active, (e as Error).message)
+              if (active.stage === 'challenge')
+                skipChallenge(
+                  jobRuns(next.state).find((r) => r.id === active.run)!,
+                  active,
+                )
+              else finishError(next.state, active, (e as Error).message)
               await schedule(c.env, next.state, next.save)
               await clearWorkspace(c.env.MEDIA, active, run)
             })
@@ -1812,19 +1973,24 @@ export function application({ source, authenticate }: Services) {
         return c.json({ ok: true, task })
       }
       if (method === 'GET' && step === 'edits') {
+        if (!job.response && job.stage === 'challenge' && job.handoff === 'ready') return c.json({})
         if (!job.response) return c.body(null, 204)
         const output = await c.env.MEDIA.get(job.response)
         if (!output) throw rejected()
         if (!run.discovering && workspaceKey(job, run)) {
-          const { edits, report, capture } = await output.json<{
+          const { edits, report, capture, sceneModule, proposal } = await output.json<{
             edits: unknown
             report: unknown
             capture?: unknown
+            sceneModule?: unknown
+            proposal?: unknown
           }>()
           return c.json({
             edits: checkedChanges(project, edits, run.native),
             report: reportSchema.parse(report),
             capture,
+            sceneModule,
+            proposal,
           })
         }
         return c.json(
@@ -1849,7 +2015,15 @@ export function application({ source, authenticate }: Services) {
       const selected = run.visualRepair
         ? run.visualRepair.view + '-after.png'
         : mark && mark.device + '-after.' + (run.moment ? 'webm' : 'png')
-      if (!sourceRun || (step !== bundle && !(job.role === 'build' && step === selected)))
+      const matchedView =
+        run.rerecord &&
+        parent?.agentCapture &&
+        evidence(parent).includes(step) &&
+        step.startsWith('scene-')
+      if (
+        !sourceRun ||
+        (step !== bundle && !(job.role === 'build' && (step === selected || matchedView)))
+      )
         throw rejected()
       const file = await c.env.MEDIA.get(
         step === bundle ? bundleKey(sourceRun) : evidenceKey(sourceRun, step),
@@ -1913,9 +2087,38 @@ export function application({ source, authenticate }: Services) {
       return c.json({ ok: true })
     }
     const required = [bundle, ...evidence(run)]
-    if (run.native && !run.parent && !run.repositories && run.status === 'verifying')
+    if (
+      run.native &&
+      (!run.parent || (run.rerecord && parent?.agentCapture?.id === 'capture')) &&
+      !run.repositories &&
+      run.status === 'verifying'
+    )
       required.push(...captureFiles)
+    if (run.native && !run.repositories && run.status === 'verifying') required.push(...sceneFiles)
     const checkpoint = /^checkpoint-([0-9a-f]{40})$/.exec(step)?.[1]
+    if (method === 'POST' && step === 'candidate-notes') {
+      if (
+        job.role !== 'build' ||
+        run.status !== 'verifying' ||
+        run.refresh ||
+        run.rerecord ||
+        run.repositories ||
+        run.resume === 'verification' ||
+        (run.target && job.handoff !== 'ready')
+      )
+        throw rejected()
+      const fields = notes.parse(await c.req.json())
+      if (
+        (fields.proposal && !project.agentChecks) ||
+        (fields.sceneModule && (!run.native || !run.requirements?.[0]?.manual)) ||
+        (fields.builderReport && !run.native && !run.repository)
+      )
+        throw rejected()
+      // Keep notes pending until the matching immutable Git bundle is durable.
+      job.notes = fields
+      await save()
+      return c.json({ ok: true })
+    }
     if (method === 'PUT' && job.role === 'build' && (required.includes(step) || checkpoint)) {
       if (
         checkpoint &&
@@ -1924,6 +2127,7 @@ export function application({ source, authenticate }: Services) {
           run.rerecord ||
           run.resume === 'verification' ||
           checkpoint === run.base ||
+          (job.notes && job.notes.candidate !== checkpoint) ||
           (run.target && job.handoff !== 'ready'))
       )
         throw rejected()
@@ -1939,13 +2143,19 @@ export function application({ source, authenticate }: Services) {
       if (checkpoint) {
         // Immutable per candidate. A concurrent D1 writer may have won after
         // the R2 upload. A repeat can attach the same object without replacing it.
+        if (job.notes) {
+          const { candidate: _, ...fields } = job.notes
+          run.sceneModule = fields.sceneModule
+          Object.assign(run, fields)
+          delete job.notes
+        }
         if ((run.repository || run.native) && run.target) {
           const output = job.response && (await c.env.MEDIA.get(job.response))
           if (!output || !workspaceKey(job, run)) throw rejected()
           run.builderReport = reportSchema.parse((await output.json<{ report: unknown }>()).report)
         }
         run.saved = { source: run.id, sha: checkpoint }
-        run.repaired = job.repaired
+        run.repaired = job.repaired ?? run.repaired
         await save()
       }
       return c.json({ ok: true })
@@ -1953,14 +2163,19 @@ export function application({ source, authenticate }: Services) {
     if (method !== 'POST') throw rejected()
     let launch: Awaited<ReturnType<typeof prepareVisual>>
     if (step === 'failed') {
-      const { error, stats } = z
-        .object({ error: z.string().max(600), stats: z.unknown().optional() })
+      const { error, stats, replanned } = z
+        .object({
+          error: z.string().max(600),
+          stats: z.unknown().optional(),
+          replanned: z.boolean().optional(),
+        })
         .parse(await c.req.json())
       if (!run.target) addReport(state, run, stats, job.requests ?? 0)
+      if (replanned && run.autoEffort) run.autoEffort.replanned = true
       finishError(state, job, error)
     } else if (step === 'verified' && job.role === 'build' && run.status === 'verifying') {
       if (job.runtime) throw rejected()
-      const { sheet, stats, ...data } = result.parse(await c.req.json())
+      const { sheet, stats, replanned, ...data } = result.parse(await c.req.json())
       if (!run.target) addReport(state, run, stats, job.requests ?? 0)
       if (
         !run.native &&
@@ -1999,7 +2214,7 @@ export function application({ source, authenticate }: Services) {
         throw rejected()
       if (
         run.rerecord &&
-        (!data.feature ||
+        ((!data.feature && !run.requirements?.[0]?.startup && run.proof?.kind !== 'startup') ||
           data.candidate !== parent?.candidate ||
           data.diff !== parent.diff ||
           data.repaired)
@@ -2015,7 +2230,14 @@ export function application({ source, authenticate }: Services) {
       const submitted = { ...run, verification: data.verification, agentCapture: data.agentCapture }
       if (
         data.agentCapture &&
-        (!run.native || run.parent || run.repositories || !hasMedia(submitted))
+        (!run.native ||
+          run.repositories ||
+          !hasMedia(submitted) ||
+          (run.rerecord
+            ? JSON.stringify(parent?.agentCapture) !== JSON.stringify(data.agentCapture)
+            : data.agentCapture.id === 'capture'
+              ? run.parent || data.agentCapture.label !== 'Agent capture'
+              : !data.verification?.manual || data.agentCapture.label !== 'Agent scene'))
       )
         throw rejected()
       if (
@@ -2046,10 +2268,12 @@ export function application({ source, authenticate }: Services) {
           !(await c.env.MEDIA.head(name === bundle ? bundleKey(run) : evidenceKey(run, name)))?.size
         )
           throw new Error('Missing ' + name)
-      if (parent) parent.status = 'revised'
       if (job.requirements?.[0]?.manual) run.requirements = job.requirements
       else delete run.requirements
-      Object.assign(run, data, { status: 'review', delivered: Date.now() })
+      if (data.proposal && !project.agentChecks) throw rejected()
+      if (replanned && run.autoEffort) run.autoEffort.replanned = true
+      Object.assign(run, data)
+      delivered(run, parent)
       if (hasMedia(run)) launch = await prepareVisual(state, c.env.MEDIA, run, sheet)
       remove(state, job)
     } else if (
@@ -2072,11 +2296,7 @@ export function application({ source, authenticate }: Services) {
     } else if (step === 'published' && job.role === 'publish' && run.status === 'publishing') {
       if ((await remoteHead(source, project, run)) !== run.candidate)
         throw new Error('The approved commit is not the remote branch head.')
-      run.status = 'approved'
-      run.decided = Date.now()
-      if (run.saveRegression) rememberCheck(state, project, run.saveRegression)
-      delete run.saveRegression
-      afterApproval(state, run)
+      approved(state, project, run)
       remove(state, job)
     } else throw rejected()
     await schedule(c.env, state, save)
@@ -2106,7 +2326,7 @@ export function application({ source, authenticate }: Services) {
         await current.save()
       }).catch(() => console.warn('Could not update visual review session.'))
     }
-    if (step === 'failed')
+    if (step === 'failed' || step === 'verified')
       await Promise.all([clearWorkspace(c.env.MEDIA, job, run), destroyRuntime(c.env, job)])
     return c.json({ ok: true })
   })

@@ -232,14 +232,8 @@ function App() {
   }
   if (!state) return <p className="initial">{error || 'Opening Slopworks…'}</p>
   const { runs, cloud, preview } = state
-  const nativeBuilder = !state.cloud
-    ? state.agent === 'Claude Code' || state.agent === 'Codex'
-    : !state.target
-      ? true
-      : state.target.agent === 'Claude Code Cloud'
-        ? state.claude?.test?.native && state.claude.test.status === 'passed'
-        : state.target.agent !== 'Codex Cloud' &&
-          state.machines?.find((m) => m.id === state.target?.machine)?.native
+  const nativeBuilder = state.capabilities?.workspace === 'native'
+  const repositoryBuilder = nativeBuilder || state.capabilities?.workspace === 'snapshot'
   const agent = preview ? 'Sample agent' : (state.agent ?? 'Coding agent')
   const pending = runs.filter(busy)
   const running = pending.filter((r) => !queued(r))
@@ -268,6 +262,7 @@ function App() {
     if (run.status === 'building' && run.resume === 'verification') return 'Restoring candidate'
     if (run.visualRepair && run.status === 'building') return 'Repairing visuals'
     if (run.visualRepair && run.status === 'verifying') return 'Checking visual repair'
+    if (run.phase === 'investigate') return 'Investigating a question'
     if (run.phase === 'challenge') return 'Challenging result'
     if (run.phase === 'criteria') return 'Planning checks'
     if (run.phase === 'plan') return 'Planning demo'
@@ -346,7 +341,7 @@ function App() {
     setTaskId(crypto.randomUUID())
     setWhen('now')
     const key =
-      !preview && !plan && (!cloud || (state!.refinementAvailable && !destination.linked?.length))
+      !preview && !plan && state!.refinementAvailable && !destination.linked?.length
         ? 'slopworks.draft.' +
           JSON.stringify([
             destination.id,
@@ -1353,7 +1348,7 @@ function App() {
                     version: targetVersion,
                     ...(multi ? { repositories: scope } : {}),
                     goal: taskGoal,
-                    ...(assisted || (multi && !cloud && !preview)
+                    ...(assisted || (multi && !preview)
                       ? {
                           evidence: data.get('evidence'),
                           screenshot: data.get('screenshot') ?? undefined,
@@ -1369,6 +1364,7 @@ function App() {
             {actionable && assisted && (
               <Objective
                 hosted={!!cloud}
+                checkout={state.capabilities?.planning === 'checkout'}
                 key={[taskId, target, actionable.version, agent].join('/')}
                 project={actionable}
                 guidanceVersion={[
@@ -1458,8 +1454,8 @@ function App() {
                   {invalidTask && (
                     <p role="alert">
                       {!canSchedule
-                        ? 'Select a compatible builder in Agents to run task sessions.'
-                        : 'Explore and Autopilot require a linked project or a browser project with selected files and no custom server.'}
+                        ? 'Choose Codex or Claude Code in Agents, or configure a builder with planning support.'
+                        : 'Explore and Autopilot require a linked project or a browser project.'}
                     </p>
                   )}
                   {previous?.projects.some(
@@ -1506,7 +1502,7 @@ function App() {
                       </details>
                     )}
                     {!validScope && <p role="alert">Select at least one writable repository.</p>}
-                    {multi && !editing && !preview && !cloud && (
+                    {multi && !editing && !preview && (
                       <details className="objective-options">
                         <summary>Add evidence</summary>
                         <label>
@@ -1552,8 +1548,7 @@ function App() {
                                 ? 'Uses your subscription login. No API fallback.'
                                 : 'Provider charges may apply.'}
                             </>
-                          ) : actionable.repository &&
-                            state.target?.agent !== 'Claude Code Cloud' ? (
+                          ) : actionable.repository && !repositoryBuilder ? (
                             'Select a native builder or update the paired runner in Agents.'
                           ) : (
                             <>
@@ -1586,7 +1581,7 @@ function App() {
                             code repair within the time limit.
                           </p>
                         )}
-                        {assisted && !cloud && (
+                        {assisted && (
                           <p>
                             For higher-risk changes, checks that only confirm visibility, or
                             screenshots you share, Slopworks may use one extra call to review the
@@ -1723,9 +1718,7 @@ function App() {
                           noSlot ||
                           invalidInput ||
                           refining ||
-                          (actionable.repository &&
-                            !nativeBuilder &&
-                            state.target?.agent !== 'Claude Code Cloud')
+                          (actionable.repository && !repositoryBuilder)
                         }
                       >
                         <Terminal />

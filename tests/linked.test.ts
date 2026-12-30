@@ -188,15 +188,29 @@ test('Hosted linked builds restore and verify each bundle and push only on joint
     version: updated.version,
   })
   const original = readFileSync(join(h.repo, 'index.html'), 'utf8')
-  await h.work(undefined, async (...args) => {
+  const builder: Builder = async (...args) => {
     assert.deepEqual(buildPacket(...args).editable, ['trails/index.html', 'second/index.html'])
     return {
       'trails/index.html': original + '<style>body{background:pink}</style>',
       'second/index.html': original + '<style>body{background:orange}</style>',
     }
-  })
+  }
+  const efforts: (string | undefined)[] = []
+  builder.ask = async (prompt, _, effort) => {
+    efforts.push(effort)
+    if (prompt.includes('Before implementation'))
+      return JSON.stringify([{ label: 'Use a pink background', interactive: false }])
+    if (efforts.length === 2) return '[]'
+    return JSON.stringify([
+      { test: 1, selector: 'body', style: 'background-color', value: 'rgb(255, 192, 203)' },
+    ])
+  }
+  await h.work(undefined, builder)
   const [review] = (await h.state()).runs
   assert.equal(review.status, 'review', review.error)
+  assert.deepEqual(efforts, ['standard', 'standard', 'high'])
+  assert.equal(review.autoEffort?.replanned, true)
+  assert.equal(review.effort, 'standard')
   assert.equal(h.head(), head)
   assert.equal(h.head(path), base)
   await h.api('runs/' + run.id, { action: 'approve' })

@@ -49,6 +49,13 @@ export function checkedEdits(value: unknown, editable: string[]) {
 }
 
 export function taskScope(stage: import('./protocol.ts').Job['stage'], editable: string[]) {
-  if (stage === 'discover' || stage === 'criteria' || stage === 'plan') return ['verification.json']
+  if (
+    stage === 'investigate' ||
+    stage === 'discover' ||
+    stage === 'criteria' ||
+    stage === 'plan' ||
+    stage === 'challenge'
+  )
+    return ['verification.json']
   return editable
 }

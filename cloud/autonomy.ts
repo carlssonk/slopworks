@@ -1,6 +1,7 @@
+import { interrupted } from '../server/tasks.ts'
 import { remotePins, remoteHead } from './links.ts'
-import { pinned, discoveryInputs, localQuery } from '../server/links.ts'
-import { planningSources, type Source } from './github.ts'
+import { pinned } from '../server/links.ts'
+import { type Source } from './github.ts'
 import type { Records } from './database.ts'
 import type { Job } from './protocol.ts'
 import {
@@ -9,7 +10,9 @@ import {
   planCommand,
   reviewBudgetUsed,
   discovery,
-  discoveryRequirements,
+  scheduledInput,
+  selectIdea,
+  type DiscoverySources,
   firstDue,
   newSession,
   reserveCall,
@@ -19,6 +22,7 @@ import {
 } from '../server/standing.ts'
 import {
   noBuildReason,
+  permitted,
   autonomyTitle,
   awaitingReview,
   busy,
@@ -72,9 +76,7 @@ function end(session: Session, reason: string) {
 function cancel(state: Records, session: Session, reason: string) {
   const work = jobRuns(state).filter((r) => r.autonomy === session.id && busy(r))
   for (const item of work) {
-    item.error = reason
-    item.status = 'cancelled'
-    item.endedAt = Date.now()
+    interrupted(state, item, 'cancelled', reason)
     for (const record of item.sessions ?? [])
       if (['waiting', 'generating'].includes(record.status)) record.status = 'stopped'
   }
@@ -183,35 +185,56 @@ export function charge(state: Records, run: Run, retry: boolean) {
     sessionFor(state, run).session.findings.at(-1)!.discoveryUsage = run.usage
 }
 
-async function evidence(state: Records, source: Source, run: Run) {
-  const p = authorizedProject(state, source, run)
-  const { plan } = sessionFor(state, run)
-  if (!source.files || !run.discovering || (await source.head(p)) !== run.base)
-    throw Error('Branch changed or project source is unavailable.')
-  if (run.repositories) {
-    await remoteHead(source, p, run, true)
-    const data = discoveryInputs(
-      await Promise.all(
-        pinned(p, run).map(async ({ repo, rev }) => ({
-          repo,
-          ...(await planningSources(
-            source,
-            repo,
-            rev.base,
-            localQuery(repo.key, plan.goal),
-            run.id,
-          )),
-        })),
-      ),
-      plan.goal,
-    )
-    return discovery(state, plan, p, data.files, data.guides, data.references)
-  }
-  const { editable, guidance } = await planningSources(source, p, run.base, plan.goal, run.id)
-  return discovery(state, plan, p, editable, guidance)
+export function discoverQuery(state: Records, run: Run) {
+  const { plan, session } = sessionFor(state, run)
+  return { goal: plan.goal, rotation: plan.mode === 'wildcard' ? session.id : undefined }
 }
-export async function discoveryPrompt(state: Records, source: Source, run: Run) {
-  return (await evidence(state, source, run)).prompt
+export function discoveryRequest(
+  state: Records,
+  source: Source,
+  run: Run,
+  inputs: DiscoverySources,
+) {
+  const { plan } = sessionFor(state, run)
+  const p = authorizedProject(state, source, run)
+  const allowed = new Set(permitted(p))
+  if (
+    !run.discovering ||
+    !run.autonomy ||
+    !Object.keys(inputs.files).length ||
+    JSON.stringify(inputs.files).length > 90000 ||
+    (!p.repository && Object.keys(inputs.files).some((path) => !allowed.has(path)))
+  )
+    throw Error('Invalid discovery scope.')
+  return discovery(state, plan, p, inputs)
+}
+
+// Check the quoted evidence against GitHub independently before a suggestion
+// can become a build. At most five paths need fetching, even for large trees.
+async function recheckDiscovery(
+  source: Source,
+  p: Project,
+  run: Run,
+  inputs: DiscoverySources,
+  files: string[],
+) {
+  if (!source.files) throw Error('Project files unavailable.')
+  if (!files.length) return
+  const rows = run.repositories
+    ? pinned(p, run)
+        .filter((row) => !row.rev.readOnly)
+        .map(({ repo, rev }) => ({ project: repo, base: rev.base, prefix: rev.key + '/' }))
+    : [{ project: p, base: run.base, prefix: '' }]
+  for (const { project, base, prefix } of rows) {
+    const paths = [
+      ...new Set(files.filter((f) => f.startsWith(prefix)).map((f) => f.slice(prefix.length))),
+    ]
+    if (!paths.length) continue
+    const actual = await source.files(project, base, paths)
+    for (const path of paths)
+      if (!Object.hasOwn(actual, path) || actual[path] !== inputs.files[prefix + path])
+        throw Error('Discovery evidence changed.')
+  }
 }
 function eligibleRun(p: Project, base: string, goal: string, session: Session, plan: Plan): Run {
   return {
@@ -231,7 +254,14 @@ function eligibleRun(p: Project, base: string, goal: string, session: Session, p
     autonomy: session.id,
   }
 }
-export async function discovered(state: Records, source: Source, job: Job, run: Run, raw: string) {
+export async function discovered(
+  state: Records,
+  source: Source,
+  job: Job,
+  run: Run,
+  raw: string,
+  inputs: DiscoverySources,
+) {
   const { session, plan } = sessionFor(state, run)
   if (
     !run.discovering ||
@@ -242,11 +272,17 @@ export async function discovered(state: Records, source: Source, job: Job, run: 
   )
     throw Error('Invalid discovery assignment.')
   const p = authorizedProject(state, source, run)
-  const request = await evidence(state, source, run)
+  const request = discoveryRequest(state, source, run, inputs)
   const finding = session.findings.at(-1)!
   Object.assign(finding, request.parse(raw))
-  const selected = finding.ideas.find((i) => !i.reason)
-  for (const i of finding.ideas) if (!i.reason) i.reason = 'Deferred for another session.'
+  await recheckDiscovery(
+    source,
+    p,
+    run,
+    inputs,
+    finding.ideas.filter((i) => !i.reason).map((i) => i.file),
+  )
+  const selected = selectIdea(finding)
   state.jobs = state.jobs.filter((j) => j !== job)
   delete session.discovery
   if (!selected) return
@@ -256,17 +292,14 @@ export async function discovered(state: Records, source: Source, job: Job, run: 
     if (reviewBudgetUsed(state, plan) || awaitingReview(state, p.id))
       throw Error('Pending review limit reached.')
     if (state.runs.some((r) => r.project === p.id && busy(r))) throw Error('Project busy.')
-    const next = eligibleRun(p, run.base, selected.goal, session, plan)
-    next.repositories = run.repositories
+    const next = enqueue(
+      state,
+      p,
+      { base: run.base, branch: run.branch, repositories: run.repositories },
+      scheduledInput(plan, session, run.profileVersion!, selected),
+      source,
+    )
     next.discoveryFile = selected.file
-    next.requirements = discoveryRequirements(selected)
-    next.defect = selected.interactive && plan.mode === 'wildcard' && selected.kind === 'fix'
-    const scoped = { ...state, reviewer: undefined, autoVisualRepair: false }
-    if (!plan.inputs.includes('preferences')) {
-      scoped.preferences = undefined
-      scoped.memory = undefined
-    }
-    enqueue(scoped, next, !!(source.routine || state.claudeTrigger))
     session.objectives++
     session.building = next.id
     session.reason = 'Building in ' + p.name
@@ -338,17 +371,12 @@ async function advance(state: Records, source: Source, plan: Plan, s: Session) {
       if (Date.now() >= s.deadline) return end(s, 'Time budget reached.')
       finding.base = head
       if (plan.mode === 'objective') {
-        const next = eligibleRun(p, head, plan.goal, s, plan)
-        next.repositories = repositories
-        next.branch = repositories?.[0].branch ?? next.branch
-        next.recording = p.runner
-          ? { kind: p.runner.kind, seed: p.runner.kind === 'game' ? p.runner.seed : undefined }
-          : undefined
-        next.evidence = plan.evidence
-        enqueue(
-          { ...state, reviewer: undefined, autoVisualRepair: false },
-          next,
-          !!(source.routine || state.claudeTrigger),
+        const next = enqueue(
+          state,
+          p,
+          { base: head, branch: repositories?.[0].branch ?? p.github!.branch, repositories },
+          scheduledInput(plan, s, scope.version),
+          source,
         )
         s.building = next.id
         s.objectives++

@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url'
 import { views, viewsFor, type Run } from '../../src/model.ts'
 import { sheetSchema } from '../visual.ts'
 
-// Build the contact sheet from verifier artifacts only, in a fresh browser
+// Build the contact sheet from verified media and labeled supplemental scenes in a fresh browser
 // with no access to the project page, network or builder context.
 export async function visualSheet(
   dir: string,
@@ -84,6 +84,23 @@ export async function visualSheet(
         )
       }
     }
+    const scene = run.agentCapture
+    if (scene && (scene.id === 'agent' || scene.id === 'capture')) {
+      const top = (game ? 856 : 896) + (hasVideo(run) && !stillsOnly ? (game ? 490 : 530) : 0)
+      for (const [index, side] of ['before', 'after'].entries()) {
+        const src =
+          'data:image/png;base64,' +
+          readFileSync(join(dir, 'scene-' + scene.id + '-' + side + '.png')).toString('base64')
+        panels.push({
+          src,
+          label: scene.label + ' · ' + side.toUpperCase() + ' (supplemental)',
+          x: index * 800,
+          y: top,
+          w: 800,
+          h: 488,
+        })
+      }
+    }
     await page.goto('about:blank')
     const image = await renderSheet(
       page,
@@ -131,7 +148,10 @@ function renderSheet(
     async ({ panels, title, video, game }) => {
       const c = document.createElement('canvas')
       c.width = 1600
-      c.height = (game ? 856 : 896) + (video ? (game ? 490 : 530) : 0)
+      c.height = Math.max(
+        (game ? 856 : 896) + (video ? (game ? 490 : 530) : 0),
+        ...panels.map((p) => p.y + p.h),
+      )
       const ctx = c.getContext('2d')!
       ctx.fillStyle = '#15171c'
       ctx.fillRect(0, 0, c.width, c.height)

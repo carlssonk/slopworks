@@ -1,4 +1,4 @@
-import { permitted } from '../src/model.ts'
+import { permitted, supportsDiscovery } from '../src/model.ts'
 import { z } from 'zod'
 import type { Project, Run, State } from '../src/model.ts'
 import { inbox, type IdeaGroup } from '../src/ideaGroups.ts'
@@ -69,11 +69,10 @@ export function promotion(plan: Promotion, p: Project, connection: string, branc
     plan.connection !== connection ||
     plan.projectVersion !== (p.version ?? p.id) ||
     p.disconnected ||
-    p.repository ||
-    (!p.linked?.length && (p.runner?.kind !== 'browser' || p.runner.web)) ||
+    !supportsDiscovery(p) ||
     !first.base ||
     first.branch !== branch ||
-    !permitted(p).includes(first.idea.file) ||
+    (!p.repository && !permitted(p).includes(first.idea.file)) ||
     first.idea.reason.startsWith('Outside permitted files')
   )
     throw Error(

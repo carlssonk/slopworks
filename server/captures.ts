@@ -85,6 +85,50 @@ async function normalize(pair: CapturePair, signal: AbortSignal) {
   }
 }
 
+function saveScene(dir: string, run: Run, scene: Scene) {
+  writeFileSync(
+    join(dir, 'scenes.tmp'),
+    JSON.stringify({ base: run.base, candidate: run.candidate, scenes: [scene] }),
+  )
+  renameSync(join(dir, 'scenes.tmp'), join(dir, 'scenes.json'))
+}
+
+// Recording an executable demo changes the proof, not either Git commit.
+// Keep the original matched views when the pair is identical.
+export async function retainCapture(
+  run: Run,
+  parent: Run | undefined,
+  dir: string,
+  artifact: (name: string) => Promise<string>,
+  signal: AbortSignal,
+) {
+  const scene = parent?.agentCapture
+  if (
+    !parent ||
+    !run.rerecord ||
+    !scene ||
+    !['capture', 'agent'].includes(scene.id) ||
+    run.base !== parent.base ||
+    run.candidate !== parent.candidate
+  )
+    return
+  try {
+    for (const side of ['before', 'after']) {
+      const name = 'scene-' + scene.id + '-' + side + '.png'
+      const path = await artifact(name)
+      signal.throwIfAborted()
+      if (!lstatSync(path).isFile()) throw Error('Missing capture')
+      if (path !== join(dir, name)) writeFileSync(join(dir, name), readFileSync(path))
+    }
+    saveScene(dir, run, scene)
+    run.checks?.push('Kept the original matched views of these two commits.')
+    return scene
+  } catch {
+    signal.throwIfAborted()
+    run.checks?.push('The original supplemental views are unavailable. Review the new demo.')
+  }
+}
+
 export async function publishCapture(
   run: Run,
   dir: string,
@@ -104,13 +148,7 @@ export async function publishCapture(
       if (upload) await upload(name, bytes)
       else writeFileSync(join(dir, name), bytes)
     }
-    if (!upload) {
-      writeFileSync(
-        join(dir, 'scenes.tmp'),
-        JSON.stringify({ base: run.base, candidate: run.candidate, scenes: [scene] }),
-      )
-      renameSync(join(dir, 'scenes.tmp'), join(dir, 'scenes.json'))
-    }
+    if (!upload) saveScene(dir, run, scene)
     run.checks.push(
       'Agent supplied two different screenshots. Confirm they show the same state and the requested change.',
     )

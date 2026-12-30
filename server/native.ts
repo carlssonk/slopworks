@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   constants,
 } from 'node:fs'
@@ -43,6 +44,9 @@ export function nativeInstructions(p: Project, run: Run) {
     !run.parent && !run.repairReason && !run.repositories && p.runner?.kind === 'browser'
       ? 'For a visual change, use the project’s own tools to capture the affected scene before editing and after finishing. Save genuine matched PNG screenshots to .git/slopworks-before.png and .git/slopworks-after.png (same camera, viewport, time and state, up to 3 MiB each, 4096px maximum per side). Use real rendered output only. Do not substitute an unrelated menu or fabricate an illustration. If unavailable, explain the gap in your observation.'
       : '',
+    run.effort === 'high'
+      ? 'Use high reasoning effort. Investigate costly or hard-to-detect failure modes, reversibility and boundary cases before choosing the change.'
+      : '',
     run.screenshots ? originalImage : '',
     run.region
       ? 'The attached After screenshot shows the selected device. The owner marked a rectangle in pixels from the top left. Use it to identify the relevant element.'
@@ -58,14 +62,13 @@ export function nativeInstructions(p: Project, run: Run) {
     run.repositories
       ? 'Each named subdirectory is a separate repository. Work across the writable repositories. Leave read-only repositories unchanged.'
       : '',
-    !p.github &&
     !run.repositories &&
     run.requirements?.[0]?.manual &&
     p.entry === 'index.html' &&
     p.runner?.kind === 'browser'
       ? 'For a scene hidden behind menus or inside a canvas, if you cannot supply matched PNGs, write a browser ES module to .git/slopworks-scene.js. Slopworks replays it on both commits in an empty body at 1280x720. Export default async function render(seconds) that uses the actual project renderer, appends the visible result and resolves after drawing. The clock is fixed at 60 seconds. Use static imports, including TypeScript for Vite. Reuse camera setup from existing capture tools. Never simulate the requested change. Omit if inapplicable.'
       : '',
-    p.agentChecks && !p.github && !run.repositories && !run.repairReason
+    p.agentChecks && !run.repositories && !run.repairReason
       ? 'Optionally write .git/slopworks-check.json with claim (600 characters), command (array of executable and arguments) and compare (boolean) to propose an independent offline check without installed dependencies.'
       : '',
     preferenceInstructions(run),
@@ -105,30 +108,47 @@ export function nativeInstructions(p: Project, run: Run) {
     .join('\n')
 }
 
-// Give the CLI its own object database, refs, index and working directory.
-// A linked worktree would share the owner's refs and repository configuration.
-async function checkout(root: string, row: Checkout, signal: AbortSignal) {
+// Populate a fresh repository with only the objects reachable from the pinned
+// commit. No host configuration, remote, tags, hooks or credentials are copied.
+export async function pinHistory(root: string, row: Checkout, signal: AbortSignal, bare = false) {
   mkdirSync(root, { recursive: true })
-  git(root, 'init', '-q')
-  // Fetch and checkout can take time on repositories with large assets. Keep
-  // the server responsive and honor the task deadline throughout both steps.
   const runGit = (...args: string[]) =>
-    promisify(execFile)('git', ['-c', 'core.hooksPath=/dev/null', ...args], {
-      cwd: root,
-      signal,
-      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
-    })
+    promisify(execFile)(
+      'git',
+      ['-c', 'core.hooksPath=/dev/null', '-c', 'core.logAllRefUpdates=false', ...args],
+      {
+        cwd: root,
+        signal,
+        env: {
+          PATH: process.env.PATH,
+          GIT_TERMINAL_PROMPT: '0',
+          GIT_CONFIG_GLOBAL: '/dev/null',
+          GIT_CONFIG_NOSYSTEM: '1',
+        },
+      },
+    )
+  await runGit('init', '--template=', '-q', '-b', 'slopworks-task', ...(bare ? ['--bare'] : []))
   await runGit(
     'fetch',
     '-q',
     '--no-tags',
     '--no-recurse-submodules',
     '--update-shallow',
+    '--no-write-fetch-head',
+    '--update-head-ok',
     row.path,
-    row.start,
+    row.start + ':refs/heads/slopworks-task',
   )
-  await runGit('checkout', '-q', '-b', 'slopworks-task', 'FETCH_HEAD')
   if (git(root, 'rev-parse', 'HEAD') !== row.start) throw Error('Incorrect task checkout.')
+  if (!bare) await runGit('read-tree', 'HEAD')
+}
+
+async function checkout(root: string, row: Checkout, signal: AbortSignal) {
+  await pinHistory(root, row, signal)
+  await promisify(execFile)('git', ['-c', 'core.hooksPath=/dev/null', 'checkout-index', '-a'], {
+    cwd: root,
+    signal,
+  })
   const modules = join(row.path, 'node_modules')
   if (
     existsSync(modules) &&
@@ -192,20 +212,41 @@ export async function withCheckout<T>(
     let rows: Checkout[]
     if (Buffer.isBuffer(source)) {
       execFileSync('tar', ['-xzf', '-', '-C', root], { input: source, timeout: 60000 })
-      git(root, 'init', '-q')
-      git(root, 'add', '-f', '-A')
-      git(
-        root,
-        '-c',
-        'user.name=Slopworks',
-        '-c',
-        'user.email=builder@example.invalid',
-        'commit',
-        '--allow-empty',
-        '-qm',
-        'Pinned task baseline',
-      )
-      rows = [{ path: root, start: git(root, 'rev-parse', 'HEAD') }]
+      const meta = join(root, '.git', 'slopworks-repositories.json')
+      if (existsSync(meta)) {
+        // Cloud routines need one top-level edit map. Paired CLIs can restore
+        // the individual repositories and inspect each history directly.
+        const items = JSON.parse(readFileSync(meta, 'utf8')) as Omit<Checkout, 'path'>[]
+        rows = items.map(({ key, start, readOnly }) => {
+          if (!key || !/^[a-zA-Z0-9_-]+$/.test(key) || !/^[a-f0-9]{40}$/.test(start))
+            throw Error('Invalid repository archive.')
+          const path = join(root, key)
+          renameSync(join(root, '.git', 'history', key), join(path, '.git'))
+          git(path, 'config', 'core.bare', 'false')
+          if (git(path, 'rev-parse', 'HEAD') !== start) throw Error('Incorrect linked checkout.')
+          git(path, 'read-tree', 'HEAD')
+          return { path, key, start, readOnly }
+        })
+        rmSync(join(root, '.git'), { recursive: true, force: true })
+      } else {
+        if (!existsSync(join(root, '.git', 'HEAD'))) {
+          // Accept archives in flight from an earlier runner version.
+          git(root, 'init', '-q')
+          git(root, 'add', '-f', '-A')
+          git(
+            root,
+            '-c',
+            'user.name=Slopworks',
+            '-c',
+            'user.email=builder@example.invalid',
+            'commit',
+            '--allow-empty',
+            '-qm',
+            'Pinned task baseline',
+          )
+        }
+        rows = [{ path: root, start: git(root, 'rev-parse', 'HEAD') }]
+      }
     } else {
       rows = source
       for (const row of rows) {

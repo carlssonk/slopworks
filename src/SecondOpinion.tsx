@@ -1,7 +1,7 @@
 import { hasMedia } from './verification'
 import { useEffect, useRef, useState } from 'react'
 import { Button } from './components/ui/button'
-import { request } from './request'
+import { inspectRequest } from './request'
 import { secondReviewer, type Run, type SecondOpinion, type State } from './model'
 
 // Keep the request alive while the owner switches between the recording,
@@ -20,7 +20,11 @@ export function useSecondOpinion(run: Run, state: State) {
       controller.current = null
     }
   }, [run.id])
-  const agent = secondReviewer(run)
+  const reviewer = secondReviewer(run)
+  const agent =
+    reviewer && (!state.opinionAgents || state.opinionAgents.includes(reviewer))
+      ? reviewer
+      : undefined
   const saved = run.secondOpinion ?? (result?.candidate === run.candidate ? result : undefined)
   const pending = !saved && (asking || !!state.pendingOpinions?.includes(run.id))
   async function ask(screenshots: boolean) {
@@ -30,10 +34,11 @@ export function useSecondOpinion(run: Run, state: State) {
     setAsking(true)
     setError('')
     try {
-      const answer = await request(
+      const answer = await inspectRequest(
         'runs/' + run.id + '/opinion',
         { agent, candidate: run.candidate, screenshots },
         c.signal,
+        !!state.cloud,
       )
       if (!c.signal.aborted) setResult(answer)
     } catch (e) {
@@ -134,6 +139,7 @@ export function OpinionPanel({
               onChange={(e) => setScreenshots(e.target.checked)}
             />
             Include before and after screenshots for desktop and mobile
+            {run.agentCapture ? ' and the supplemental scene' : ''}
           </label>
         </div>
       )}
