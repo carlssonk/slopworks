@@ -26,10 +26,14 @@ jobs:
         with:
           node-version: 24
       - run: pnpm install --frozen-lockfile --ignore-scripts
+      # Project commands run isolated in Bubblewrap. Ubuntu blocks the user
+      # namespaces it needs unless this restriction is lifted.
       - if: inputs.role == 'build'
         run: |
           sudo apt-get update
           sudo apt-get install -y bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          bwrap --unshare-all --ro-bind / / true
           pnpm exec playwright install --with-deps chromium
       - if: inputs.role == 'build' && vars.SLOPWORKS_BUILDER == ''
         run: npm install --global @openai/codex@0.180.0
