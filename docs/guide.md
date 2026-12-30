@@ -14,6 +14,8 @@ Open [Slopworks](http://127.0.0.1:4317). The first launch initializes a separate
 
 Run `pnpm demo` to open a separate [recording demo](http://127.0.0.1:4318) with a trail report, a hike log and a two-player game. Its first launch creates three Git repos in `.slopworks-demo` and verifies bundled changes without calling a model. Reviews persist between launches. Approvals change only the selected demo checkout. New tasks and redirects use your configured agent. On Linux, install Bubblewrap at `/usr/bin/bwrap` with user namespaces enabled for commands, the demo and the full test suite.
 
+If the local runner stops unexpectedly, restart it with `pnpm start`. Slopworks recovers a stale PID file automatically. Only one runner can use a data directory at a time. Open **Activity** to review interrupted tasks.
+
 ## Choose a project
 
 Use the project switcher above the feed on mobile or in the sidebar on desktop. Choose **All projects** for a combined Review feed, Runs, Scheduled, Ideas and Insights. Choose one project to focus those views on its work. The numbers in the switcher count changes awaiting review.
@@ -34,7 +36,7 @@ A project owns the outcome, goals, principles, constraints, memory and review hi
 
 For a shared contract test, open the repository count and expand **Integration check**. Enter a command such as `node web/check-api.js`. Its working directory contains the repository folders shown in settings. Slopworks runs it offline on separate sets of tracked snapshots, first on the originals and then on the combined proposal. The command can read all tracked files in those copies. Only enable trusted code. With this check, a backend command can succeed silently when its effect is verified by the shared test. This check requires every repository on each run. Recheck folder names after changing membership.
 
-**Approval is sequential.** Slopworks checks the branches before applying the first commit. A later branch can still refuse a push. Applied commits stay in place. Resolve the cause and choose **Finish publication** to retry the remaining steps. If a branch moves before publication begins, open **Approve → Update review** to reapply the changes and rerun checks. You still decide on the new review.
+**Approval is sequential.** Slopworks checks the branches before applying the first commit. A later branch can still refuse a push. Applied commits stay in place. Resolve the cause and choose **Finish publication** to retry the remaining steps. If a branch moves before publication begins, open **Approve → Update review** to reapply the changes and rerun checks. If a branch already contains the same edits under a different commit, Slopworks leaves it unchanged and verifies the remaining changes. You still decide on the new review.
 
 Explore and Autopilot inherit the project selection. Changing membership or permissions invalidates the plan’s saved scope. Create a new plan after reviewing the updated settings. You can attach written evidence to linked tasks. Planning chat, preview attachments, re-recording and saving a new regression from a review currently require a single repository in either environment.
 
@@ -205,6 +207,7 @@ Set `video` to false for stills. The first complete pair opens in Compare. Drag 
 ## Recover a failed run
 
 - Choose **Retry** in the feed or Activity. Slopworks starts a separate attempt and keeps the original error. It reuses accepted criteria when available. **Retry verification** checks the saved commit again and can request a new demo plan. It skips code edits. Older failures without saved work start from the request.
+- For linked projects, **Retry** requires the original branch and commit in every selected repository. **Retry update** checks the latest branches against the original review.
 - **Edit & retry** opens the original prompt. Submitting starts a fresh build with current settings. A failed redirect keeps its feedback and attachment while the original review remains open.
 - **Dismiss** hides that warning across devices. The attempt stays in Activity and a later failure gets its own warning.
 - **Retry publication** checks GitHub first. If the reviewed commit is already on the branch, Slopworks records success. It only pushes if the branch still points to the reviewed base.
@@ -329,7 +332,7 @@ Review the actual assertions and the diff. A test chosen by an agent may pass wh
 
 No interaction script or Slopworks configuration file is required. Use **Runtime commands** to supply a check. For a web project, select **Review code and commands without browser captures** to work from a diff. Leave the terminal command empty to skip terminal playback too. Without any checks the review says so explicitly.
 
-On a trusted single repository you can enable **Allow one agent-proposed offline command**. Native builders can provide `.git/slopworks-check.json`. File-based adapters can provide a virtual edit named `@verification`. Use a JSON object containing a short `claim`, an optional `command` argument array and an optional `compare` boolean. The command runs on the candidate by default. Use `compare` only when the same command is meaningful on both commits. Slopworks consumes the metadata before creating the commit and runs the command in a separate tracked snapshot without setup hooks, untracked dependencies, inherited credentials or network access. The command can read tracked files beyond the editable selection. Keep secrets out of the repository. Local commands have a 30-second limit and a 64 KiB output limit. The review retains the last 1,200 characters of each output.
+On a trusted single repository you can enable **Allow one agent-proposed offline command**. Native builders can provide `.git/slopworks-check.json`. File-based adapters can provide a virtual edit named `@verification`. Use a JSON object containing a short `claim`, an optional `command` argument array and an optional `compare` boolean. If the metadata is malformed, the review shows the optional check as skipped. Project checks still run. The command runs on the candidate by default. Use `compare` only when the same command is meaningful on both commits. Slopworks consumes the metadata before creating the commit and runs the command in a separate tracked snapshot without setup hooks, untracked dependencies, inherited credentials or network access. The command can read tracked files beyond the editable selection. Keep secrets out of the repository. Local commands have a 30-second limit and a 64 KiB output limit. The review retains the last 1,200 characters of each output.
 
 | Type                                | Verification and evidence                                                                         |
 | ----------------------------------- | ------------------------------------------------------------------------------------------------- |

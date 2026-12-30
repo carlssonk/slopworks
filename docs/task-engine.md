@@ -27,9 +27,13 @@ The browser reads capabilities from the server. Use the actual capability when d
 
 Local execution uses the checkout, a local state file and media directory. Hosted execution uses GitHub, D1 and private R2 objects. A hosted handoff can transfer up to 256 MiB of compressed native workspace, with a tracked snapshot fallback when Git history would put it over that limit. Local builds can copy matching installed dependencies. Fresh builders may need to install them. [App verification](guide.md#build-and-serve-in-cloudflare) can use a locked installation on either path. Cloudflare isolates each app in a separate guest container with restricted package downloads.
 
+[Job creation and recovery](../cloud/jobs.ts) share repository selection and generate fresh credentials for each sandbox. Routine heartbeats and empty edit polls for ordinary tasks read only the job records. Session checks, expiry and edit delivery still use the full state. The [D1 transaction](../cloud/database.ts) compares the current version before advancing it and removes up to 128 older version rows on each save. Existing installations compact gradually without a schema migration.
+
+The [runtime handler](../cloud/runtime-step.ts) controls the app container. The [artifact handler](../cloud/artifacts.ts) validates uploads, linked manifests and publication acknowledgements.
+
 ## Regression checks
 
-Run `pnpm verify` from the repository root. This builds the browser assets and the Worker before exercising both adapters. Rebuild both after changing a protocol. The hosted tests use Miniflare, local D1 and R2, real Git remotes and Chromium, with stand-ins for external services.
+Run `pnpm verify` from the repository root. The [test workflow](../.github/workflows/test.yml) runs the same suite on pushes and pull requests. This builds the browser assets and the Worker before exercising both adapters. Rebuild both after changing a protocol. The hosted tests use Miniflare, local D1 and R2, real Git remotes and Chromium, with stand-ins for external services.
 
 - [Workflow parity](../tests/workflow-parity.test.ts) sends matching HTTP requests to both paths, deliberately fails a demo plan and a check, then compares the prompts, effort, repair, evidence, screenshot redirect, queued cancellation, review timing and approved file contents.
 - [Adapter parity](../tests/parity.test.ts) covers setup, source ranking, runtime context, previews, file-based and managed chat, second opinions, verification retries, discovery, locked Vite projects and scheduling.

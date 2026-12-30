@@ -1,7 +1,7 @@
 import { localCapabilities } from './capabilities.ts'
 import { readScenes } from './scenes.ts'
 import { hasMedia, hasVideo } from '../src/verification.ts'
-import { directTask } from './tasks.ts'
+import { directTask, submitted } from './tasks.ts'
 import { changeIdeas } from './backlog.ts'
 import { membership, modify } from './links.ts'
 import { localHead } from './multi.ts'
@@ -202,6 +202,8 @@ export function api(store: Store, port: number) {
       await c.req.json(),
       !!store.builder.ask && !store.state.preview,
     )
+    const existing = submitted(store.state, project, options.submissionId)
+    if (existing) return c.json({ id: existing.id }, 202)
     const run = store.start(project, goal, criteria, undefined, undefined, options)
     void store.execute(run)
     return c.json({ id: run.id }, 202)

@@ -110,8 +110,21 @@ export async function read(db: D1Database, polling = false) {
     state.visualTasks = state.visualTasks.filter((task) => !removed.has(task.run))
   }
   async function save() {
+    const version = stamp.results[0].version
+    // A stale writer must collide with the *current* key even after its
+    // original version has been pruned. D1 rolls back the batch on conflict.
     const statements = [
-      db.prepare('INSERT INTO versions VALUES (?)').bind(stamp.results[0].version + 1),
+      db
+        .prepare(
+          'INSERT INTO versions SELECT CASE WHEN max(version) = ? THEN ? ELSE max(version) END FROM versions',
+        )
+        .bind(version, version + 1),
+      // Gradually compact existing installations without a large migration.
+      db
+        .prepare(
+          'DELETE FROM versions WHERE version IN (SELECT version FROM versions WHERE version <= ? ORDER BY version LIMIT 128)',
+        )
+        .bind(version),
     ]
     function put(key: string, value: unknown) {
       const encoded = JSON.stringify(value)

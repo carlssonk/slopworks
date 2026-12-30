@@ -10,6 +10,7 @@ export function retryContext(
   base: string,
   branch: string,
   edit?: RetryEdit,
+  repositories?: Run['repositories'],
 ) {
   if (failed.status !== 'failed' || project.id !== failed.project || project.disconnected)
     throw new Error('Only failed runs on a connected project can be retried.')
@@ -31,12 +32,30 @@ export function retryContext(
     throw new Error('The original review is no longer open.')
   if (
     parent &&
+    !parent.repositories &&
     (failed.refresh ? base === parent.base || base === parent.candidate : base !== parent.base)
   )
     throw new Error('Branch changed. Open the original review to check for updates.')
   if (edit && (failed.refresh || failed.rerecord))
     throw new Error('Retry this review action without edits.')
-  if (!edit && !failed.refresh && (failed.branch !== branch || failed.base !== base))
+  // Refreshes are checked against the entire parent by createTask. A plain
+  // retry must preserve every original pin, including read-only sources.
+  if (
+    !edit &&
+    !failed.refresh &&
+    (failed.branch !== branch ||
+      failed.base !== base ||
+      failed.repositories?.length !== repositories?.length ||
+      failed.repositories?.some((old, i) => {
+        const current = repositories?.[i]
+        return (
+          !current ||
+          current.id !== old.id ||
+          current.branch !== old.branch ||
+          current.base !== old.base
+        )
+      }))
+  )
     throw new Error('Branch changed. Use Edit & retry to start from the latest commit.')
   if (
     !edit &&
@@ -67,6 +86,7 @@ export function retryContext(
     requirements,
     investigated: saved ? failed.investigated : undefined,
     proposal: saved ? failed.proposal : undefined,
+    invalidProposal: saved ? failed.invalidProposal : undefined,
     native: saved ? failed.native : undefined,
     sceneModule: saved ? failed.sceneModule : undefined,
     builderReport: saved ? failed.builderReport : undefined,

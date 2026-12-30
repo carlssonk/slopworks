@@ -34,6 +34,17 @@ export function machineFor(state: Records, target: Target) {
   return m
 }
 export function checkedEdits(value: unknown, editable: string[]) {
+  // Keep the edit validator strict for source files. Empty metadata is
+  // forwarded as an invalid optional check so the verifier can report it.
+  if (
+    editable.includes('@verification') &&
+    value &&
+    typeof value === 'object' &&
+    '@verification' in value &&
+    typeof value['@verification'] === 'string' &&
+    !value['@verification'].trim()
+  )
+    value = { ...value, '@verification': 'null' }
   const edits = z
     .partialRecord(
       z.enum(editable),

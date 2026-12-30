@@ -241,6 +241,8 @@ export type Usage = {
   costReports?: number
 }
 export interface Run {
+  submissionId?: string
+  invalidProposal?: boolean
   repositories?: Revision[]
   previewRepo?: string
   dependsOn?: string[]

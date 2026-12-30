@@ -8,7 +8,7 @@ import {
 } from './native.ts'
 import { readCapture, rememberCapture } from './captures.ts'
 import { reportSchema, sceneSource } from './repository.ts'
-import { proposal } from './evidence-schema.ts'
+import { optionalProposal, proposalFile } from './evidence-schema.ts'
 import { preferenceInstructions } from './preferences.ts'
 import { memoryInstructions } from './memory.ts'
 import { providerRequest, providerResult } from './meter.ts'
@@ -148,17 +148,23 @@ async function implementNative(
     const metadata = (name: string) => {
       const path = join(root, '.git', name)
       const stat = lstatSync(path, { throwIfNoEntry: false })
-      if (stat?.isFile() && stat.size <= 64000) return readFileSync(path, 'utf8')
+      if (!stat) return
+      if (!stat.isFile() || stat.size > 64000) return ''
+      try {
+        return readFileSync(path, 'utf8')
+      } catch {
+        return ''
+      }
     }
     const sceneModule = options?.scene
       ? sceneSource.safeParse(metadata('slopworks-scene.js')).data
       : undefined
-    const check = options?.agentChecks && metadata('slopworks-check.json')
+    const check = options?.agentChecks ? metadata('slopworks-check.json') : undefined
     return {
       report,
       capture: readCapture(root),
       sceneModule,
-      proposal: check ? proposal.parse(JSON.parse(check)) : undefined,
+      proposal: proposalFile(check),
     }
   })
 }
@@ -193,6 +199,11 @@ export function nativeOptions(p: Project, run: Run) {
     agentChecks: !!p.agentChecks && !run.repositories && !run.repairReason,
   }
 }
+function applyProposal(run: Run, check: ReturnType<typeof optionalProposal>) {
+  run.proposal = check ?? undefined
+  run.invalidProposal = check === null || undefined
+}
+
 export function receiveNative(
   p: Project,
   run: Run,
@@ -201,7 +212,7 @@ export function receiveNative(
   run.builderReport = reportSchema.parse(result.report)
   const options = nativeOptions(p, run)
   run.sceneModule = options.scene ? sceneSource.safeParse(result.sceneModule).data : undefined
-  if (options.agentChecks && result.proposal) run.proposal = proposal.parse(result.proposal)
+  if (options.agentChecks) applyProposal(run, optionalProposal(result.proposal))
   rememberCapture(run, result.capture)
 }
 
@@ -228,11 +239,7 @@ export async function implementFiles(
     if (offer && Object.hasOwn(edits, tag)) {
       const raw = edits[tag]
       delete edits[tag]
-      try {
-        run.proposal = proposal.parse(JSON.parse(raw))
-      } catch {
-        throw Error('Invalid agent verification proposal.')
-      }
+      applyProposal(run, proposalFile(raw))
     }
     return edits
   }
@@ -473,7 +480,11 @@ async function generate(
     edits = z
       .strictObject({
         edits: z
-          .array(z.strictObject({ path: z.enum(editable), content: z.string().min(1) }))
+          .array(
+            z
+              .strictObject({ path: z.enum(editable), content: z.string() })
+              .refine((edit) => edit.path === '@verification' || edit.content.length > 0),
+          )
           .min(1)
           .max(editable.length),
       })

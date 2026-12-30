@@ -1,8 +1,9 @@
 import { serve } from '@hono/node-server'
 import { resolve, join } from 'node:path'
-import { mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
+import { mkdirSync, existsSync } from 'node:fs'
 import { example } from './examples.ts'
 import { commandBuilder } from './builder.ts'
+import { lockRunner } from './runner-lock.ts'
 import { Store } from './store.ts'
 import { api } from './api.ts'
 
@@ -17,24 +18,13 @@ const dir = demo
         (previous ? '.frame-local' : '.slopworks-local'),
     )
 mkdirSync(dir, { recursive: true, mode: 0o700 })
-const lock = join(dir, 'runner.pid')
-if (existsSync(lock)) {
-  const pid = Number(readFileSync(lock, 'utf8'))
-  try {
-    process.kill(pid, 0)
-    throw new Error('Slopworks already has a runner using ' + dir)
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== 'ESRCH') throw e
-  }
-}
-writeFileSync(lock, String(process.pid), { flag: 'wx' })
-process.on('exit', () => rmSync(lock, { force: true }))
+lockRunner(dir)
 const command = process.env.SLOPWORKS_BUILDER
 const store = command
   ? new Store(dir, commandBuilder(command, process.env.SLOPWORKS_BUILDER_KEY))
   : new Store(dir)
 delete process.env.SLOPWORKS_BUILDER_KEY
-for (const signal of ['SIGINT', 'SIGTERM'] as const)
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const)
   process.once(signal, () => {
     for (const controller of store.active.values()) controller.abort('Runner stopped.')
     process.exit(0)

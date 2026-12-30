@@ -30,6 +30,7 @@ import { Insights } from './Insights'
 import { Ideas } from './Ideas'
 import { Preferences, AppliedPreferences } from './Preferences'
 import { ClaudeSessions } from './ClaudeCloud'
+import { useFeed } from './useFeed'
 import { request } from './request'
 import { ProjectEditor } from './ProjectEditor'
 import { NativeSelect } from './components/ui/native-select'
@@ -73,7 +74,6 @@ import {
   usingBuilder,
   online,
   type Run,
-  type State,
 } from './model'
 import '@fontsource-variable/inter/index.css'
 import './app.css'
@@ -94,7 +94,9 @@ type Page = keyof typeof pages | 'Scheduled' | 'Insights' | 'Ideas'
 const ALL_PROJECTS = '*'
 
 function App() {
-  const [state, setState] = useState<State>()
+  const [error, setError] = useState('')
+  const { state, refresh } = useFeed(setError)
+  const submission = useRef<{ key: string; id: string } | null>(null)
   const [page, setPage] = useState<Page>('Review feed')
   const [reviewed, setReviewed] = useState(false)
   const [selected, setSelected] = useState('')
@@ -153,7 +155,6 @@ function App() {
   }, [modal, draftKey, goal, message, turns])
   const [retryId, setRetryId] = useState('')
   const [sending, setSending] = useState(false)
-  const [error, setError] = useState('')
   const [suggestion, setSuggestion] = useState<string>()
   const [decision, setDecision] = useState<{ run: Run; action: string }>()
   function preferences(id: string, source?: string) {
@@ -163,37 +164,6 @@ function App() {
     setModal('preferences')
   }
   const [notice, setNotice] = useState('')
-  const version = useRef(0)
-  const tag = useRef<string | null>(null)
-  async function refresh() {
-    const id = ++version.current
-    const response = await fetch('/api/state', {
-      headers: tag.current ? { 'If-None-Match': tag.current } : {},
-    })
-    if (response.status === 304) return
-    if (!response.ok) throw new Error('Unable to load reviews.')
-    const value = await response.json()
-    if (id === version.current) {
-      tag.current = response.headers.get('etag')
-      setState(value)
-    }
-  }
-  useEffect(() => {
-    const poll = () =>
-      refresh().catch(() =>
-        setError('Cannot reach Slopworks. Check your connection or refresh to sign in.'),
-      )
-    const visiblePoll = () => {
-      if (!document.hidden) void poll()
-    }
-    poll()
-    const interval = setInterval(visiblePoll, 2300)
-    document.addEventListener('visibilitychange', visiblePoll)
-    return () => {
-      clearInterval(interval)
-      document.removeEventListener('visibilitychange', visiblePoll)
-    }
-  }, [])
   useEffect(() => {
     if (!notice) {
       setDecision(undefined)
@@ -207,7 +177,14 @@ function App() {
     setSending(true)
     setError('')
     try {
+      if (path === 'runs') {
+        // Reuse the key if a response was lost. Editing the request is a new intent.
+        const key = JSON.stringify([taskId, body])
+        if (submission.current?.key !== key) submission.current = { key, id: crypto.randomUUID() }
+        body = { ...body, submissionId: submission.current.id }
+      }
       const result = await request(path, body)
+      submission.current = null
       if (modal === 'new' && (path === 'runs' || path === 'autonomy')) {
         const archived =
           !turns.length ||
@@ -218,9 +195,10 @@ function App() {
           })
         if (draftKey && archived && mode !== 'wildcard') savePlan(draftKey, null)
       }
-      await refresh()
-      setNotice(success)
       setModal('')
+      setNotice(success)
+      // The write already succeeded. A failed refresh must never invite a resubmission.
+      await refresh().catch(() => setNotice(success + '. The feed will refresh when reconnected.'))
       return true
     } catch (e) {
       setError((e as Error).message)

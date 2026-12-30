@@ -535,6 +535,7 @@ export async function executeJob(options: Options) {
           if (
             run.builderReport ||
             run.proposal ||
+            run.invalidProposal ||
             run.sceneModule ||
             run.repaired ||
             run.investigated

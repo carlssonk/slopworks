@@ -297,7 +297,7 @@ export async function produceLinked(
     const prefix = rev.key + '/'
     const updates =
       run.refresh && prior?.candidate
-        ? reapply(repo, childRun(parent!, prior), rev.base)
+        ? reapply(repo, childRun(parent!, prior), rev.base, true)
         : Object.fromEntries(
             Object.entries(edits)
               .filter(([f]) => f.startsWith(prefix))
@@ -314,6 +314,21 @@ export async function produceLinked(
   }
   const changed = rows.filter(({ rev }) => rev.candidate)
   if (!changed.length) throw Error('No new changes were produced.')
+  // The old demo only describes its original repository. If those edits
+  // already landed, verify the remaining repositories with their own checks.
+  const previousDemo =
+    run.refresh && parent?.previewRepo
+      ? rows.find(({ rev }) => rev.id === parent.previewRepo)
+      : undefined
+  const demoLanded = previousDemo && !previousDemo.rev.candidate
+  if (demoLanded) {
+    delete run.requirements
+    delete run.defect
+    recorder(report, 'after')('Slopworks', previousDemo.rev.key + ' · Prior review', {
+      status: 'observed',
+      detail: 'The branch already contains these edits. This review covers the remaining changes.',
+    })
+  }
   const demo = surface?.rev.candidate
     ? surface
     : changed.find(({ repo }) => repo.runner?.kind === 'browser')
@@ -334,7 +349,7 @@ export async function produceLinked(
     part.recording = repo.runner
       ? { kind: repo.runner.kind, seed: repo.runner.kind === 'game' ? repo.runner.seed : undefined }
       : undefined
-    part.feature = web && run.refresh ? parent?.feature : undefined
+    part.feature = web && run.refresh && !demoLanded ? parent?.feature : undefined
     part.requirements = web ? run.requirements : undefined
     part.defect = web ? run.defect : undefined
     const planning =

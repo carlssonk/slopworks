@@ -38,6 +38,7 @@ export async function produce(
     throw new Error('This retry requires the original verification planner.')
   if (run.refresh || run.rerecord) {
     run.proposal = parent?.proposal
+    run.invalidProposal = parent?.invalidProposal
     run.native = parent?.native
     run.sceneModule = parent?.sceneModule
   }

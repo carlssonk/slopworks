@@ -362,79 +362,108 @@ test('two projects run concurrently with independent Cloud callbacks and cancell
   await assert.rejects(post(c, 'claim', { id: second.id }), /403/)
 })
 
-test('an expired verifier gets one fresh sandbox for saved edits and rejects old callbacks', async (t) => {
-  const h = await harness()
-  t.after(h.close)
-  const { machine, connection } = await pair(h)
-  const project = (await h.api('projects', { path: 'test/trails' })).id
-  await h.api('settings', { timeout: 5, target: { machine: machine.id, agent: 'Codex' } })
-  await h.api('runs', { project, goal: 'Improve', criteria: '' })
-  const id = h.jobs[0].job
-  const original = (step: string, data?: object) =>
-    fetch(h.url + '/jobs/' + id + '/' + step, {
-      method: 'POST',
-      headers: { authorization: 'Bearer ' + h.secrets.build },
-      body: JSON.stringify(data),
-    })
-  assert.equal((await original('claim')).status, 200)
-  assert.equal((await original('prepare', { prompt: 'first' })).status, 200)
-  await post(connection, 'claim', { id })
-  await post(connection, 'complete', { id, edits: { 'index.html': 'saved' } })
-  assert.equal((await h.state()).runs[0].awaitingVerification, true)
-  const expire = () =>
-    h.db
-      .prepare("UPDATE records SET value=json_set(value,'$.deadline',?) WHERE key='job'")
-      .bind(Date.now() - 1000)
-      .run()
-  await expire()
-  const retries: { job: Job; secret: string }[] = []
-  const app = application({
-    authenticate: async (req) =>
-      new URL(req.url).pathname.startsWith('/jobs/personal/') ? 'personal' : 'sandbox',
-    source: {
-      backend: 'Sandbox',
-      repositories: async () => [],
-      inspect: async () => {
-        throw new Error('unexpected project fetch')
-      },
-      head: async () => h.head(),
-      dispatch: async (job, repo, personal, secret) => {
-        assert.equal(repo, 'test/trails')
-        assert.equal(personal, true)
-        assert.ok(secret)
-        retries.push({ job, secret })
-      },
+for (const linked of [false, true])
+  test(
+    'an expired verifier gets one fresh sandbox for saved edits and rejects old callbacks · ' +
+      (linked ? 'linked' : 'single'),
+    async (t) => {
+      const h = await harness()
+      t.after(h.close)
+      const { machine, connection } = await pair(h)
+      let p = await h.api('projects', { path: 'test/trails' })
+      const project = p.id
+      if (linked)
+        for (const path of ['test/second', 'test/third']) {
+          const { profile, base } = await h.api('projects/inspect', { path })
+          p = await h.api('projects/' + project + '/repositories', {
+            action: 'save',
+            path,
+            base,
+            profile,
+            readOnly: false,
+            version: p.version,
+          })
+        }
+      const repositories = linked ? p.linked.map((r: { id: string }) => r.id) : undefined
+      const edits = { [linked ? 'second/index.html' : 'index.html']: 'saved' }
+      await h.api('settings', { timeout: 5, target: { machine: machine.id, agent: 'Codex' } })
+      await h.api('runs', { project, repositories, goal: 'Improve', criteria: '' })
+      const id = h.jobs[0].job
+      const original = (step: string, data?: object) =>
+        fetch(h.url + '/jobs/' + id + '/' + step, {
+          method: 'POST',
+          headers: { authorization: 'Bearer ' + h.secrets.build },
+          body: JSON.stringify(data),
+        })
+      assert.equal((await original('claim')).status, 200)
+      assert.equal((await original('prepare', { prompt: 'first' })).status, 200)
+      await post(connection, 'claim', { id })
+      await post(connection, 'complete', { id, edits })
+      assert.equal((await h.state()).runs[0].awaitingVerification, true)
+      const expire = () =>
+        h.db
+          .prepare("UPDATE records SET value=json_set(value,'$.deadline',?) WHERE key='job'")
+          .bind(Date.now() - 1000)
+          .run()
+      await expire()
+      const retries: { job: Job; secret: string }[] = []
+      const app = application({
+        authenticate: async (req) =>
+          new URL(req.url).pathname.startsWith('/jobs/personal/') ? 'personal' : 'sandbox',
+        source: {
+          backend: 'Sandbox',
+          repositories: async () => [],
+          inspect: async () => {
+            throw new Error('unexpected project fetch')
+          },
+          head: async () => h.head(),
+          dispatch: async (job, repo, personal, secret) => {
+            assert.equal(repo, linked ? 'test/second' : 'test/trails')
+            assert.deepEqual(
+              job.repositories,
+              linked
+                ? [
+                    { path: 'test/second', write: false },
+                    { path: 'test/third', write: false },
+                  ]
+                : undefined,
+            )
+            assert.equal(personal, true)
+            assert.ok(secret)
+            retries.push({ job, secret })
+          },
+        },
+      })
+      const request = (path: string, secret: string, data?: object) =>
+        app.request(
+          path,
+          {
+            method: data ? 'POST' : 'GET',
+            headers: { authorization: 'Bearer ' + secret },
+            body: JSON.stringify(data),
+          },
+          { DB: h.db, MEDIA: h.media },
+        )
+      const poll = () => request('/jobs/personal/poll', connection.secret, info)
+      assert.equal((await poll()).status, 200)
+      assert.equal(retries.length, 1)
+      const { job, secret } = retries[0]
+      assert.notEqual(job.id, id)
+      assert.equal(job.role, 'build')
+      assert.ok(job.deadline <= Date.now() + 300000)
+      assert.equal((await original('verifying')).status, 409)
+      const path = '/jobs/' + job.id + '/'
+      assert.equal((await request(path + 'claim', connection.secret, {})).status, 409)
+      assert.equal((await request(path + 'claim', secret, {})).status, 200)
+      assert.equal((await request(path + 'prepare', secret, { prompt: 'ignored' })).status, 200)
+      assert.deepEqual(await (await request(path + 'edits', secret)).json(), edits)
+      assert.deepEqual((await (await poll()).json()).waiting, [])
+      await expire()
+      assert.equal((await poll()).status, 200)
+      assert.equal(retries.length, 1)
+      assert.equal((await h.state()).runs[0].status, 'failed')
     },
-  })
-  const request = (path: string, secret: string, data?: object) =>
-    app.request(
-      path,
-      {
-        method: data ? 'POST' : 'GET',
-        headers: { authorization: 'Bearer ' + secret },
-        body: JSON.stringify(data),
-      },
-      { DB: h.db, MEDIA: h.media },
-    )
-  const poll = () => request('/jobs/personal/poll', connection.secret, info)
-  assert.equal((await poll()).status, 200)
-  assert.equal(retries.length, 1)
-  const { job, secret } = retries[0]
-  assert.notEqual(job.id, id)
-  assert.equal(job.role, 'build')
-  assert.ok(job.deadline <= Date.now() + 300000)
-  assert.equal((await original('verifying')).status, 409)
-  const path = '/jobs/' + job.id + '/'
-  assert.equal((await request(path + 'claim', connection.secret, {})).status, 409)
-  assert.equal((await request(path + 'claim', secret, {})).status, 200)
-  assert.equal((await request(path + 'prepare', secret, { prompt: 'ignored' })).status, 200)
-  assert.deepEqual(await (await request(path + 'edits', secret)).json(), { 'index.html': 'saved' })
-  assert.deepEqual((await (await poll()).json()).waiting, [])
-  await expire()
-  assert.equal((await poll()).status, 200)
-  assert.equal(retries.length, 1)
-  assert.equal((await h.state()).runs[0].status, 'failed')
-})
+  )
 
 test('Checks re-records a legacy review with verifier-only packets and the exact Git bundle', async (t) => {
   const h = await harness()

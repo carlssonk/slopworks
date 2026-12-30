@@ -6,6 +6,22 @@ export const proposal = z.strictObject({
   command: argv.optional(),
   compare: z.boolean().optional(),
 })
+// Keep malformed metadata out of the candidate and never attempt its command.
+// null is a transport marker for an invalid optional check, undefined for absent.
+export function optionalProposal(value: unknown) {
+  if (value === undefined) return
+  return proposal.safeParse(value).data ?? null
+}
+
+export function proposalFile(text: string | undefined) {
+  if (text === undefined) return
+  try {
+    return optionalProposal(JSON.parse(text))
+  } catch {
+    return null
+  }
+}
+
 export const result = z.strictObject({
   status: z.enum(['passed', 'failed', 'skipped', 'unavailable', 'observed']),
   value: z.string().max(80).optional(),

@@ -8,7 +8,7 @@ All new work uses one candidate and one owner decision. Previous milestones incl
 
 Use `pnpm verify` to check TypeScript, build the production frontend, bundle the Worker and run the integration suite.
 
-The offline suite uses temporary Git repositories, actual branch checks, Chromium, a local Worker with D1 and R2, and pushes to disposable Git remotes. Providers and external services use controlled responses. The earlier M4 pilot included human judgments. Its private evidence and the latest disposable captures stay outside version control.
+The offline suite uses temporary Git repositories, actual branch checks, Chromium, a local Worker with D1 and R2, and pushes to disposable Git remotes. Providers and external services use controlled responses.
 
 The [live CLI check](../tests/native-live.ts) is optional and consumes subscription usage. It runs with full CLI access in a disposable copy of Trail log. Sign in to the provider first and install Playwright Chromium. Run either phase with `Codex` or `"Claude Code"` as the last argument.
 
@@ -32,20 +32,6 @@ The [phone walkthrough](../tests/outcomes.test.ts) follows one project through d
 | M13 · Multiple changes | [Local queue](../tests/review-queue.test.ts), [hosted queue](../tests/cloud.test.ts) | Recheck remaining edits after approval and block stale decisions. |
 | M14 · Hosted execution | [Scheduled Worker](../tests/cloud-autonomy.test.ts), [protocol](../cloud/personal.md#hosted-schedules) | A scheduled session can reach review with no personal runner. The [image test](../tests/sandbox.test.ts) loads the runner from a restricted source tree. Duplicate triggers, missing permissions, cancellation, interruptions and expiry do not authorize a second attempt. |
 | M15 · Insights | [Reports](../tests/learning.test.ts), [meter](../server/meter.ts), [grouping](../src/metrics.ts) | Trace accepted, failed and rejected work to attempts. Separate queue time from delivery and unknown usage from zero. Require a qualifying follow-up on each timed approval for the kept-per-hour measure. |
-
-## Disposable project trials
-
-These observations predate the workflow removal. The Join trials used isolated copies of the same committed Headlights start screen. An instrumented adapter supplied scripted responses.
-
-An empty field failed native validation. Spaces reached the handler, which already suppressed the join but showed no explanation. A valid padded code reached the callback trimmed and uppercased. The check therefore required feedback for spaces, zero invalid join attempts and a successful neighboring input. A deliberately broken patch printed the right message while calling Join. Verification rejected it. A correct scripted patch passed on desktop and phone. Saving its check in the disposable repository caught a subsequent reversion.
-
-| Exercise | Scripted requests | Peak concurrent requests | Time to review | Observation |
-| --- | ---: | ---: | ---: | --- |
-| Explore | 5 | 2 | 32.0 s | One implementation used the status area and the other used an inline warning. Both reached one comparison. |
-| Split | 5 | 2 | 31.5 s | A handler and a DOM helper were built concurrently. The combined behavior passed before independent review. |
-| Solo standing goal | 3 | 1 | 32.3 s | Of three proposals one had adequate evidence, one lacked a source match and one had low confidence. One change reached review. |
-
-These single observations include Git and browser verification with scripted responses. They do not measure live discovery, creative diversity, networked gameplay, model speed, owner preference, review effort or actual cost. No changes were applied to the source project.
 
 ## Hosted browser checks on 29 December 2026
 

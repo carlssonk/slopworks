@@ -9,10 +9,10 @@ import { chromium } from 'playwright'
 import { api } from '../server/api.ts'
 import { Store } from '../server/store.ts'
 import { git, inspect } from '../server/git.ts'
-import { commandBuilder, type Builder } from '../server/builder.ts'
+import { commandBuilder, implementFiles, receiveNative, type Builder } from '../server/builder.ts'
 import { concerns, finding } from '../src/verification.ts'
 import { evidence } from '../cloud/protocol.ts'
-import { verification } from '../server/evidence-schema.ts'
+import { verification, proposalFile } from '../server/evidence-schema.ts'
 
 function project(t: TestContext, files: Record<string, string>) {
   const root = mkdtempSync(join(realpathSync(tmpdir()), 'universal-'))
@@ -250,4 +250,64 @@ test('a commandless project rejects a required terminal result before implementa
   assert.equal(run.status, 'failed')
   assert.match(run.error!, /required output needs a terminal command/)
   assert.equal(builds, 0)
+})
+
+test('invalid optional agent checks are skipped without losing edits or running commands', async (t) => {
+  const { root, path, base, profile } = project(t, { 'main.rs': 'fn main() {}' })
+  const invalid = { claim: 'Check', command: ['node', '--version'], unexpected: true }
+  assert.equal(proposalFile('{'), null)
+  assert.equal(proposalFile(JSON.stringify(invalid)), null)
+  for (const kind of ['file', 'native']) {
+    const store = new Store(join(root, kind), async (...args) => {
+      const edits = { 'main.rs': 'fn main() { /* changed */ }' }
+      if (kind === 'file')
+        return implementFiles(
+          args,
+          async () => ({ ...edits, '@verification': '{' }),
+          async () => {
+            throw Error('unexpected investigation')
+          },
+        )
+      receiveNative(args[0], args[1], {
+        report: { commands: ['test'], observation: 'Changed' },
+        proposal: invalid,
+      })
+      return edits
+    })
+    const p = store.add(path, { ...profile, agentChecks: true }, base)
+    const run = store.start(p.id, 'Update code', '')
+    await store.execute(run)
+    assert.equal(run.status, 'review', run.error)
+    assert.equal(run.proposal, undefined)
+    assert.equal(
+      run.verification?.observations.find((o) => o.source === 'Agent')?.after?.status,
+      'skipped',
+    )
+    assert.equal(git(path, 'diff', '--name-only', base, run.candidate!), 'main.rs')
+  }
+})
+
+test('repeating a local submission after restart returns the existing review', async (t) => {
+  const { root, path } = project(t, { 'main.rs': 'fn main() {}' })
+  const store = new Store(join(root, 'state'), async () => ({
+    'main.rs': 'fn main(){ /* changed */ }',
+  }))
+  const p = store.add(path)
+  const submissionId = crypto.randomUUID()
+  const run = store.start(p.id, 'Update code', '', undefined, undefined, { submissionId })
+  await store.execute(run)
+  assert.equal(run.status, 'review', run.error)
+  const reopened = new Store(store.dir, store.builder)
+  const response = await api(reopened, 4317).request('/api/runs', {
+    method: 'POST',
+    headers: {
+      Host: 'localhost:4317',
+      Origin: 'http://localhost:4317',
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ project: p.id, goal: run.goal, submissionId }),
+  })
+  assert.equal(response.status, 202)
+  assert.deepEqual(await response.json(), { id: run.id })
+  assert.equal(reopened.state.runs.length, 1)
 })

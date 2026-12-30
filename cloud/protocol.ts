@@ -14,11 +14,13 @@ export function candidateNotes(run: Run) {
     repaired: run.repaired,
     effort: run.effort,
     proposal: run.proposal,
+    invalidProposal: run.invalidProposal,
     sceneModule: run.sceneModule,
     builderReport: run.builderReport,
   }
 }
 export type Job = {
+  pollable?: boolean
   notes?: Partial<ReturnType<typeof candidateNotes>>
   upload?: { key: string; id: string }
   repositories?: { path: string; write: boolean }[]

@@ -28,6 +28,7 @@ import type { promotion } from './backlog.ts'
 
 export const directRequest = z.strictObject({
   project: z.string(),
+  submissionId: z.uuid().optional(),
   waitFor: z.uuid().optional(),
   repositories: selection,
   version: z.string().optional(),
@@ -48,6 +49,12 @@ export function directTask(value: unknown, planner = true) {
   const request = directRequest.parse(value)
   if (planner) request.effort ??= 'auto'
   return request
+}
+
+export function submitted(state: State, project: string, id?: string) {
+  return id
+    ? state.runs.find((run) => run.project === project && run.submissionId === id)
+    : undefined
 }
 
 export type TaskOptions = Omit<
@@ -129,7 +136,7 @@ export function createTask(
   if (waitFor && (screenshot || contextPin))
     throw Error('Screenshots and version-specific context require an independent task.')
   const context = retry
-    ? retryContext(state.runs, retry.run, p, base, branch, retry.edit)
+    ? retryContext(state.runs, retry.run, p, base, branch, retry.edit, repositories)
     : undefined
   if (
     retry &&
@@ -186,6 +193,7 @@ export function createTask(
 
   const run: Run = {
     id: crypto.randomUUID(),
+    submissionId: input.submissionId,
     time: Date.now(),
     project,
     branch,

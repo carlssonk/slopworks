@@ -8,8 +8,6 @@ Slopworks previously offered Solo, Studio, Explore and Split. They tried differe
 
 The owner can define a durable outcome, share examples and decide what to publish. The builder can choose how to reach that outcome. Keeping separate paths added configuration and duplicated handling for verification, retries, cancellation and approval.
 
-The earlier pilot collected blind preferences and shared review time across four Headlights pairs. Six Trail log and Colorpress pairs served as calibration. The study could not establish per-mode acceptance rates or owner minutes. The [disposable Join trial](milestone-validation.md#disposable-project-trials) measured scripted requests and browser checks. The results describe those particular runs.
-
 ## What remains
 
 - Independent checks on a pinned original and candidate, recordings and diff inspection.

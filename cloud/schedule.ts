@@ -6,7 +6,8 @@ import type { Project } from '../src/model.ts'
 import { busy, projectFull } from '../src/model.ts'
 import { online, queued, type Run } from '../src/model.ts'
 import type { Records } from './database.ts'
-import { digest, machineFor, randomToken } from './personal.ts'
+import { createJob } from './jobs.ts'
+import { machineFor } from './personal.ts'
 import type { Job } from './protocol.ts'
 
 export function jobRuns(state: Records) {
@@ -126,34 +127,36 @@ export async function reserve(state: Records, sandbox: boolean) {
       machine = m.id
     }
     const timeout = run.timeout ?? state.timeout
-    const job: Job = {
-      id: crypto.randomUUID(),
-      run: run.id,
-      repositories: run.repositories
-        ? pinned(project, run).map(({ repo, rev }) => ({
-            path: repo.path,
-            write: publish && !!rev.candidate,
-          }))
-        : undefined,
-      role: publish ? 'publish' : 'build',
-      claimed: false,
-      machine,
-      timeout,
-      deadline: Date.now() + 60000 * (publish ? 10 : timeout + 5),
-    }
+    const { job, repo, secret } = await createJob(
+      {
+        pollable: !run.autonomy && !run.discovering,
+        run: run.id,
+        repositories: run.repositories
+          ? pinned(project, run).map(({ repo, rev }) => ({
+              path: repo.path,
+              write: publish && !!rev.candidate,
+            }))
+          : undefined,
+        role: publish ? 'publish' : 'build',
+
+        machine,
+        timeout,
+        deadline: Date.now() + 60000 * (publish ? 10 : timeout + 5),
+      },
+      project.path,
+      sandbox,
+    )
     if (run.autonomy && !publish) {
       const session = state.autonomy?.sessions.find((s) => s.id === run.autonomy && !s.ended)
       if (!session || session.deadline <= Date.now()) continue
       job.deadline = Math.min(job.deadline, session.deadline)
     }
-    const secret = sandbox ? randomToken() : undefined
-    if (secret) job.digest = await digest(secret)
     run.status = publish ? 'publishing' : 'building'
     if (!publish) run.startedAt ??= Date.now()
     state.jobs.push(job)
     starts.push({
       job,
-      repo: job.repositories?.[0]?.path ?? project.path,
+      repo,
       personal: !!run.target || !!run.refresh || (!!ticket && ticket.kind !== 'refine'),
       secret,
     })

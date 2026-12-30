@@ -701,3 +701,47 @@ test('a pre-existing linked integration failure is reported on both revisions', 
   assert.equal(row.after?.exit, 2)
   assert.equal(packets.length, 1)
 })
+
+test('plain retry checks the secondary pin and a failed secondary-only refresh can be retried', async (t) => {
+  const { store, paths, start, set, p } = fixture(t)
+  set({})
+  const failed = await start()
+  assert.equal(failed.status, 'failed')
+  set({
+    'web/index.html': '<h1>Updated web</h1>',
+    'service/index.html': '<h1>Updated service</h1>',
+  })
+  const parent = await start()
+  assert.equal(parent.status, 'review', parent.error)
+  function change(text: string) {
+    writeFileSync(join(paths[1], 'index.html'), text)
+    git(
+      paths[1],
+      '-c',
+      'user.name=Test',
+      '-c',
+      'user.email=test@example.com',
+      'commit',
+      '-am',
+      'Concurrent edit',
+    )
+  }
+  change('<h1>Conflict</h1>')
+  assert.throws(() => store.decide(failed.id, 'retry', ''), /Branch changed/)
+  const refresh = store.start(p.id, parent.goal, '', parent.id, undefined, { refresh: true })
+  await store.execute(refresh)
+  assert.equal(refresh.status, 'failed')
+  assert.match(refresh.error!, /combine changes/)
+  change('<h1>Updated service</h1>')
+  const next = store.start(p.id, parent.goal, '', parent.id, undefined, {
+    refresh: true,
+    retry: { run: refresh },
+  })
+  await store.execute(next)
+  assert.equal(next.status, 'review', next.error)
+  assert.ok(next.repositories![0].candidate)
+  assert.equal(next.repositories![1].candidate, undefined)
+  assert.equal(next.repositories![1].base, git(paths[1], 'rev-parse', 'HEAD'))
+  store.decide(next.id, 'approve', '')
+  assert.equal(git(paths[0], 'rev-parse', 'HEAD'), next.repositories![0].candidate)
+})

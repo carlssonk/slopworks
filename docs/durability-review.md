@@ -18,7 +18,7 @@ The original review below evaluates the earlier feature set. Slopworks subsequen
 
 The [implementation pass](milestone-validation.md) added the remaining milestone features, including hosted Split and optional standing teams. The durability judgments below still describe where I would invest. Keep the strategies optional. The parts I would protect when changing models are the owner's examples, project permissions, confirmed memory, decision history, regression checks and the link from every approval to the exact evidence and commit.
 
-The [disposable Join trial](milestone-validation.md#disposable-project-trials) now covers the experiment proposed below. [Insights](guide.md#measure-results) can compare kept changes per active review hour at a chosen follow-up interval. A missing follow-up is still unknown. No data from a scripted run establishes that a particular strategy improves a real owner's results.
+[Insights](guide.md#measure-results) can compare kept changes per active review hour at a chosen follow-up interval. A missing follow-up is still unknown. No data from a scripted run establishes that a particular strategy improves a real owner's results.
 
 ## What I would change first
 
@@ -131,7 +131,7 @@ The [development plan](../PLAN.md) already puts verified outcomes first. I would
 | M1 · Local Studio | Partly | Keep scoped assignments and optional independent inspection. Freeze the fixed sequence. Revisit if it catches consequential defects missed by simpler runs. |
 | M2 · Hosted Studio | Partly | Reuse checkpoints, stale-response rejection and credential separation. Defer more role-specific infrastructure. |
 | M3 · Team customization | No | Keep historical provider and input records. Park specialty prompts, reporting lines, starter organizations, tactics and additional roster features. |
-| M4 · Solo versus Studio | Yes | Keep the blind evaluation method. The four-pair pilot showed no consistent Studio advantage. Measure decisions and review time per candidate in future trials. |
+| M4 · Solo versus Studio | Yes | Keep the blind evaluation method. Measure decisions and review time per candidate in future trials. |
 | M5 · Explore | Yes | Validate genuinely different directions locally. Ask whether seeing the second option changed the owner's decision enough to justify the extra review time before hosting it. |
 | M6 · Split | Partly | Keep the combined-result tests. Defer hosted Split. Revisit if parallel work shortens time to a kept change after counting integration failures and repairs. |
 | M7 · Autonomy | Yes | Test useful discovery and restraint on projects with known defects and on healthy controls. Count unwanted proposals, repeated ideas and owner time. |
@@ -152,12 +152,6 @@ The [development plan](../PLAN.md) already puts verified outcomes first. I would
 
 **3. Can the product verify work it did not originate?** As a small experiment, accept an existing candidate commit against a known base in a disposable project. Apply the same scope checks, run the owner's saved scenarios, collect evidence and show the usual decision. This is a proposed experiment. It would test whether Slopworks stays valuable when a provider takes over the entire implementation workflow.
 
-## A practical next trial
-
-Use the [Headlights Join case](milestone-validation.md#disposable-project-trials). The current scan identified plausible implementation and test files. That leaves the actual behavior open. An example owner brief could be this short.
-
-> Prevent accidental joins from blank or whitespace-only codes. Show the player what to fix. Preserve valid joins. Use the approved project scope and budget. Leave publishing to me. Show what happened on the original and the proposed version, including any result you could not verify.
-
-Observe the original first. If it already rejects whitespace, determine whether feedback is the actual gap. On both versions try empty, spaces-only and a known valid local test code. Check the visible message and whether a join was attempted, using a local test fixture where necessary. Label the network result unknown if it cannot be observed. Include a deliberately bad candidate that just changes the message while still attempting to join. The check should reject it. Save the verified behavior with owner consent and demonstrate that a later regression is blocked.
+## Measuring outcomes
 
 For the next few objectives, track **changes still kept after an agreed follow-up period per active owner hour**. Include time spent on discarded versions and redirects. Report regressions, repeat corrections, elapsed delivery and measured spend alongside it. When this review was written the timer covered one visit on eligible local reviews. The new report combines visits within one browser tab. Record off-screen work separately during trials.

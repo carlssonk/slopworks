@@ -107,7 +107,9 @@ for (const native of [true, false])
       }
       const p = await h.api('projects', {
         path,
-        profile: native ? scan.profile : { ...scan.profile, repository: true, editable: [] },
+        profile: native
+          ? { ...scan.profile, agentChecks: true }
+          : { ...scan.profile, repository: true, editable: [] },
         base: scan.base,
       })
       const objective = { project: p.id, goal: 'Highlight newly logged hikes', criteria: '' }
@@ -195,7 +197,11 @@ for (const native of [true, false])
         await send('complete', { edits }, 400)
         if (!native) await send('complete', { edits: { '.github/deploy.yml': 'bad' }, report }, 400)
         else await send('complete', { edits: { '../invalid': 'bad' }, report }, 400)
-        await send('complete', { edits, report })
+        await send('complete', {
+          edits,
+          report,
+          proposal: native ? { claim: 'Invalid check', extra: true } : undefined,
+        })
         await send('workspace', {}, 403)
         assert.equal(
           await h.media.head('handoffs/' + h.jobs[0].job + '/workspace-build.tar.gz'),
@@ -206,6 +212,14 @@ for (const native of [true, false])
       const [run] = (await h.state()).runs
       assert.equal(run.status, 'review', run.error)
       assert.equal(run.builderReport?.observation, 'New hike highlighted in browser.')
+      if (native) {
+        assert.equal(run.proposal, undefined)
+        assert.equal(
+          run.verification?.observations.find((row) => row.label === 'Optional agent check')?.after
+            ?.status,
+          'skipped',
+        )
+      }
       assert.ok(run.feature?.requirements.length)
       assert.match(run.diff!, /deleted file mode/)
       assert.equal(h.head(), run.base)

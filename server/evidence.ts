@@ -81,6 +81,13 @@ export async function proposedCheck(
   signal: AbortSignal,
   report: Verification,
 ) {
+  if (run.invalidProposal) {
+    recorder(report, 'after')('Agent', 'Optional agent check', {
+      status: 'skipped',
+      detail: 'The agent supplied an invalid verification proposal. No proposed command ran.',
+    })
+    return
+  }
   const command = run.proposal?.command
   if (!command || !p.agentChecks || run.repositories) return
   for (const side of ['before', 'after'] as const) {

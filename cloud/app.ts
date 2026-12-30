@@ -1,3 +1,6 @@
+import { runtimeStep, destroyRuntime } from './runtime-step.ts'
+import { artifactStep, result, bundleKey } from './artifacts.ts'
+import { authorizedJob, pollJob, recoverJob, rejected, workspaceKey } from './jobs.ts'
 import { hostedCapabilities, personalAccess } from './capabilities.ts'
 import {
   beginInspection,
@@ -14,6 +17,7 @@ import {
 import { opinionSubject, opinionVerdict, type InspectionRequest } from '../server/inspection.ts'
 import {
   directTask,
+  submitted,
   retryInput,
   assertScope,
   revisionInput,
@@ -25,7 +29,7 @@ import {
   rejectReview,
   delivered,
 } from '../server/tasks.ts'
-import { proposal, verification } from '../server/evidence-schema.ts'
+import { optionalProposal } from '../server/evidence-schema.ts'
 import { hasMedia } from '../src/verification.ts'
 import { permitted } from '../src/model.ts'
 import { remoteHead, remotePins, remoteStatus } from './links.ts'
@@ -61,7 +65,6 @@ import {
 import { savedRoutine, sealTrigger, type Probe } from './routine.ts'
 import {
   acceptance,
-  featureSchema,
   parseAcceptance,
   setAcceptance,
   PlanError,
@@ -90,15 +93,7 @@ import { dismiss } from '../server/retry.ts'
 import { decision } from '../server/decision.ts'
 import { discoverySourceSchema } from '../server/standing.ts'
 import { due, read, type Records } from './database.ts'
-import {
-  captureFiles,
-  sceneFiles,
-  bundle,
-  evidence,
-  evidenceKey,
-  type Job,
-  type Role,
-} from './protocol.ts'
+import { bundle, evidence, evidenceKey, type Job, type Role } from './protocol.ts'
 import {
   taskHeader,
   taskScope,
@@ -121,19 +116,11 @@ export type Bindings = {
   ASSETS: Fetcher
 }
 type User = 'owner' | 'sandbox' | 'personal' | 'claude' | Role
+export type AppEnv = { Bindings: Bindings; Variables: { user: User } }
 type Services = { source: Source; authenticate(req: Request): Promise<User | undefined> }
 const taskId = (job: Job) => job.task ?? job.id
 function scope(job: Job, editable: string[]) {
   return taskScope(job.stage, job.suppliedFiles ?? editable)
-}
-function workspaceKey(job: Job, run: Run, stage = job.stage) {
-  if (
-    job.role === 'build' &&
-    (run.repository || run.native) &&
-    run.target &&
-    (stage === 'build' || stage === 'repair' || (run.discovering && stage === 'discover'))
-  )
-    return 'handoffs/' + job.id + '/workspace-' + stage + '.tar.gz'
 }
 // Only clean up after the D1 write commits. Another callback can still win
 // a version conflict and need this archive.
@@ -164,54 +151,6 @@ async function clearWorkspace(media: R2Bucket, job: Job, run: Run) {
       .delete(keys)
       .catch(() => console.warn('Could not remove temporary repository archive.'))
 }
-async function destroyRuntime(env: Bindings, job: Job) {
-  if (!job.runtime || !env.SANDBOX) return
-  await env.SANDBOX.getByName(job.runtime)
-    .fetch('https://internal/runtime/stop', { method: 'POST' })
-    .catch(() => console.warn('Runtime cleanup deferred to alarm.'))
-}
-const result = z.strictObject({
-  verification: verification.optional(),
-  stats: z.unknown().optional(),
-  sheet: z.unknown().optional(),
-  builderReport: reportSchema.optional(),
-  agentCapture: z
-    .strictObject({
-      id: z.enum(['capture', 'agent']),
-      label: z.enum(['Agent capture', 'Agent scene']),
-      width: z.number().int().min(1).max(4096),
-      height: z.number().int().min(1).max(4096),
-      video: z.literal(false),
-    })
-    .optional(),
-  challenge: z
-    .strictObject({
-      verdict: z.enum(['clear', 'concern', 'unavailable']),
-      finding: z.string().min(1).max(320),
-      check: z.string().min(1).max(320),
-    })
-    .optional(),
-  effort: z.enum(['standard', 'high']).optional(),
-  replanned: z.boolean().optional(),
-  investigated: z.boolean().optional(),
-  sceneModule: sceneSource.optional(),
-  proposal: proposal.optional(),
-  feature: featureSchema.optional(),
-  repaired: z.boolean().optional(),
-  candidate: z.string().regex(/^[a-f0-9]{40}$/),
-  diff: z.string().min(1).max(400000),
-  checks: z.array(z.string().max(2500)).min(1).max(500),
-})
-const notes = result.pick({
-  candidate: true,
-  builderReport: true,
-  effort: true,
-  repaired: true,
-  investigated: true,
-  proposal: true,
-  sceneModule: true,
-})
-const rejected = () => new Error('This action is no longer available.')
 function find<T extends { id: string }>(items: T[], id: string) {
   const item = items.find((r) => r.id === id)
   if (!item) throw rejected()
@@ -241,9 +180,6 @@ function publicTest(test?: Probe) {
 }
 function remove(state: Records, job: Job) {
   state.jobs.splice(state.jobs.indexOf(job), 1)
-}
-function bundleKey(run: Run) {
-  return run.saved ? run.saved.source + '/checkpoint-' + run.saved.sha : run.id + '/' + bundle
 }
 function finishError(state: Records, job: Job, message: string) {
   const run = find(jobRuns(state), job.run)
@@ -276,7 +212,7 @@ export function application({ source, authenticate }: Services) {
       throw new Error('Wait for the Claude connection test or cancel it first.')
     return source
   }
-  const app = new Hono<{ Bindings: Bindings; Variables: { user: User } }>()
+  const app = new Hono<AppEnv>()
   app.onError((e, c) =>
     c.json(
       {
@@ -366,26 +302,10 @@ export function application({ source, authenticate }: Services) {
           job.response &&
           !job.verificationRetry
         ) {
-          const secret = randomToken()
-          const retry: Job = {
-            id: crypto.randomUUID(),
-            run: run.id,
-            role: 'build',
-            claimed: false,
-            digest: await digest(secret),
-            handoff: 'ready',
-            response: job.response,
-            verificationRetry: true,
-            suppliedFiles: job.suppliedFiles,
-            investigation: job.investigation,
-            machine: job.machine,
-            stage: job.stage,
-            requirements: job.requirements,
-            deadline: Date.now() + 5 * 60000,
-          }
+          const retry = await recoverJob(job, connected(current.state, run.project).path)
           remove(current.state, job)
-          current.state.jobs.push(retry)
-          retries.push({ job: retry, secret, repo: connected(current.state, run.project).path })
+          current.state.jobs.push(retry.job)
+          retries.push(retry)
         } else {
           finishError(current.state, job, 'Job expired. Check the runner logs before retrying.')
         }
@@ -942,7 +862,7 @@ export function application({ source, authenticate }: Services) {
                     : undefined,
                 proposal:
                   run.native && !run.repositories && project.agentChecks && job.stage === 'build'
-                    ? proposal.optional().parse(data.proposal)
+                    ? optionalProposal(data.proposal)
                     : undefined,
               }
             : checkedEdits(data.edits, scope(job, permitted(project, run.repositories)))
@@ -1222,12 +1142,16 @@ export function application({ source, authenticate }: Services) {
   app.post('/api/runs', async (c) => {
     const data = directTask(await c.req.json())
     const initial = await load(c.env)
+    const existing = submitted(initial.state, data.project, data.submissionId)
+    if (existing) return c.json({ id: existing.id, status: existing.status }, 202)
     const project = connected(initial.state, data.project)
     assertScope(project, undefined, data.version)
     const repositories = await remotePins(source, project, data.repositories)
     const base = repositories?.[0].base ?? (await source.head(project))
     return retryConflict(async () => {
       const { state, save } = await read(c.env.DB)
+      const duplicate = submitted(state, data.project, data.submissionId)
+      if (duplicate) return c.json({ id: duplicate.id, status: duplicate.status }, 202)
       const p = connected(state, data.project)
       if (
         JSON.stringify(project) !== JSON.stringify(p) ||
@@ -1430,15 +1354,17 @@ export function application({ source, authenticate }: Services) {
   // dispatched job of its role. Closed and cancelled jobs never accept results.
   app.all('/jobs/:id/:step', async (c) => {
     const { id, step } = c.req.param()
+    const user = c.get('user')
+    const authorization = c.req.header('authorization')
+    if (c.req.method === 'GET' && (step === 'active' || step === 'edits')) {
+      const status = await pollJob(c.env.DB, id, step, user, authorization)
+      if (status === 200) return c.json({ ok: true })
+      if (status === 204) return c.body(null, 204)
+      if (status === 409) return c.json({ error: 'Inactive job.' }, 409)
+    }
     const { state, save } = await load(c.env)
     const job = state.jobs.find((j) => j.id === id)
-    if (
-      !job ||
-      (job.digest
-        ? c.get('user') !== 'sandbox' ||
-          (await digest(c.req.header('authorization')!.slice(7))) !== job.digest
-        : job.role !== c.get('user'))
-    )
+    if (!job || !(await authorizedJob(job, user, authorization)))
       return c.json({ error: 'Inactive job.' }, 409)
     const run = find(jobRuns(state), job.run)
     const method = c.req.method
@@ -1586,76 +1512,7 @@ export function application({ source, authenticate }: Services) {
       await clearWorkspace(c.env.MEDIA, job, run)
       return c.json({ ok: true })
     }
-    if (step.startsWith('runtime-')) {
-      const sandbox = c.env.SANDBOX
-      if (run.repositories) {
-        if (step === 'runtime-start' && !job.runtime && method === 'POST')
-          job.runtimeRepo = z.object({ repo: z.string() }).parse(await c.req.json()).repo
-        const target = pinned(project, run).find((x) => x.rev.id === job.runtimeRepo)
-        if (!target || target.rev.readOnly) throw rejected()
-        project = target.repo
-      }
-      const runner = project.runner
-      if (
-        !sandbox ||
-        !job.digest ||
-        job.role !== 'build' ||
-        (run.status !== 'building' && run.status !== 'verifying') ||
-        !runner ||
-        runner.kind === 'cli' ||
-        !runner.web
-      )
-        throw rejected()
-      const action = step.slice(8)
-      if (action === 'start' && method === 'POST' && !job.runtime) {
-        job.runtime = 'runtime-' + crypto.randomUUID()
-        await save()
-        const res = await sandbox.getByName(job.runtime).fetch('https://internal/runtime/start', {
-          method: 'POST',
-          body: JSON.stringify({
-            deadline: job.deadline,
-            config: {
-              web: runner.web,
-              setup: runner.setup,
-              check: runner.check,
-              entry: project.entry,
-            },
-          }),
-        })
-        if (!res.ok) throw new Error('Could not launch verifier app container.')
-        return c.json({ ok: true })
-      }
-      if (!job.runtime) throw rejected()
-      if (action === 'stop' && method === 'POST') {
-        await destroyRuntime(c.env, job)
-        delete job.runtime
-        await save()
-        return c.json({ ok: true })
-      }
-      if (!(
-        (action === 'status' && method === 'GET') ||
-        (action === 'init' && method === 'PUT') ||
-        (action === 'request' && method === 'POST')
-      ))
-        throw rejected()
-      const length = Number(c.req.header('content-length'))
-      if (
-        method !== 'GET' &&
-        (!Number.isSafeInteger(length) ||
-          length <= 0 ||
-          length > (action === 'init' ? 64 : 2) * 1024 * 1024)
-      )
-        throw rejected()
-      // Only the request body crosses the boundary. Never relay job headers.
-      const res = await sandbox.getByName(job.runtime).fetch('https://internal/runtime/' + action, {
-        method,
-        body: c.req.raw.body as unknown as WorkerStream | null,
-        redirect: 'manual',
-      })
-      if (action === 'status' && res.status === 503) return c.json({ phase: 'starting' })
-      if (!res.ok) throw new Error('App container unavailable.')
-      return c.body(res.body as unknown as ReadableStream)
-    }
+    if (step.startsWith('runtime-')) return runtimeStep(c, step, job, run, project, save)
     if (
       job.role === 'build' &&
       run.target &&
@@ -1998,168 +1855,8 @@ export function application({ source, authenticate }: Services) {
         )
       }
     }
-    if (method === 'GET') {
-      if (
-        step === 'retry.bundle' &&
-        job.role === 'build' &&
-        run.resume === 'verification' &&
-        run.saved &&
-        run.status === 'building'
-      ) {
-        const snapshot = await c.env.MEDIA.get(bundleKey(run))
-        if (!snapshot) throw rejected()
-        return c.body(snapshot.body as unknown as ReadableStream)
-      }
-      const sourceRun = job.role === 'publish' ? run : parent
-      const mark = run.moment ?? run.region
-      const selected = run.visualRepair
-        ? run.visualRepair.view + '-after.png'
-        : mark && mark.device + '-after.' + (run.moment ? 'webm' : 'png')
-      const matchedView =
-        run.rerecord &&
-        parent?.agentCapture &&
-        evidence(parent).includes(step) &&
-        step.startsWith('scene-')
-      if (
-        !sourceRun ||
-        (step !== bundle && !(job.role === 'build' && (step === selected || matchedView)))
-      )
-        throw rejected()
-      const file = await c.env.MEDIA.get(
-        step === bundle ? bundleKey(sourceRun) : evidenceKey(sourceRun, step),
-      )
-      if (!file) return c.notFound()
-      return c.body(file.body as unknown as ReadableStream)
-    }
-    if (
-      step === 'manifest' &&
-      method === 'POST' &&
-      job.role === 'build' &&
-      run.status === 'verifying' &&
-      run.repositories &&
-      !run.previewRepo
-    ) {
-      const manifest = z
-        .strictObject({
-          preview: z.string(),
-          changes: z
-            .array(
-              z.strictObject({
-                id: z.string(),
-                candidate: z.string().regex(/^[a-f0-9]{40}$/),
-                diff: z.string().min(1).max(400000),
-                checks: z.array(z.string().max(2500)).min(1).max(80),
-              }),
-            )
-            .min(1)
-            .max(run.repositories.length),
-        })
-        .parse(await c.req.json())
-      const rows = pinned(project, run)
-      for (const change of manifest.changes) {
-        const rev = rows.find((x) => x.rev.id === change.id)?.rev
-        if (!rev || rev.candidate || rev.readOnly || change.candidate === rev.base) throw rejected()
-        Object.assign(rev, change)
-      }
-      const main = rows.find((x) => x.rev.id === manifest.preview && x.rev.candidate)
-      if (!main || combinedDiff(run.repositories).length > 400000) throw rejected()
-      run.previewRepo = manifest.preview
-      const runner = main.repo.runner
-      run.recording = runner
-        ? { kind: runner.kind, seed: runner.kind === 'game' ? runner.seed : undefined }
-        : undefined
-      await save()
-      return c.json({ ok: true })
-    }
-    if (
-      step === 'applied' &&
-      method === 'POST' &&
-      job.role === 'publish' &&
-      run.repositories &&
-      run.status === 'publishing'
-    ) {
-      const { id } = z.strictObject({ id: z.string() }).parse(await c.req.json())
-      const row = pinned(project, run).find((x) => x.rev.id === id)
-      if (!row?.rev.candidate || (await source.head(row.repo)) !== row.rev.candidate)
-        throw rejected()
-      row.rev.published = true
-      await save()
-      return c.json({ ok: true })
-    }
-    const required = [bundle, ...evidence(run)]
-    if (
-      run.native &&
-      (!run.parent || (run.rerecord && parent?.agentCapture?.id === 'capture')) &&
-      !run.repositories &&
-      run.status === 'verifying'
-    )
-      required.push(...captureFiles)
-    if (run.native && !run.repositories && run.status === 'verifying') required.push(...sceneFiles)
-    const checkpoint = /^checkpoint-([0-9a-f]{40})$/.exec(step)?.[1]
-    if (method === 'POST' && step === 'candidate-notes') {
-      if (
-        job.role !== 'build' ||
-        run.status !== 'verifying' ||
-        run.refresh ||
-        run.rerecord ||
-        run.repositories ||
-        run.resume === 'verification' ||
-        (run.target && job.handoff !== 'ready')
-      )
-        throw rejected()
-      const fields = notes.parse(await c.req.json())
-      if (
-        (fields.proposal && !project.agentChecks) ||
-        (fields.sceneModule && (!run.native || !run.requirements?.[0]?.manual)) ||
-        (fields.builderReport && !run.native && !run.repository)
-      )
-        throw rejected()
-      // Keep notes pending until the matching immutable Git bundle is durable.
-      job.notes = fields
-      await save()
-      return c.json({ ok: true })
-    }
-    if (method === 'PUT' && job.role === 'build' && (required.includes(step) || checkpoint)) {
-      if (
-        checkpoint &&
-        (run.status !== 'verifying' ||
-          run.refresh ||
-          run.rerecord ||
-          run.resume === 'verification' ||
-          checkpoint === run.base ||
-          (job.notes && job.notes.candidate !== checkpoint) ||
-          (run.target && job.handoff !== 'ready'))
-      )
-        throw rejected()
-      const size = Number(c.req.header('content-length'))
-      if (!Number.isSafeInteger(size) || size <= 0 || size > 64 * 1024 * 1024 || !c.req.raw.body)
-        throw new Error('Artifact must be 1 byte to 64 MiB.')
-      const saved = await c.env.MEDIA.put(
-        checkpoint ? run.id + '/' + step : evidenceKey(run, step),
-        c.req.raw.body as unknown as Parameters<R2Bucket['put']>[1],
-        { onlyIf: { etagDoesNotMatch: '*' } },
-      )
-      if (!saved && !checkpoint) throw new Error('Evidence already uploaded.')
-      if (checkpoint) {
-        // Immutable per candidate. A concurrent D1 writer may have won after
-        // the R2 upload. A repeat can attach the same object without replacing it.
-        if (job.notes) {
-          const { candidate: _, ...fields } = job.notes
-          run.sceneModule = fields.sceneModule
-          Object.assign(run, fields)
-          delete job.notes
-        }
-        if ((run.repository || run.native) && run.target) {
-          const output = job.response && (await c.env.MEDIA.get(job.response))
-          if (!output || !workspaceKey(job, run)) throw rejected()
-          run.builderReport = reportSchema.parse((await output.json<{ report: unknown }>()).report)
-        }
-        run.saved = { source: run.id, sha: checkpoint }
-        run.repaired = job.repaired ?? run.repaired
-        await save()
-      }
-      return c.json({ ok: true })
-    }
+    const artifact = await artifactStep(c, step, job, run, project, parent, source, save)
+    if (artifact) return artifact
     if (method !== 'POST') throw rejected()
     let launch: Awaited<ReturnType<typeof prepareVisual>>
     if (step === 'failed') {
@@ -2222,9 +1919,14 @@ export function application({ source, authenticate }: Services) {
         throw rejected()
       if (run.visualRepair && (!parent || data.repaired || data.candidate === parent.candidate))
         throw rejected()
+      const previousDemo =
+        run.refresh && parent?.previewRepo
+          ? run.repositories?.find((rev) => rev.id === parent.previewRepo)
+          : undefined
+      const expectedFeature = previousDemo && !previousDemo.candidate ? undefined : parent?.feature
       if (
         (run.refresh || run.visualRepair) &&
-        JSON.stringify(data.feature) !== JSON.stringify(parent?.feature)
+        JSON.stringify(data.feature) !== JSON.stringify(expectedFeature)
       )
         throw rejected()
       const submitted = { ...run, verification: data.verification, agentCapture: data.agentCapture }

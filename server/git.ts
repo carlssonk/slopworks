@@ -370,7 +370,7 @@ export async function snapshot(
 
 // Replay only the reviewed edits. The new tree starts at the latest branch tip,
 // so unrelated files (including deletions) always come from the new base.
-export function reapply(p: Project, prior: Run, base: string) {
+export function reapply(p: Project, prior: Run, base: string, allowEmpty = false) {
   const sha = prior.candidate
   if (
     !sha ||
@@ -454,7 +454,7 @@ export function reapply(p: Project, prior: Run, base: string) {
     if (!content.equals(current))
       edits[path] = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(content)
   }
-  if (!Object.keys(edits).length)
+  if (!allowEmpty && !Object.keys(edits).length)
     throw new Error('The branch already contains these edits. No new changes to review.')
   return { ...edits }
 }
