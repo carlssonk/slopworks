@@ -11,9 +11,11 @@ import {
   type Run,
   type State,
   type Target,
+  openAnswer,
 } from '../src/model.ts'
 import { hasMedia, hasVideo } from '../src/verification.ts'
 import { effortRisk, type EffortMode } from '../src/effort.ts'
+import { layered, layerNames, withRequired } from '../src/layers.ts'
 import { objectiveGoal } from './contract.ts'
 import { evidence } from './planning.ts'
 import { branchStatus, pendingPublication, selection } from './links.ts'
@@ -35,8 +37,11 @@ export const directRequest = z.strictObject({
   defect: z.boolean().optional(),
   proof: ownerProof.optional(),
   screenshot: z.string().uuid().optional(),
+  // The planning chat this task continues. Local tasks only.
+  conversation: z.uuid().optional(),
   evidence: evidence.optional(),
   effort: z.enum(['auto', 'standard', 'high']).optional(),
+  layers: z.array(z.enum(layerNames)).max(layerNames.length).optional(),
   recommendedHigh: z.boolean().optional(),
   contextPin: z
     .strictObject({ base: z.string().regex(/^[a-f0-9]{40}$/), version: z.string() })
@@ -45,10 +50,8 @@ export const directRequest = z.strictObject({
   criteria: z.string().trim().max(120).default(''),
 })
 
-export function directTask(value: unknown, planner = true) {
-  const request = directRequest.parse(value)
-  if (planner) request.effort ??= 'auto'
-  return request
+export function directTask(value: unknown) {
+  return directRequest.parse(value)
 }
 
 export function submitted(state: State, project: string, id?: string) {
@@ -75,6 +78,7 @@ export type TaskOptions = Omit<
   rerecord?: boolean
   refresh?: boolean
   retry?: { run: Run; edit?: RetryEdit }
+  reply?: { run: Run; text: string }
   region?: Run['region']
   moment?: Run['moment']
 }
@@ -98,6 +102,22 @@ export function assertScope(p: Project, previous?: Run, version?: string) {
     throw Error('Repository permissions have changed. Start a new task.')
 }
 
+// Explore, Autopilot and promoted ideas are workflows the owner chose. A Direct
+// task starts with nothing added. Replays keep the choices of the original.
+function taskLayers(input: TaskInput, sample: boolean, previous?: Run) {
+  if (sample || input.autonomous || input.proposed) return
+  const replay =
+    (input.retry && !input.retry.edit) ||
+    input.reply ||
+    input.refresh ||
+    input.rerecord ||
+    input.visualRepair
+  const layers = input.layers ?? (replay ? previous?.layers : (previous?.layers ?? []))
+  // Recording a demo needs a plan. So does reproducing a defect, unless the
+  // owner already described the interaction to check.
+  return layers && withRequired(layers, !!input.rerecord || (input.defect === true && !input.proof))
+}
+
 export function createTask(
   state: State,
   p: Project,
@@ -112,6 +132,7 @@ export function createTask(
     parent,
     feedback,
     retry,
+    reply,
     autonomous,
     scheduledSession,
     waitFor,
@@ -126,7 +147,7 @@ export function createTask(
     rerecord,
   } = input
   const project = p.id
-  const previous = retry?.run ?? parent
+  const previous = retry?.run ?? reply?.run ?? parent
   const sample = connection.provider === 'Sample'
   assertScope(p, previous, input.version)
   if (repositories && (rerecord || visualRepair || screenshot || proof))
@@ -223,6 +244,8 @@ export function createTask(
     requirements: visualRepair ? parent?.feature?.requirements : undefined,
     ...proposed,
     ...context,
+    ...(reply && replyContext(state.runs, reply.run, reply.text)),
+    layers: taskLayers(input, sample, previous),
   }
   if (p.repository) {
     if (!refresh && !rerecord && run.resume !== 'verification' && connection.workspace === 'files')
@@ -236,7 +259,8 @@ export function createTask(
   if (refresh || rerecord) run.native = parent?.native
   checkDependency(state, run)
 
-  if (!autonomous || autonomous.preferences) {
+  if (!layered(run, 'guidance')) delete run.preferences
+  else if (!autonomous || autonomous.preferences) {
     pinMemory(
       state,
       run,
@@ -261,16 +285,26 @@ export function createTask(
     if (input.evidence) run.evidence = input.evidence
     else if (prior?.provider === run.provider && prior.target?.machine === run.target?.machine)
       run.evidence = prior.evidence
-    const policy = input.effort ?? (previous?.autoEffort ? 'auto' : prior?.effort)
+    // An earlier automatic choice belongs to the workflow it was made for.
+    const inherited = run.layers && !previous?.layers ? undefined : previous
+    const policy =
+      input.effort ?? (inherited?.autoEffort ? 'auto' : retry?.edit ? undefined : inherited?.effort)
     applyEffort(run, policy, input.recommendedHigh ?? prior?.autoEffort?.recommended)
     if (run.saved && prior?.autoEffort?.replanned && run.autoEffort) run.autoEffort.replanned = true
     if (
       p.runner?.kind === 'browser' &&
       (connection.planner || proof?.kind === 'browser' || prior?.proof?.kind === 'browser')
     )
-      run.defect = input.defect ?? prior?.defect
+      run.defect =
+        input.defect ??
+        (layered(run, 'criteria') || proof || prior?.proof ? prior?.defect : undefined)
     else if (input.defect) throw Error('Reproduction needs a browser project and a planner.')
-    if ((run.autoEffort || run.effort === 'high') && !connection.planner)
+    if (
+      !connection.planner &&
+      (run.layers
+        ? layered(run, 'criteria') || layered(run, 'challenge')
+        : run.autoEffort || run.effort === 'high')
+    )
       throw Error('Independent review needs a planning connection.')
   }
   pinProof(p, run, proof ?? prior?.proof)
@@ -363,7 +397,8 @@ export function recordReviewTime(run: Run, reviewMs?: number) {
 function completeAttempt(run: Run) {
   delete run.phase
   delete run.repairReason
-  if (run.status !== 'failed' && !run.requirements?.[0]?.manual) delete run.requirements
+  if (run.status !== 'failed' && run.status !== 'answered' && !run.requirements?.[0]?.manual)
+    delete run.requirements
   run.endedAt = Date.now()
 }
 
@@ -377,6 +412,36 @@ export function interrupted(
   run.error = message
   completeAttempt(run)
   refreshFailure(state, run)
+}
+
+// The run ended with a message for the owner instead of a change.
+export function answered(run: Run, answer: string) {
+  run.status = 'answered'
+  run.answer = answer
+  completeAttempt(run)
+}
+
+function replyContext(runs: Run[], run: Run, reply: string) {
+  if (!openAnswer(run, runs)) throw Error('This question is no longer open.')
+  return {
+    replyTo: run.id,
+    discussion: [...(run.discussion ?? []), { answer: run.answer ?? '', reply }],
+    requirements: run.requirements,
+    resume: run.requirements ? ('build' as const) : undefined,
+  }
+}
+
+export function replyInput(run: Run, parent: Run | undefined, text: string): TaskInput {
+  if (!text) throw Error('Write a reply first.')
+  return {
+    goal: run.goal,
+    criteria: run.criteria,
+    parent,
+    feedback: run.feedback,
+    region: run.region,
+    moment: run.moment,
+    reply: { run, text },
+  }
 }
 
 export function delivered(run: Run, parent?: Run) {

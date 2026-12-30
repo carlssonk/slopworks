@@ -1,3 +1,4 @@
+import { everything } from './layers.ts'
 import { chromium } from 'playwright'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -317,7 +318,9 @@ test('two projects run concurrently with independent Cloud callbacks and cancell
   const runs: { id: string }[] = []
   for (const path of ['test/trails', 'test/second']) {
     const { id: project } = await h.api('projects', { path })
-    runs.push(await h.api('runs', { project, goal: 'Change style', criteria: '' }))
+    runs.push(
+      await h.api('runs', { project, goal: 'Change style', criteria: '', layers: everything }),
+    )
   }
   assert.equal((await h.state()).runs.filter((r) => r.status === 'building').length, 2)
   const workers = h.jobs.map((j) => h.work(j).catch(() => {}))

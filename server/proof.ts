@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { preserveBuildProfiles } from './projects.ts'
 import type { State, Project, Run } from '../src/model.ts'
+import { checksFailed } from '../src/verification.ts'
 import { featureSchema, type Feature } from './feature.ts'
 
 const expected = z.string().trim().min(1).max(200)
@@ -64,6 +65,8 @@ export function pinProof(p: Project, run: Run, raw: unknown) {
 }
 
 export function regression(p: Project, run: Run): Regression {
+  if (checksFailed(run.verification))
+    throw Error('This check did not pass. Only a passing check can be saved.')
   if ((p.regressions?.length ?? 0) >= 8) throw Error('Keep at most eight saved checks.')
   if (run.feature && p.runner?.kind === 'browser')
     return {

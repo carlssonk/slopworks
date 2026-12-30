@@ -1,3 +1,4 @@
+import { fullWorkflow } from './layers.ts'
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import {
@@ -113,7 +114,9 @@ test('CLI checks and output are captured from pinned copies, failures preserve t
       store.decide(run.id, 'redirect', 'x', { device: 'desktop', x: 0, y: 0, width: 5, height: 5 }),
     /verified revision/,
   )
-  const retry = store.start(run.project, run.goal, run.criteria, run.id, 'Break the command')
+  const retry = fullWorkflow(
+    store.start(run.project, run.goal, run.criteria, run.id, 'Break the command'),
+  )
   await store.execute(retry)
   assert.equal(retry.status, 'failed')
   assert.match(retry.error!, /exited with 4/)
@@ -200,7 +203,7 @@ test('browser scenario covers both devices and rejects a broken interaction', as
   }))
   const run = await example(store, 'browser')
   evidence(store, run)
-  const next = store.start(run.project, run.goal, '', run.id, 'Break the form')
+  const next = fullWorkflow(store.start(run.project, run.goal, '', run.id, 'Break the form'))
   await store.execute(next)
   assert.equal(next.status, 'failed')
   assert.match(next.error!, /step 1 failed|Browser error/)

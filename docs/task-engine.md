@@ -20,7 +20,7 @@ The browser reads capabilities from the server. Use the actual capability when d
 ## Execution boundaries
 
 - **Before submission**, a conversation can inspect a disposable checkout or discuss the selected sources. Questions and replies never create review candidates. The browser keeps the draft. The hosted adapter uses an expiring ticket to survive the delay of starting a job. Each answer is checked against the project and revision before delivery.
-- **During a task**, pin the branch and settings, verify the baseline, plan the outcome, implement and verify. A retry can reuse a saved single-repository candidate together with its builder report, scene module and offline check. The owner can stop work. Further instructions belong to a new revision.
+- **During a task**, pin the branch and settings, run the agent and verify the result. The [layers](../src/layers.ts) chosen for the task decide whether Slopworks also checks the baseline, plans criteria, repairs or challenges the change. Without them the [prompt](../server/cli-prompt.ts) is the owner’s text, and a failed check is [delivered as a warning](../server/advisory.ts). A retry can reuse a saved single-repository candidate together with its builder report, scene module and offline check. The owner can stop work. Further instructions belong to a new revision.
 - **At review**, preserve independent evidence when a supplemental capture or advisory model fails. Keep the original open if a revision fails. A decision invalidates a pending second opinion. Only publish the exact verified commit after approval.
 
 ## Infrastructure differences

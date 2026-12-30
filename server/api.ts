@@ -198,15 +198,16 @@ export function api(store: Store, port: number) {
     return c.json({ timeout: store.state.timeout })
   })
   app.post('/api/runs', async (c) => {
-    const { project, goal, criteria, ...options } = directTask(
-      await c.req.json(),
-      !!store.builder.ask && !store.state.preview,
-    )
+    const { project, goal, criteria, ...options } = directTask(await c.req.json())
     const existing = submitted(store.state, project, options.submissionId)
     if (existing) return c.json({ id: existing.id }, 202)
     const run = store.start(project, goal, criteria, undefined, undefined, options)
     void store.execute(run)
     return c.json({ id: run.id }, 202)
+  })
+  app.get('/api/live/:kind/:id', (c) => {
+    const after = z.coerce.number().int().nonnegative().catch(0).parse(c.req.query('after'))
+    return c.json(store.live.read(c.req.param('kind') + '/' + c.req.param('id'), after))
   })
   app.get('/api/runs/:id/head', (c) => {
     const run = store.evidence(c.req.param('id'))

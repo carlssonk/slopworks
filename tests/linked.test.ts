@@ -1,3 +1,4 @@
+import { planned } from './layers.ts'
 import { once } from 'node:events'
 import { serve } from '@hono/node-server'
 import { chromium } from 'playwright'
@@ -186,6 +187,8 @@ test('Hosted linked builds restore and verify each bundle and push only on joint
     project: p.id,
     goal: 'Highlight hikes',
     version: updated.version,
+    layers: planned,
+    effort: 'auto',
   })
   const original = readFileSync(join(h.repo, 'index.html'), 'utf8')
   const builder: Builder = async (...args) => {
@@ -696,7 +699,7 @@ test('a pre-existing linked integration failure is reported on both revisions', 
   )
   const run = await start()
   assert.equal(run.status, 'review', run.error)
-  const row = run.verification!.observations[0]
+  const row = run.verification!.observations.find((r) => r.label.startsWith('Integration check'))!
   assert.equal(row.before?.exit, 2)
   assert.equal(row.after?.exit, 2)
   assert.equal(packets.length, 1)

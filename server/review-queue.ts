@@ -1,4 +1,4 @@
-import { busy, type Run, type State } from '../src/model.ts'
+import { busy, openAnswer, replied, type Run, type State } from '../src/model.ts'
 
 // A candidate can depend only on a commit already in the project branch.
 // A pending sibling is never used as a base for another objective.
@@ -73,15 +73,20 @@ export function resolveDependencies(state: State) {
   for (const run of state.runs) {
     if (run.status !== 'queued' || !run.waitFor) continue
     let prior = state.runs.find((r) => r.id === run.waitFor)
-    while (prior?.status === 'revised') {
-      const parent = prior.id
-      prior = state.runs.find(
-        (r) => r.parent === parent && !['failed', 'cancelled'].includes(r.status),
-      )
+    // A question to the owner is still the same task. Follow the reply.
+    while (prior && (prior.status === 'revised' || replied(prior, state.runs))) {
+      const parent: string = prior.id
+      prior =
+        prior.status === 'revised'
+          ? state.runs.find(
+              (r) => r.parent === parent && !['answered', 'failed', 'cancelled'].includes(r.status),
+            )
+          : replied(prior, state.runs)
       if (prior) run.waitFor = prior.id
       changed = true
     }
-    if (prior && (busy(prior) || prior.status === 'review')) continue
+    if (prior && (busy(prior) || prior.status === 'review' || openAnswer(prior, state.runs)))
+      continue
     if (prior?.status === 'approved' && prior.candidate) {
       run.base = prior.candidate
       run.dependsOn = [...(prior.dependsOn ?? []), prior.id]

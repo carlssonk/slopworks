@@ -1,3 +1,4 @@
+import { everything } from './layers.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { dirname, join } from 'node:path'
@@ -147,6 +148,8 @@ test('Both HTTP paths make identical decisions through replanning, repair, revie
   const request = {
     goal: 'Set the heading to #102030',
     evidence: 'Keep the title readable on mobile.',
+    layers: everything,
+    effort: 'auto',
   }
   await send('runs', { ...request, project: p.id, version: p.version })
   await h.api('runs', { ...request, project: q.id, version: q.version })

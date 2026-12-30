@@ -1,3 +1,4 @@
+import { LiveOutput } from './LiveOutput'
 import { useEffect, useRef, useState } from 'react'
 import { Messages, type Turn } from './Planning'
 import { ArrowUp, Camera, Ellipsis, MessagesSquare, Sparkles, Paperclip } from 'lucide-react'
@@ -112,6 +113,8 @@ export function Objective({
   locked,
   turns,
   setTurns,
+  conversation,
+  setConversation,
   message,
   setMessage,
   saved,
@@ -124,6 +127,8 @@ export function Objective({
   active: boolean
   turns: Turn[]
   setTurns: (t: Turn[]) => void
+  conversation?: string
+  setConversation: (token?: string) => void
   message: string
   setMessage: (text: string) => void
   saved: boolean
@@ -202,6 +207,7 @@ export function Objective({
           goal: quick && action === 'chat' ? '' : goal.trim(),
           message: action === 'chat' ? message.trim() : undefined,
           history: turns.slice(-12),
+          conversation: action === 'chat' ? conversation : undefined,
           criteria: '',
           evidence,
           screenshot,
@@ -220,6 +226,7 @@ export function Objective({
         if (action === 'chat') {
           setDraft(undefined)
           setTurns([...turns, { question: message.trim(), reply: data.reply }])
+          setConversation(data.conversation)
           setMessage('')
           if (data.goal && (quick || data.goal !== goal)) {
             setUndo({ before: quick ? '' : goal, after: data.goal })
@@ -281,6 +288,9 @@ export function Objective({
               Cancel
             </Button>
           </div>
+        )}
+        {!hosted && (busy === 'chat' || busy === 'draft') && (
+          <LiveOutput source={'chat/' + project.id} />
         )}
         {error && <p role="alert">{error}</p>}
         {draft && (
@@ -451,6 +461,7 @@ export function Objective({
                     setMore(false)
                     setEvidenceOpen(false)
                     setTurns([])
+                    setConversation(undefined)
                     setMessage('')
                     replace('')
                     setUndo(undefined)
@@ -521,8 +532,7 @@ export function Objective({
                 {hosted
                   ? 'This private preview expires in 15 minutes.'
                   : 'Preview stays local until you share it.'}{' '}
-                Sharing includes these views in chat, interviews, drafts and this build. A separate
-                review may compare verified before and after screenshots and use one more call.
+                Sharing includes these views in chat, interviews, drafts and this build.
               </p>
               {screenshot && <input type="hidden" name="screenshot" value={screenshot} />}
             </div>

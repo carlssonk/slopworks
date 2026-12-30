@@ -1,3 +1,4 @@
+import { chooseExtras, everything } from './layers.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
@@ -7,7 +8,7 @@ import { serve } from '@hono/node-server'
 import { api } from '../server/api.ts'
 import type { Builder } from '../server/builder.ts'
 import { blob } from '../server/git.ts'
-import { effortRisk, needsChallenge, visibilityOnly } from '../src/effort.ts'
+import { effortRisk, needsChallenge, visibilityOnly, effortSummary } from '../src/effort.ts'
 import type { Run } from '../src/model.ts'
 import { fixture } from './trail-fixture.ts'
 
@@ -59,7 +60,7 @@ test('fixed effort wins over recommendations and risk, and pasted logs cannot fo
   }
 })
 
-test('Automatic effort is internal and a visibility-only result gets one independent challenge', async (t) => {
+test('Extras leave effort unset and a visibility-only result gets one independent challenge', async (t) => {
   const { store, root } = fixture()
   const calls: string[] = []
   const builder: Builder = async (p, r, start) => {
@@ -118,22 +119,28 @@ test('Automatic effort is internal and a visibility-only result gets one indepen
   await button('Edit').click()
   await page.getByLabel('Edit task description').fill('Make the trail heading stand out')
   await button('Save').click()
+  await chooseExtras(page, everything)
   await button('Start task').click()
   const checks = page.getByRole('button', { name: /Review evidence/ })
   await checks.waitFor()
   const run = store.state.runs[0]
   assert.deepEqual(calls, [
-    'criteria standard',
-    'build standard',
-    'demo standard',
+    'criteria undefined',
+    'build undefined',
+    'demo undefined',
     'challenge high',
   ])
   assert.equal(run.challenge?.verdict, 'concern')
-  assert.equal(run.effort, 'standard')
+  assert.equal(run.effort, undefined)
   assert.match(await checks.innerText(), /Review evidence/)
   await checks.click()
   await page.locator('.manual-proof').getByText('The title is easy to read').waitFor()
-  await page.getByText(/Visibility alone could not/).waitFor()
+  // The owner chose this review. Only an automatic choice needs explaining.
+  assert.equal(await page.getByText(/Visibility alone could not/).count(), 0)
+  assert.match(
+    effortSummary({ ...run, effort: 'standard', autoEffort: {} })!,
+    /Visibility alone could not/,
+  )
   await button('Close panel').click()
   await button('Approve').click()
   await page.getByText(/One requirement has only a visibility check/).waitFor()

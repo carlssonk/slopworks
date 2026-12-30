@@ -1,3 +1,4 @@
+import { planned } from './layers.ts'
 import { writeFileSync } from 'node:fs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -194,7 +195,7 @@ test('Local adapter sees the matched image and no code, invalid review stays adv
   const store = new Store(join(h.repo, '..', 'state'), builder)
   store.state.localReviewer = 'adapter'
   const project = store.add(h.repo)
-  const run = store.start(project.id, goal, criteria)
+  const run = store.start(project.id, goal, criteria, undefined, undefined, { layers: planned })
   await store.execute(run)
   assert.equal(run.status, 'review')
   for (let i = 0; i < 200 && run.visual?.status === 'pending'; i++) await sleep(100)

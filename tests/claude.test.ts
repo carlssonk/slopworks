@@ -1,3 +1,4 @@
+import { everything, planned } from './layers.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
@@ -99,7 +100,12 @@ test('Agents tests and saves Claude without a paired runner, then shows the sess
   const last = h.fires.at(-1)!
   await assert.rejects(post({ url: h.url, secret: last.secret }, 'claim', { id: last.id }), /403/)
   const { id: project } = await h.api('projects', { path: 'test/trails' })
-  await h.api('runs', { project, goal: 'Highlight the latest entry', criteria: '' })
+  await h.api('runs', {
+    project,
+    goal: 'Highlight the latest entry',
+    criteria: '',
+    layers: everything,
+  })
   const worker = h.work().catch((error: Error) => error)
   await page.getByRole('button', { name: /^Review feed/ }).click()
   const session = page.getByRole('link', { name: 'Open in Claude' })
@@ -241,7 +247,7 @@ test('the Worker rejects invalid criteria before acknowledging Claude or startin
   t.after(h.close)
   await h.api('settings', { timeout: 10, target })
   const { id: project } = await h.api('projects', { path: 'test/trails' })
-  await h.api('runs', { project, goal: 'Change form styling', criteria: '' })
+  await h.api('runs', { project, goal: 'Change form styling', criteria: '', layers: planned })
   const work = h.work().catch((e: Error) => e)
   for (let n = 0; n < 100 && !h.fires.length; n++) await sleep(100)
   const { id, secret } = h.fires[0]

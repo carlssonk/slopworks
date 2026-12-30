@@ -1,3 +1,4 @@
+import { fullWorkflow } from './layers.ts'
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import {
@@ -42,7 +43,7 @@ function fixture(t: TestContext, files: Record<string, string>) {
   const { profile, base, note } = inspect(repo)
   const p = store.add(repo, profile, base)
   async function start() {
-    const run = store.start(p.id, 'Update button', '')
+    const run = fullWorkflow(store.start(p.id, 'Update button', ''))
     await store.execute(run)
     return run
   }

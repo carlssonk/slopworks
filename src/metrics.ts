@@ -11,7 +11,7 @@ export function objectives(runs: Run[]) {
     const seen = new Set<string>()
     while (!seen.has(root.id)) {
       seen.add(root.id)
-      const previous = lookup.get(root.parent ?? root.retryOf ?? '')
+      const previous = lookup.get(root.parent ?? root.retryOf ?? root.replyTo ?? '')
       if (!previous || previous.project !== run.project) break
       root = previous
     }
@@ -90,7 +90,14 @@ export function summary(items: ReturnType<typeof objectives>, followupDays = 0) 
       ? trackedOutcomes.filter((i) => i.final?.followup?.status === 'kept').length / hours
       : undefined
   const corrections = attempts.filter(
-    (r) => r.parent && r.feedback && !r.retryOf && !r.rerecord && !r.visualRepair && !r.refresh,
+    (r) =>
+      r.parent &&
+      r.feedback &&
+      !r.retryOf &&
+      !r.replyTo &&
+      !r.rerecord &&
+      !r.visualRepair &&
+      !r.refresh,
   )
   const usage = attempts.flatMap((r) => (r.usage ? [r.usage] : []))
   return {

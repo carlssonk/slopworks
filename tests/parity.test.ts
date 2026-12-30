@@ -1,3 +1,4 @@
+import { everything } from './layers.ts'
 import { once } from 'node:events'
 import { post, listen, type Info } from '../runner/client.ts'
 import { inbox } from '../src/ideaGroups.ts'
@@ -132,6 +133,8 @@ test('Hosted preview pins private pixels through managed chat and Direct, then r
     project: p.id,
     goal: goal + ' without changing authentication',
     criteria,
+    layers: everything,
+    effort: 'auto',
     screenshot: preview.id,
     evidence: 'private example',
   }
@@ -386,6 +389,8 @@ test('A paired file builder can investigate once, propose an offline comparison 
     project: p.id,
     goal: examples.browser.goal + ' without changing authentication',
     criteria: '',
+    layers: everything,
+    effort: 'auto',
     evidence: 'Owner example',
   })
   await h.work()
@@ -426,14 +431,21 @@ test('Verification retry retains the saved builder report, offline proposal, eff
     return proofResponse(prompt)['verification.json']
   }
   const evidence = 'Only the new row should be styled.'
-  await h.api('runs', {
+  const { id } = await h.api('runs', {
     project: p.id,
     goal: examples.browser.goal + ' without changing authentication',
     criteria: '',
     evidence,
+    effort: 'auto',
   })
+  // Without layers this is a task from before they existed. A failed demo plan ends it.
+  await h.db
+    .prepare("UPDATE records SET value=json_remove(value,'$.layers') WHERE key=?")
+    .bind('run:' + id)
+    .run()
   await assert.rejects(h.work(undefined, builder))
   const [failed] = (await h.state()).runs
+  assert.equal(failed.layers, undefined)
   assert.ok(failed.saved?.sha, failed.error)
   assert.deepEqual(failed.proposal, proposal)
   assert.deepEqual(failed.builderReport, builderReport)
@@ -457,7 +469,9 @@ test('Verification retry retains the saved builder report, offline proposal, eff
   await h.api('runs/' + run.id, { action: 'redirect', reason: 'Make it orange.' })
   const [redirect] = (await h.state()).runs
   assert.equal(redirect.evidence, evidence)
-  assert.equal(redirect.effort, 'high')
+  // Feedback on an older task starts a clean run, without its automatic effort.
+  assert.deepEqual(redirect.layers, [])
+  assert.equal(redirect.effort, undefined)
   assert.equal(redirect.saved, undefined)
 })
 

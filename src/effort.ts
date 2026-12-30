@@ -1,4 +1,5 @@
 import type { Run } from './model'
+import { layered } from './layers.ts'
 
 export type EffortMode = 'auto' | 'standard' | 'high'
 
@@ -41,7 +42,8 @@ export function visibilityOnly(feature: Run['feature']) {
 }
 
 export function needsChallenge(run: Run) {
-  if (run.refresh || run.rerecord) return false
+  if (run.refresh || run.rerecord || !layered(run, 'challenge')) return false
+  if (run.layers) return true
   if (run.effort === 'high') return true
   return (
     !!run.autoEffort &&

@@ -1,3 +1,4 @@
+import { planned } from './layers.ts'
 import { join } from 'node:path'
 import { Store } from '../server/store.ts'
 import { blob } from '../server/git.ts'
@@ -51,7 +52,7 @@ test('Automatic visual repair gets the exact screenshot, replays the original de
   await h.api('settings', { ...settings, target: reviewer })
   const { id: project } = await h.api('projects', { path: 'test/trails' })
   const { goal, criteria, addition } = examples.browser
-  await h.api('runs', { project, goal, criteria })
+  await h.api('runs', { project, goal, criteria, layers: planned })
   const start = () => h.work().catch((e: Error) => e)
   const first = start()
   for (const index of [0, 1, 2]) {
@@ -166,7 +167,9 @@ test('A broken local visual repair fails the original checks without another bui
   const store = new Store(join(h.repo, '..', 'state'), builder)
   const project = store.add(h.repo)
   project.visible = ['h1']
-  const original = store.start(project.id, goal, criteria)
+  const original = store.start(project.id, goal, criteria, undefined, undefined, {
+    layers: planned,
+  })
   await store.execute(original)
   assert.equal(original.status, 'review', original.error)
   assert.ok(original.feature)

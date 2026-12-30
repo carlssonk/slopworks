@@ -1,6 +1,7 @@
 import { localCapabilities } from './capabilities.ts'
 import { executeTask } from './execute.ts'
 import {
+  answered,
   approved,
   assertScope,
   checkFeedback,
@@ -11,6 +12,7 @@ import {
   delivered,
   rejectReview,
   revisionInput,
+  replyInput,
   retryInput,
   type TaskOptions,
 } from './tasks.ts'
@@ -56,10 +58,12 @@ import {
 import { resolve, join } from 'node:path'
 import { type Run, type State, type Region, type Moment, busy } from '../src/model.ts'
 import { approve, reviewHead, clean, connect, validateProject, git } from './git.ts'
-import { codex, subscriptionBuilder, type Builder } from './builder.ts'
+import { codex, codexBuilder, subscriptionBuilder, type Builder, type Threads } from './builder.ts'
+import { Answered, Conversations, type Thread } from './conversations.ts'
 import { attach, connected, preserveBuildProfiles } from './projects.ts'
+import { Live } from './live.ts'
 import { dismiss } from './retry.ts'
-import type { RetryEdit } from './decision.ts'
+import type { decision, RetryEdit } from './decision.ts'
 
 export function errorText(e: unknown) {
   return (e instanceof Error ? e.message : String(e)).slice(0, 600)
@@ -72,6 +76,8 @@ export class Store {
   dir: string
   builder: Builder
   screenshots = new Screenshots()
+  private conversations: Conversations
+  live = new Live()
   active = new Map<string, AbortController>()
   private waiting = new Map<string, () => void>()
   get occupiedSlots() {
@@ -98,6 +104,7 @@ export class Store {
     this.builder = builder
     mkdirSync(dir, { recursive: true, mode: 0o700 })
     this.file = join(dir, 'state.json')
+    this.conversations = new Conversations(dir)
     this.state = existsSync(this.file)
       ? JSON.parse(readFileSync(this.file, 'utf8'))
       : { runs: [], projects: [], timeout: 5 }
@@ -243,10 +250,11 @@ export class Store {
   async refine(project: string, body: unknown, client: AbortSignal) {
     const input = refineRequest.parse(body)
     const p = this.project(project)
-    const planner =
-      this.builder === codex && this.state.localAgent
-        ? subscriptionBuilder(this.state.localAgent)
-        : this.builder
+    const version = p.version ?? p.id
+    const agent = this.agent
+    const known = this.conversations.chat(input.conversation, project, version, agent)
+    const thread: Thread = { from: known?.id, spent: known?.spent }
+    const planner = this.localBuilder({ chat: input.message ? thread : undefined })
     const blocked = () =>
       !canPlan(
         this.state,
@@ -264,25 +272,28 @@ export class Store {
     const book = this.state.preferences?.[project]
     const memory = this.state.memory?.[project]
     return this.prepare('refine/' + project, client, async (signal) => {
-      const result = await inspectProject(
-        p,
-        base,
-        { kind: 'refine', input, preferences: preferencesFor(this.state, project) },
-        signal,
-        {
-          builder: planner,
-          image: async () => this.screenshots.get(input.screenshot!, p, this.agent, base),
-          check: () => {
-            if (
-              this.project(project) !== p ||
-              blocked() ||
-              this.state.memory?.[project] !== memory ||
-              this.state.preferences?.[project] !== book ||
-              (input.screenshot && clean(p.path).base !== base)
-            )
-              throw Error('Project changed. Request a fresh draft.')
+      const result = await this.live.watch('chat/' + project, () =>
+        inspectProject(
+          p,
+          base,
+          { kind: 'refine', input, preferences: preferencesFor(this.state, project) },
+          signal,
+          {
+            builder: planner,
+            chat: this.builder === codex ? { thread, known } : undefined,
+            image: async () => this.screenshots.get(input.screenshot!, p, this.agent, base),
+            check: () => {
+              if (
+                this.project(project) !== p ||
+                blocked() ||
+                this.state.memory?.[project] !== memory ||
+                this.state.preferences?.[project] !== book ||
+                (input.screenshot && clean(p.path).base !== base)
+              )
+                throw Error('Project changed. Request a fresh draft.')
+            },
           },
-        },
+        ),
       )
       const now = clean(p.path)
       if (
@@ -294,8 +305,25 @@ export class Store {
         this.state.preferences?.[project] !== book
       )
         throw Error('Project changed. Request a fresh draft.')
+      if (thread.id) {
+        const { evidence, screenshot } = input
+        const goal = result.goal || input.goal
+        const { id, spent } = thread
+        const chat = { agent, id, spent, project, version, evidence, screenshot, goal }
+        return {
+          ...result,
+          base,
+          conversation: this.conversations.keepChat(input.conversation, chat),
+        }
+      }
       return { ...result, base }
     })
+  }
+  // Only the built-in CLIs can continue a conversation.
+  private localBuilder(threads?: Threads) {
+    if (this.builder !== codex) return this.builder
+    const { localAgent } = this.state
+    return localAgent ? subscriptionBuilder(localAgent, threads) : codexBuilder(undefined, threads)
   }
   get agent() {
     return this.builder === codex ? (this.state.localAgent ?? 'Codex') : 'External agent'
@@ -382,9 +410,9 @@ export class Store {
   ) {
     const p = this.project(project)
     if (this.autonomy.reserved(project)) throw Error('This project is busy.')
-    const { retry, promotion, sample, repositories: scope } = options
+    const { retry, reply, promotion, sample, repositories: scope } = options
     const old = parent ? this.run(parent) : undefined
-    const previous = retry?.run ?? old
+    const previous = retry?.run ?? reply?.run ?? old
     assertScope(p, previous, options.version)
     const repositories = localPins(p, scope ?? previous?.repositories?.map((r) => r.id))
     const { base, branch } = repositories?.[0] ?? clean(p.path)
@@ -396,7 +424,7 @@ export class Store {
         git(p.path, 'rev-parse', old.candidate + '^') !== base)
     )
       throw Error('Cannot record this revision.')
-    if (promotion && (!this.builder.ask || old || retry || options.autonomous || sample))
+    if (promotion && (!this.builder.ask || old || retry || reply || options.autonomous || sample))
       throw Error('Choose a connection with a browser planner.')
     const proposed = promotion && promote(promotion, p, this.agent, branch)
     if (proposed) {
@@ -422,6 +450,14 @@ export class Store {
       },
       { ...options, goal, criteria, feedback, parent: old, proposed },
     )
+    if (this.builder === codex && run.layers)
+      this.conversations.link(run, {
+        parent: old,
+        retry: retry?.run,
+        edited: !!retry?.edit,
+        reply: reply?.run,
+        chat: this.conversations.chat(options.conversation, project, p.version ?? p.id, this.agent),
+      })
     if (options.screenshot) this.screenshots.stage(options.screenshot, run, p)
     if (
       !run.waitFor &&
@@ -488,6 +524,7 @@ export class Store {
     const deadline = Date.now() + budget
     const timer = setTimeout(() => controller.abort('Time limit reached.'), budget)
     let previewDir: string | undefined
+    const thread = this.conversations.start(run, this.agent)
     try {
       signal.throwIfAborted()
       if (waited && !run.repositories) {
@@ -510,7 +547,6 @@ export class Store {
         image = join(previewDir, 'original.png')
         writeFileSync(image, Buffer.from(screenshot, 'base64'), { mode: 0o600 })
       }
-      const localAgent = this.state.localAgent
       const rawBuilder: Builder =
         dispatch?.builder ??
         (run.provider === 'Sample' && !run.rerecord
@@ -518,23 +554,23 @@ export class Store {
               exampleEdits ?? {
                 'site/style.css': readFileSync(resolve('sample/editorial.css'), 'utf8'),
               }
-          : this.builder === codex && localAgent
-            ? subscriptionBuilder(localAgent)
-            : this.builder)
+          : this.localBuilder({ build: thread }))
       const builder = dispatch || run.provider === 'Sample' ? rawBuilder : measured(rawBuilder, run)
-      const timings = await executeTask({
-        project: p,
-        run,
-        parent,
-        dir,
-        signal,
-        builder,
-        deadline,
-        original: image,
-        artifact: async (name) => resolve(this.dir, parent!.id, name),
-        transition: async () => this.save(),
-        check: dispatch?.check,
-      })
+      const timings = await this.live.watch('run/' + run.id, () =>
+        executeTask({
+          project: p,
+          run,
+          parent,
+          dir,
+          signal,
+          builder,
+          deadline,
+          original: image,
+          artifact: async (name) => resolve(this.dir, parent!.id, name),
+          transition: async () => this.save(),
+          check: dispatch?.check,
+        }),
+      )
       delivered(run, parent)
       if (hasMedia(run) && run.localReviewer) {
         run.visual = { status: 'pending' }
@@ -543,15 +579,20 @@ export class Store {
         )
       }
     } catch (e) {
-      interrupted(
-        this.state,
-        run,
-        signal.reason === 'Stopped by you.' ? 'cancelled' : 'failed',
-        signal.aborted ? String(signal.reason) : errorText(e),
-      )
+      // An automatic visual repair is not a conversation with the owner.
+      if (e instanceof Answered && !signal.aborted && !run.visualRepair && !dispatch)
+        answered(run, e.answer)
+      else
+        interrupted(
+          this.state,
+          run,
+          signal.reason === 'Stopped by you.' ? 'cancelled' : 'failed',
+          signal.aborted ? String(signal.reason) : errorText(e),
+        )
     } finally {
       if (previewDir) rmSync(previewDir, { force: true, recursive: true })
       clearTimeout(timer)
+      this.conversations.finish(run, run.provider, thread, this.state.runs)
       this.active.delete(run.id)
       this.drain()
       this.save()
@@ -560,8 +601,7 @@ export class Store {
   }
   decide(
     id: string,
-    action:
-      'approve' | 'reject' | 'redirect' | 'cancel' | 'refresh' | 'rerecord' | 'retry' | 'dismiss',
+    action: import('zod').infer<typeof decision>['action'],
     reason: string,
     region?: Region,
     moment?: Moment,
@@ -573,7 +613,17 @@ export class Store {
     const run = this.run(id)
     if (action === 'dismiss') {
       dismiss(run)
+      this.drain()
       this.save()
+      return
+    }
+    if (action === 'reply') {
+      const { parent, goal, criteria, feedback, ...options } = replyInput(
+        run,
+        run.parent ? this.run(run.parent) : undefined,
+        reason,
+      )
+      void this.execute(this.start(run.project, goal, criteria, parent?.id, feedback, options))
       return
     }
     if (action === 'retry') {

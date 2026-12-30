@@ -1,3 +1,4 @@
+import { chooseExtras } from './layers.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
@@ -109,6 +110,7 @@ test('Preview is local until shared, pins the same pixels through submission and
   await page.getByText(/Screenshots are tied/).waitFor()
   assert.equal(store.autonomy.data.plans.length, 0)
   await when.selectOption('now')
+  await chooseExtras(page, ['challenge'])
   await button('Start task').click()
   await button('Approve').waitFor()
   const run = store.state.runs[0]

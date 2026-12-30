@@ -31,6 +31,17 @@ export function concerns(report: Verification) {
   })
 }
 
+// The build finished, but Slopworks could not complete its own checks.
+export const checksLabel = 'Slopworks checks'
+export function checksFailed(report?: Verification) {
+  return !!report?.observations.some(
+    (row) =>
+      row.source === 'Slopworks' &&
+      row.label.endsWith(checksLabel) &&
+      (row.after?.status === 'failed' || row.after?.status === 'unavailable'),
+  )
+}
+
 export function hasMedia(run: Run) {
   return run.verification?.media !== 'none'
 }

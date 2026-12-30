@@ -1,5 +1,6 @@
 // Local-only stand-ins for Access, GitHub and Codex. The deployed Worker has
 // no test login, test endpoints, or alternative authorization path.
+import { planned } from './layers.ts'
 import { Miniflare, convertV4MiniflareOptions, Response as Reply } from 'miniflare'
 import { generateKeyPair, exportJWK, exportPKCS8, SignJWT } from 'jose'
 import { cpSync, mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs'
@@ -257,6 +258,8 @@ export async function harness(routine = false, app = false, managed = false) {
       project: project.id,
       goal: examples.browser.goal,
       criteria: examples.browser.criteria,
+      layers: planned,
+      effort: 'auto',
     })
     await work()
     return (await state()).runs[0]

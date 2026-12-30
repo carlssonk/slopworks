@@ -1,3 +1,4 @@
+import { chooseExtras, everything, fullWorkflow, warning } from './layers.ts'
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
@@ -114,7 +115,7 @@ test('an unrelated visual change cannot prove an already-working interaction', a
         : demo,
     )
   store.builder = builder
-  const run = store.start(p.id, goal, '')
+  const run = fullWorkflow(store.start(p.id, goal, ''))
   assert.throws(() => propose(p, run, run.base, { 'examples.md': 'rewrite' }), /Invalid edit/)
   await store.execute(run)
   assert.equal(run.status, 'failed')
@@ -265,6 +266,7 @@ test('interview, challenge, reproduce an exception, approve, and block a later r
   await button('Use prompt').click()
   assert.equal(await description.textContent(), longGoal)
   assert.equal(await page.getByRole('combobox', { name: 'Effort' }).count(), 0)
+  await chooseExtras(page, everything)
   await button('Start task').click()
   await button('Approve').waitFor()
   const run = store.state.runs[0]
@@ -279,7 +281,7 @@ test('interview, challenge, reproduce an exception, approve, and block a later r
   )
   assert.equal(git(repo, 'rev-parse', 'HEAD'), base)
   assert.match(
-    prompts.find((x) => x.startsWith('Deliver the requested'))!,
+    prompts.find((x) => x.includes('Return JSON with an edits array'))!,
     /local-trace-123/,
   )
   assert.doesNotMatch(git(repo, 'show', '-s', '--format=%B', run.candidate!), /local-trace-123/)
@@ -302,8 +304,7 @@ test('interview, challenge, reproduce an exception, approve, and block a later r
   assert.equal(nextStore.project(p.id).regressions?.[0].source, run.id)
   const regression = nextStore.start(p.id, 'Adjust the page background', '')
   await nextStore.execute(regression)
-  assert.equal(regression.status, 'failed')
-  assert.match(regression.error!, /Saved regression/)
+  assert.match(warning(nextStore, regression), /Saved regression/)
   assert.equal(git(repo, 'rev-parse', 'HEAD'), run.candidate)
   assert.deepEqual(nextStore.configure(p.id, settings, run.candidate!, []).regressions, [])
 })

@@ -33,8 +33,8 @@ export const capturePair = z.strictObject({ before: png, after: png })
 export type CapturePair = z.infer<typeof capturePair>
 export const sceneSource = z.string().trim().min(1).max(16000)
 export const reportSchema = z.strictObject({
-  commands: z.array(z.string().trim().min(1).max(240)).min(1).max(12),
-  observation: z.string().trim().min(1).max(800),
+  commands: z.array(z.string().trim().min(1).max(240)).max(12),
+  observation: z.string().trim().min(1).max(4000),
 })
 export function writable(p: Project, path: string) {
   return (

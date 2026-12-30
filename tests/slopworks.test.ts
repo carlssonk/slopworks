@@ -1,3 +1,4 @@
+import { fullWorkflow } from './layers.ts'
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, realpathSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
@@ -87,12 +88,8 @@ test('edits outside the contract cannot be staged, failure leaves review intact'
     /Invalid edit/,
   )
   assert.throws(() => propose(project, run, run.base, { '.git/config': 'name: X' }), /Invalid edit/)
-  const next = store.start(
-    project.id,
-    run.goal,
-    'phrase that is not present',
-    run.id,
-    'Adjust color',
+  const next = fullWorkflow(
+    store.start(project.id, run.goal, 'phrase that is not present', run.id, 'Adjust color'),
   )
   await store.execute(next)
   assert.match(next.error!, /missing required text/)

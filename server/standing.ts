@@ -551,7 +551,6 @@ export function scheduledInput(
       goal: plan.goal,
       criteria: '',
       scheduledSession: session.id,
-      effort: 'auto',
       version,
       evidence: plan.evidence,
     }

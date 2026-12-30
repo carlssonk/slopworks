@@ -1,7 +1,7 @@
 import { ProjectDropdown } from './ProjectDropdown'
 import { Repositories } from './Repositories'
 import { inbox, bucket } from './ideaGroups'
-import { repoNames, permitted } from './model'
+import { openAnswer, repoNames, permitted } from './model'
 import {
   ChevronsUpDown,
   Layers,
@@ -15,6 +15,10 @@ import {
 import './projects.css'
 import { TaskPage, PlanningHistory, readPlan, savePlan, type Turn } from './Planning'
 import { Objective, GoalLength, TaskDescription } from './Objective'
+import { LiveOutput } from './LiveOutput'
+import { AnswerCard } from './AnswerCard'
+import { TaskExtras } from './TaskExtras'
+import { withRequired, type Layer } from './layers'
 import {
   ScheduledTasks,
   DiscoveryFields,
@@ -145,14 +149,19 @@ function App() {
   const [modal, setModal] = useState('')
   const [draftKey, setDraftKey] = useState('')
   const [turns, setTurns] = useState<Turn[]>([])
+  const [conversation, setConversation] = useState<string>()
+  const [extras, setExtras] = useState<Layer[]>([])
   const [message, setMessage] = useState('')
   const [unsaved, setUnsaved] = useState(false)
   useEffect(() => {
     if (modal === 'new' && draftKey)
       setUnsaved(
-        !savePlan(draftKey, goal || message || turns.length ? { goal, message, turns } : null),
+        !savePlan(
+          draftKey,
+          goal || message || turns.length ? { goal, message, turns, conversation } : null,
+        ),
       )
-  }, [modal, draftKey, goal, message, turns])
+  }, [modal, draftKey, goal, message, turns, conversation])
   const [retryId, setRetryId] = useState('')
   const [sending, setSending] = useState(false)
   const [suggestion, setSuggestion] = useState<string>()
@@ -317,6 +326,7 @@ function App() {
     setError('')
     setMode(plan ? (plan.mode ?? 'standing') : 'objective')
     setTaskId(crypto.randomUUID())
+    setExtras([])
     setWhen('now')
     const key =
       !preview && !plan && state!.refinementAvailable && !destination.linked?.length
@@ -333,6 +343,7 @@ function App() {
     setDescriptionEdit(undefined)
     setGoal(plan?.goal ?? saved?.goal ?? '')
     setTurns(saved?.turns ?? [])
+    setConversation(saved?.conversation)
     setMessage(saved?.message ?? '')
     window.scrollTo(0, 0)
     setTarget(destination.id)
@@ -407,7 +418,8 @@ function App() {
     setTarget(id)
     setModal('repositories')
   }
-  const pendingCount = (id: string) => reviews.filter((r) => r.project === id).length
+  const open = [...reviews, ...runs.filter((r) => openAnswer(r, runs))]
+  const pendingCount = (id: string) => open.filter((r) => r.project === id).length
   function switchTo(
     id: string,
     destination: Page = page === 'Projects' || page === 'Agents' ? 'Review feed' : page,
@@ -545,6 +557,7 @@ function App() {
       (r): r is Run =>
         !r?.dismissed && (r?.status === 'failed' || (r?.status === 'review' && !!r.error)),
     )
+  const answers = runs.filter((r) => inScope(r.project) && openAnswer(r, runs))
   return (
     <div className="shell">
       <aside>
@@ -593,7 +606,7 @@ function App() {
                 <Layers />
               </span>
               <strong>All projects</strong>
-              <span>{reviews.length}</span>
+              <span>{open.length}</span>
               {!project && <Check size={16} />}
             </button>
           )}
@@ -642,7 +655,7 @@ function App() {
                 <Icon fill={name === 'Review feed' && page === name ? 'currentColor' : 'none'} />
                 {name}
                 {name === 'Review feed' && (
-                  <span className="count">{project ? pendingCount(project) : reviews.length}</span>
+                  <span className="count">{project ? pendingCount(project) : open.length}</span>
                 )}
               </button>
             )
@@ -785,7 +798,9 @@ function App() {
                         {status(active)} · {choose(active.project).name}
                       </strong>
                       <p>{active.goal}</p>
+                      {active.discussion && <p>{active.discussion.at(-1)!.reply}</p>}
                       <ClaudeSessions run={active} latest />
+                      {!cloud && !queued(active) && <LiveOutput source={'run/' + active.id} />}
                     </div>
                     {active.status !== 'publishing' && (
                       <Button
@@ -804,6 +819,36 @@ function App() {
                       </Button>
                     )}
                   </section>
+                ))}
+              {!current &&
+                !reviewed &&
+                answers.map((run) => (
+                  <AnswerCard
+                    key={run.id}
+                    run={run}
+                    project={choose(run.project).name}
+                    sending={sending}
+                    blocked={
+                      choose(run.project).disconnected
+                        ? 'This project is disconnected.'
+                        : run.parent &&
+                            !runs.some((r) => r.id === run.parent && r.status === 'review')
+                          ? 'The original review is closed.'
+                          : run.parent && locked(run.project)
+                            ? 'Wait for the current run to finish.'
+                            : undefined
+                    }
+                    reply={(reason) =>
+                      send('runs/' + run.id, { action: 'reply', reason }, 'Reply sent')
+                    }
+                    dismiss={() =>
+                      void send(
+                        'runs/' + run.id,
+                        { action: 'dismiss' },
+                        'Reply dismissed. History is in Activity.',
+                      )
+                    }
+                  />
                 ))}
               {!current &&
                 !reviewed &&
@@ -839,7 +884,11 @@ function App() {
                   </section>
                 ))}
               {shown.length > 0 && <Feed>{shown.map(review)}</Feed>}
-              {((!inFeed.length && !failures.length && !inspecting.some(inScope)) || reviewed) &&
+              {((!inFeed.length &&
+                !answers.length &&
+                !failures.length &&
+                !inspecting.some(inScope)) ||
+                reviewed) &&
                 !shown.length && (
                   <section className="card empty">
                     <Inbox />
@@ -965,8 +1014,8 @@ function App() {
                       Visual repair · {r.visualRepair.view} · {r.visualRepair.kind}
                     </p>
                   )}
-                  {(r.error || r.reason || r.feedback) && (
-                    <p className="quote">{r.error || r.reason || r.feedback}</p>
+                  {(r.error || r.answer || r.reason || r.feedback) && (
+                    <p className="quote">{r.error || r.answer || r.reason || r.feedback}</p>
                   )}
                   {!!r.publicationFailures?.length && (
                     <details className="text-sm mt-2">
@@ -1326,8 +1375,10 @@ function App() {
                     version: targetVersion,
                     ...(multi ? { repositories: scope } : {}),
                     goal: taskGoal,
+                    layers: preview ? undefined : extras,
                     ...(assisted || (multi && !preview)
                       ? {
+                          conversation: assisted && turns.length ? conversation : undefined,
                           evidence: data.get('evidence'),
                           screenshot: data.get('screenshot') ?? undefined,
                         }
@@ -1353,6 +1404,8 @@ function App() {
                 active={objective}
                 turns={turns}
                 setTurns={setTurns}
+                conversation={conversation}
+                setConversation={setConversation}
                 message={message}
                 setMessage={setMessage}
                 saved={!!draftKey && !unsaved}
@@ -1494,13 +1547,22 @@ function App() {
                         </label>
                       </details>
                     )}
-                    {!preview && actionable.runner?.kind !== 'cli' && (
-                      <AppliedPreferences
-                        upcoming
-                        rules={state.preferences?.[actionable.id]?.rules.map((r) => r.text)}
+                    {!preview &&
+                      extras.includes('guidance') &&
+                      actionable.runner?.kind !== 'cli' && (
+                        <AppliedPreferences
+                          upcoming
+                          rules={state.preferences?.[actionable.id]?.rules.map((r) => r.text)}
+                        />
+                      )}
+                    {editing?.feedback && <p className="quote">{editing.feedback}</p>}
+                    {!editing && !preview && !session && (
+                      <TaskExtras
+                        value={extras}
+                        change={(value) => setExtras(withRequired(value))}
+                        browser={actionable.runner?.kind === 'browser'}
                       />
                     )}
-                    {editing?.feedback && <p className="quote">{editing.feedback}</p>}
                     <details className="objective-options">
                       <summary>{agent} · Access, checks and usage</summary>
                       <div>
@@ -1552,18 +1614,11 @@ function App() {
                             </>
                           )}
                         </p>
-                        {!preview && actionable.runner?.kind === 'browser' && (
+                        {!session && extras.includes('criteria') && (
                           <p>
-                            Browser tasks use a planning call and, for automated demos, a second
-                            call to plan actions. Slopworks can retry the plan once and request one
-                            code repair within the time limit.
-                          </p>
-                        )}
-                        {assisted && (
-                          <p>
-                            For higher-risk changes, checks that only confirm visibility, or
-                            screenshots you share, Slopworks may use one extra call to review the
-                            result.
+                            Acceptance criteria use a planning call and, for automated demos, a
+                            second call to plan actions. Slopworks can retry the plan once within
+                            the time limit.
                           </p>
                         )}
                         {!session &&
@@ -1583,7 +1638,8 @@ function App() {
                         {actionable.runner && (
                           <p>
                             Slopworks checks the original and the proposed change in separate
-                            temporary copies.{' '}
+                            temporary copies after the build. You can review the change even if a
+                            check fails.{' '}
                             {actionable.runner.kind !== 'cli' &&
                               actionable.runner.web &&
                               'Cloudflare installs locked dependencies, builds and serves each version.'}{' '}

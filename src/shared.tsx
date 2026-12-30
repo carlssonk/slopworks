@@ -12,6 +12,7 @@ export const labels = {
   rejected: 'Rejected',
   cancelled: 'Stopped',
   revised: 'Revised',
+  answered: 'Replied',
   failed: 'Failed',
 }
 export function IdeaGuidance({ idea }: { idea: import('../server/standing').Idea }) {

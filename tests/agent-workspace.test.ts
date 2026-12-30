@@ -1,3 +1,4 @@
+import { planned } from './layers.ts'
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
@@ -82,7 +83,8 @@ if(input.includes('This is a planning request')){
 }else if(input.includes('Before implementation')){
  send({edits:[{path:'verification.json',content:JSON.stringify([{label:'Inspect the scene',interactive:false,manual:true}])}]})
 }else{
- assert(input.includes('disposable Git checkout'))
+ assert(input.includes('Leave the finished changes in this checkout'))
+ assert(!args.includes('--json-schema')&&!args.includes('--output-schema'))
  assert(args.includes(claude?'--dangerously-skip-permissions':'--dangerously-bypass-approvals-and-sandbox'))
  assert(!args.some(a=>['--tools','--disable','--no-subagents','--ignore-user-config','--sandbox','--strict-mcp-config'].includes(a)))
  if(input.includes('Inspect the large fixture')){
@@ -111,7 +113,8 @@ if(input.includes('This is a planning request')){
  }
  fs.mkdirSync('styles')
  fs.writeFileSync('styles/new.css','button{color:blue}')
- send({commands:['git remote'],observation:'Inspected checkout.'})
+ if(claude)console.log(JSON.stringify({type:'result',result:'Inspected checkout.'}))
+ else fs.writeFileSync(args[args.indexOf('-o')+1],'Inspected checkout.')
 }
 `,
     { mode: 0o700 },
@@ -125,7 +128,9 @@ for (const agent of ['Codex', 'Claude Code'] as const)
       fakeCli(t, dir, agent)
       const store = new Store(join(dir, 'data'), subscriptionBuilder(agent))
       const project = store.add(repo)
-      const run = store.start(project.id, 'Make the scene blue', '')
+      const run = store.start(project.id, 'Make the scene blue', '', undefined, undefined, {
+        layers: planned,
+      })
       await store.execute(run)
       assert.equal(run.status, 'review', run.error)
       assert.equal(run.native, true)
@@ -379,6 +384,7 @@ for (const { paired, linked } of [
             ? 'Inspect the large fixture and change the background to orange'
             : 'Change the background to orange',
           criteria: '',
+          layers: planned,
         })
         await h.work(undefined, codexBuilder())
         const [run] = (await h.state()).runs
@@ -510,7 +516,12 @@ test('Hosted native scene replay and proposed checks survive re-recording a manu
     const path = 'test/trails'
     const { profile, base } = await h.api('projects/inspect', { path })
     const p = await h.api('projects', { path, base, profile: { ...profile, agentChecks: true } })
-    await h.api('runs', { project: p.id, goal: 'Change the hidden scene to blue', criteria: '' })
+    await h.api('runs', {
+      project: p.id,
+      goal: 'Change the hidden scene to blue',
+      criteria: '',
+      layers: planned,
+    })
     let candidate: string | undefined
     for (const action of ['build', 'rerecord']) {
       await h.work()
