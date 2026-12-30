@@ -1,3 +1,4 @@
+import { LiveOutput } from './LiveOutput'
 import { useEffect, useRef, useState } from 'react'
 import { Messages, type Turn } from './Planning'
 import { ArrowUp, Camera, Ellipsis, MessagesSquare, Sparkles, Paperclip } from 'lucide-react'
@@ -287,6 +288,9 @@ export function Objective({
               Cancel
             </Button>
           </div>
+        )}
+        {!hosted && (busy === 'chat' || busy === 'draft') && (
+          <LiveOutput source={'chat/' + project.id} />
         )}
         {error && <p role="alert">{error}</p>}
         {draft && (

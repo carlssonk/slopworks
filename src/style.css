@@ -1733,6 +1733,23 @@ dialog:has(.profile-editor) {
   }
 }
 
+.live {
+  display: grid;
+  gap: 8px;
+  max-height: 260px;
+  margin-top: 12px;
+  padding: 12px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--soft);
+  border-radius: 8px;
+  font-size: 13px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.live code {
+  color: var(--muted);
+}
 .answer {
   padding: 16px;
 }

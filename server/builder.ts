@@ -10,6 +10,7 @@ import { readCapture, rememberCapture } from './captures.ts'
 import { reportSchema, sceneSource } from './repository.ts'
 import { proposal } from './evidence-schema.ts'
 import { layered } from '../src/layers.ts'
+import { follow } from './live.ts'
 import { continuedInstructions } from './cli-prompt.ts'
 import { addedUsage, Answered, SessionMissing, type Thread } from './conversations.ts'
 import { preferenceInstructions } from './preferences.ts'
@@ -712,6 +713,7 @@ async function invoke(
           }
         : environment,
     })
+    const live = workspace && !external && !cloud ? follow(claude, workspace, !!schema) : undefined
     let bytes = 0
     let tailBytes = 0
     const limit = 4 * 1024 * 1024
@@ -729,6 +731,7 @@ async function invoke(
       diagnostic = (diagnostic + chunk).slice(-4096)
     })
     child.stdout.on('data', (chunk: Buffer) => {
+      live?.(chunk)
       if (!external && !claude) {
         if (thread && opening.length < 4096) opening += chunk.toString('utf8')
         if (!cloud) events = (events + chunk.toString('utf8')).slice(-8192)

@@ -61,6 +61,7 @@ import { approve, reviewHead, clean, connect, validateProject, git } from './git
 import { codex, codexBuilder, subscriptionBuilder, type Builder, type Threads } from './builder.ts'
 import { Answered, Conversations, type Thread } from './conversations.ts'
 import { attach, connected, preserveBuildProfiles } from './projects.ts'
+import { Live } from './live.ts'
 import { dismiss } from './retry.ts'
 import type { decision, RetryEdit } from './decision.ts'
 
@@ -76,6 +77,7 @@ export class Store {
   builder: Builder
   screenshots = new Screenshots()
   private conversations: Conversations
+  live = new Live()
   active = new Map<string, AbortController>()
   private waiting = new Map<string, () => void>()
   get occupiedSlots() {
@@ -270,26 +272,28 @@ export class Store {
     const book = this.state.preferences?.[project]
     const memory = this.state.memory?.[project]
     return this.prepare('refine/' + project, client, async (signal) => {
-      const result = await inspectProject(
-        p,
-        base,
-        { kind: 'refine', input, preferences: preferencesFor(this.state, project) },
-        signal,
-        {
-          builder: planner,
-          chat: this.builder === codex ? { thread, known } : undefined,
-          image: async () => this.screenshots.get(input.screenshot!, p, this.agent, base),
-          check: () => {
-            if (
-              this.project(project) !== p ||
-              blocked() ||
-              this.state.memory?.[project] !== memory ||
-              this.state.preferences?.[project] !== book ||
-              (input.screenshot && clean(p.path).base !== base)
-            )
-              throw Error('Project changed. Request a fresh draft.')
+      const result = await this.live.watch('chat/' + project, () =>
+        inspectProject(
+          p,
+          base,
+          { kind: 'refine', input, preferences: preferencesFor(this.state, project) },
+          signal,
+          {
+            builder: planner,
+            chat: this.builder === codex ? { thread, known } : undefined,
+            image: async () => this.screenshots.get(input.screenshot!, p, this.agent, base),
+            check: () => {
+              if (
+                this.project(project) !== p ||
+                blocked() ||
+                this.state.memory?.[project] !== memory ||
+                this.state.preferences?.[project] !== book ||
+                (input.screenshot && clean(p.path).base !== base)
+              )
+                throw Error('Project changed. Request a fresh draft.')
+            },
           },
-        },
+        ),
       )
       const now = clean(p.path)
       if (
@@ -552,19 +556,21 @@ export class Store {
               }
           : this.localBuilder({ build: thread }))
       const builder = dispatch || run.provider === 'Sample' ? rawBuilder : measured(rawBuilder, run)
-      const timings = await executeTask({
-        project: p,
-        run,
-        parent,
-        dir,
-        signal,
-        builder,
-        deadline,
-        original: image,
-        artifact: async (name) => resolve(this.dir, parent!.id, name),
-        transition: async () => this.save(),
-        check: dispatch?.check,
-      })
+      const timings = await this.live.watch('run/' + run.id, () =>
+        executeTask({
+          project: p,
+          run,
+          parent,
+          dir,
+          signal,
+          builder,
+          deadline,
+          original: image,
+          artifact: async (name) => resolve(this.dir, parent!.id, name),
+          transition: async () => this.save(),
+          check: dispatch?.check,
+        }),
+      )
       delivered(run, parent)
       if (hasMedia(run) && run.localReviewer) {
         run.visual = { status: 'pending' }

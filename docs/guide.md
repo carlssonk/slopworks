@@ -46,6 +46,8 @@ On a single-repository project, **Talk through a change** lets you ask questions
 
 With a local Codex or Claude Code connection, the chat, the build and any feedback on the result are **one conversation**. The agent remembers what you discussed, and feedback is sent as the next message instead of a new prompt. Slopworks copies the session each time, so you can still give different feedback on an earlier result. It starts again with the full prompt if you change agent or project settings, or if the CLI has deleted the session. Acceptance criteria, challenges and visual reviews always run separately.
 
+While a local agent works, the task card and the chat show its messages, the commands it runs and the files it reads or edits. Command output is not shown. This view is not saved and disappears when the agent finishes.
+
 If the agent only answers or asks something, the Review feed shows its message with a **Reply** box. Your reply continues the same task. When you gave feedback on a change, that change stays open until the agent delivers a new version. A task waiting for this one keeps waiting. Dismiss the message if you have nothing to add. Hosted and paired runs still report an answer without changes as a failed run. Hosted and paired tasks don’t continue conversations yet.
 
 Reopen **New task** to resume your draft in the same browser, project configuration and builder. The browser saves the conversation, description and unsent message. Reattach evidence and review scheduling before starting. The **…** button opens **More planning options**, including **Clear draft**, **Improve prompt** and **Interview me**. After submission, expand **Planning conversation** in **Activity** to read the chat on this browser.

@@ -203,6 +203,10 @@ export function api(store: Store, port: number) {
     void store.execute(run)
     return c.json({ id: run.id }, 202)
   })
+  app.get('/api/live/:kind/:id', (c) => {
+    const after = z.coerce.number().int().nonnegative().catch(0).parse(c.req.query('after'))
+    return c.json(store.live.read(c.req.param('kind') + '/' + c.req.param('id'), after))
+  })
   app.get('/api/runs/:id/head', (c) => {
     const run = store.evidence(c.req.param('id'))
     if (run.repositories) return c.json(localHead(store.project(run.project), run))

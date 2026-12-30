@@ -15,6 +15,7 @@ import {
 import './projects.css'
 import { TaskPage, PlanningHistory, readPlan, savePlan, type Turn } from './Planning'
 import { Objective, GoalLength, TaskDescription } from './Objective'
+import { LiveOutput } from './LiveOutput'
 import { AnswerCard } from './AnswerCard'
 import { TaskExtras } from './TaskExtras'
 import { withRequired, type Layer } from './layers'
@@ -821,6 +822,7 @@ function App() {
                       <p>{active.goal}</p>
                       {active.discussion && <p>{active.discussion.at(-1)!.reply}</p>}
                       <ClaudeSessions run={active} latest />
+                      {!cloud && !queued(active) && <LiveOutput source={'run/' + active.id} />}
                     </div>
                     {active.status !== 'publishing' && (
                       <Button
