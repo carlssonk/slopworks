@@ -17,6 +17,7 @@
     "test": "pnpm build && pnpm cloud:bundle && tsx --test --test-concurrency=4 tests/*.test.ts",
     "verify": "pnpm test",
     "cloud:bundle": "wrangler deploy --dry-run --outdir .slopworks-cloud/bundle",
+    "cloud:deploy": "tsx cloud/deploy.ts",
     "cloud:demo": "pnpm build && pnpm cloud:bundle && tsx tests/cloud-demo.ts"
   },
   "dependencies": {

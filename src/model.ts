@@ -362,6 +362,8 @@ export interface State {
   autonomyAvailable?: boolean
   autonomyConnection?: import('../server/autonomy.ts').Settings['connection']
   occupiedSlots?: number
+  // New hosted jobs wait until this time while a deployment is in progress.
+  updating?: number
   preferences?: Record<string, PreferenceBook>
   autoVisualRepair?: boolean
   reviewer?: Target

@@ -2,6 +2,7 @@ import type { Planning } from './planning.ts'
 import type { StoredTrigger, Probe } from './routine.ts'
 import type { D1Database } from '@cloudflare/workers-types'
 import { busy, queued, type State, type Project, type Run, type Machine } from '../src/model.ts'
+import type { Hold } from './hold.ts'
 import type { Job } from './protocol.ts'
 import { restoreHistory } from '../server/history.ts'
 export type Records = Omit<State, 'machines'> & {
@@ -23,6 +24,8 @@ export type Records = Omit<State, 'machines'> & {
   claudeProbe?: Probe
   machines: (Machine & { digest: string })[]
   pair?: { digest: string; expires: number }
+  // Written only by a deployment, never by save().
+  hold?: Hold
 }
 
 // Read one indexed record on quiet minutes. A missing key on an older
@@ -94,6 +97,7 @@ export async function read(db: D1Database, polling = false) {
     target: JSON.parse(previous.get('target') ?? 'null') ?? undefined,
     machines: JSON.parse(previous.get('machines') ?? '[]'),
     pair: JSON.parse(previous.get('pair') ?? 'null') ?? undefined,
+    hold: JSON.parse(previous.get('deploy') ?? 'null') ?? undefined,
     get parallel() {
       // Follow changes to the paired runner's advertised slots, including reconnects.
       return this.target?.machine === 'routine'

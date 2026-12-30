@@ -15,6 +15,7 @@ import { executeJob } from '../cloud/runner.ts'
 import type { Role } from '../cloud/protocol.ts'
 import type { State } from '../src/model.ts'
 
+export const deployment = '0f0e0d0c-0b0a-4908-8706-050403020100'
 export async function harness(routine = false, app = false, managed = false) {
   const fires: { id: string; secret: string }[] = []
   const root = mkdtempSync(join(tmpdir(), 'slopworks-remote-'))
@@ -77,6 +78,7 @@ export async function harness(routine = false, app = false, managed = false) {
       bindings: {
         SLOPWORKS_CONNECTION_KEY: 'fe'.repeat(32),
         MANAGED_PLANNING: managed ? '1' : '0',
+        DEPLOY_ID: deployment,
         ACCESS_TEAM: 'test',
         ACCESS_AUD: 'test',
         OWNER_EMAIL: 'owner@example.com',

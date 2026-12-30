@@ -95,6 +95,7 @@ import { dismiss } from '../server/retry.ts'
 import { decision } from '../server/decision.ts'
 import { discoverySourceSchema } from '../server/standing.ts'
 import { due, read, type Records } from './database.ts'
+import { acknowledge, held } from './hold.ts'
 import { bundle, evidence, evidenceKey, type Job, type Role } from './protocol.ts'
 import {
   taskHeader,
@@ -111,6 +112,7 @@ import { enqueue, reserve, advanceReviews, jobRuns, parentRun } from './schedule
 import type { Source } from './github.ts'
 
 export type Bindings = {
+  DEPLOY_ID?: string
   SLOPWORKS_CONNECTION_KEY?: string
   SANDBOX?: DurableObjectNamespace
   DB: D1Database
@@ -367,6 +369,7 @@ export function application({ source, authenticate }: Services) {
         sessions: state.autonomy?.sessions.map(({ discovery: _, ...session }) => session) ?? [],
       },
       occupiedSlots: state.jobs.length,
+      updating: held(state.hold) ? state.hold!.until : undefined,
       reviewer: state.reviewer,
       autoVisualRepair: state.autoVisualRepair,
       scenes: Object.fromEntries(
@@ -995,7 +998,7 @@ export function application({ source, authenticate }: Services) {
   ) {
     if (resolveDependencies(state)) changed = true
     if (advanceReviews(state, source)) changed = true
-    if (await advanceSessions(state, source, wake)) changed = true
+    if (await advanceSessions(state, source, wake && !held(state.hold))) changed = true
     // Decisions supersede advisory calls immediately, including from another tab.
     // Release their slot in the same transaction that queues the new revision.
     for (const item of state.planning ?? []) {
@@ -1018,7 +1021,11 @@ export function application({ source, authenticate }: Services) {
     }
     const { starts } = await reserve(state, source.backend === 'Sandbox')
     if (state.planning?.some((item) => queued(item.run)))
-      throw Error('All runner slots are busy. Try again when a slot is free.')
+      throw Error(
+        held(state.hold)
+          ? 'Slopworks is updating. Try again in a few minutes.'
+          : 'All runner slots are busy. Try again when a slot is free.',
+      )
     if (!changed && !starts.length) return
     await save()
     // A stopped session invalidates every callback with the same D1 write.
@@ -2068,6 +2075,7 @@ export function application({ source, authenticate }: Services) {
   })
   return Object.assign(app, {
     async tick(env: Bindings) {
+      if (env.DEPLOY_ID) await acknowledge(env.DB, env.DEPLOY_ID)
       if (!(await due(env.DB))) return
       await retryConflict(async () => {
         const { state, save } = await load(env)

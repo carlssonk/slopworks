@@ -54,6 +54,30 @@ openssl pkcs8 -topk8 -nocrypt -in /path/to/app.pem | pnpm exec wrangler secret p
 
 Confirm signed-out requests to the homepage, an asset and `/api/state` require login or fail. Owner sessions must not be able to claim jobs. Keep R2 private. The `handoffs/` prefix contains prompts, source files, images and proposed edits. Set a short R2 lifecycle rule for that prefix, for example one day. Keep candidate bundles and review media for the lifetime of the reviews. Private `checkpoint-*` bundles include candidates saved before verification. A successful retry can still reference a failed attempt’s bundle.
 
+### Deploy updates without interrupting tasks
+
+Once the first deployment works, use this for updates. It needs a clean checkout, Docker and Wrangler access.
+
+```sh
+pnpm cloud:deploy
+```
+
+It builds everything first, then pauses new tasks, waits for running ones, deploys and lets the new Worker resume the queue. Tasks submitted meanwhile show **Queued · Slopworks is updating**. Chat and project inspection ask you to try again. If tasks are still running after an hour, it stops without deploying. Set `DEPLOY_WAIT_MINUTES` to change that. A failed deployment resumes tasks, and an interrupted one stops blocking them within 45 minutes. Apply new D1 migrations yourself first. The command stops if any are pending.
+
+The first update from a version without this feature still waits for running tasks, but cannot stop new ones from starting. Do it while nothing is queued or scheduled.
+
+To deploy automatically, let the [test workflow](../.github/workflows/test.yml) do this after every push to `main` whose tests pass. If a newer push has arrived, the older one is skipped. Without the secrets below, it runs the tests and deploys nothing. Set it up once.
+
+1. In **Settings → Environments**, create `production`. Under **Deployment branches and tags**, allow only `main`.
+2. Create a Cloudflare API token limited to this account. It must be able to deploy the Worker and its route, push the container image, and read and write D1.
+3. Add three secrets to the `production` environment, not to the repository: `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` and `WRANGLER_CONFIG`. The last is the full contents of `wrangler.personal.jsonc`. Update it whenever that file changes.
+
+If tasks outlast the wait, the deploy job fails and the live site stays as it was. Rerun that job, or push again.
+
+The log of a public repository is public. The command prints Wrangler output only after a failure and hides the configured values.
+
+Updates do not reach paired runners. Restart them between tasks. With the Actions backend, jobs run the code on `main` as soon as you push, before the matching Worker is deployed.
+
 ## 4. Pair a machine
 
 This step also works with the [Actions backend](README.md) once the Worker and workflow are updated. Give the machine its own Access service token. It needs no GitHub credentials. On the Mac or VPS, use a trusted checkout and sign in to the official Codex or Claude Code CLI as the user that will run Slopworks.

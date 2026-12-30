@@ -246,6 +246,7 @@ function App() {
         'Waiting for approval · ' +
         (runs.find((r) => r.id === run.waitFor)?.goal ?? 'Previous task')
       )
+    if (queued(run) && (state!.updating ?? 0) > Date.now()) return 'Queued · Slopworks is updating'
     if (run.phase === 'preflight') return 'Checking original'
     if (run.status === 'building' && run.resume === 'verification') return 'Restoring candidate'
     if (run.visualRepair && run.status === 'building') return 'Repairing visuals'

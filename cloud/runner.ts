@@ -47,6 +47,8 @@ type Options = {
   remoteFor?: (path: string) => string
   tokens?: Record<string, string>
   builder?: Builder
+  // How long to keep retrying reads while the Worker is unreachable.
+  patience?: number
 }
 
 function diff(dir: string, run: Run) {
@@ -72,14 +74,31 @@ function restore(dir: string, file: string, run: Run, project: Project) {
   return sha
 }
 
+class Refused extends Error {}
+
 export async function executeJob(options: Options) {
-  const { url, secret, jobId, role, access, token } = options
+  const { url, secret, jobId, role, access, token, patience = 60000 } = options
   if (!/^[a-f0-9-]{36}$/.test(jobId)) throw new Error('Invalid job ID.')
   const controller = new AbortController()
   const { signal } = controller
-  async function call(
+  // Reads are safe to repeat, so a brief outage or deployment does not end the
+  // job. A refusal such as a cancelled job is final. Writes are never repeated.
+  async function call(step: string, method = 'POST', data?: object | Buffer): Promise<Response> {
+    if (method !== 'GET') return send(step, method, data)
+    const started = Date.now()
+    for (let wait = 250; ; wait = Math.min(wait * 2, 5000)) {
+      try {
+        return await send(step, method, data)
+      } catch (error) {
+        if (error instanceof Refused || signal.aborted) throw error
+        if (Date.now() - started + wait > patience) throw error
+      }
+      await sleep(wait, undefined, { signal })
+    }
+  }
+  async function send(
     step: string,
-    method = 'POST',
+    method: string,
     data?: object | Buffer,
     attempt = 0,
   ): Promise<Response> {
@@ -98,7 +117,10 @@ export async function executeJob(options: Options) {
       signal:
         step === 'failed'
           ? AbortSignal.timeout(10000)
-          : AbortSignal.any([signal, AbortSignal.timeout(60000)]),
+          : AbortSignal.any([
+              signal,
+              AbortSignal.timeout(step === 'active' || step === 'edits' ? 15000 : 60000),
+            ]),
     })
     if (
       response.status === 409 &&
@@ -106,10 +128,13 @@ export async function executeJob(options: Options) {
       (await response.json()).error === 'Review changed. Refresh and retry.'
     ) {
       await sleep(100 * (attempt + 1))
-      return call(step, method, data, attempt + 1)
+      return send(step, method, data, attempt + 1)
     }
-    if (!response.ok)
-      throw new Error('Runner request ' + step + ' failed (' + response.status + ').')
+    if (!response.ok) {
+      const message = 'Runner request ' + step + ' failed (' + response.status + ').'
+      if (response.status < 500 && response.status !== 429) throw new Refused(message)
+      throw new Error(message)
+    }
     return response
   }
   const {
@@ -125,13 +150,24 @@ export async function executeJob(options: Options) {
   const usage = { calls: 0 }
   const root = mkdtempSync(join(tmpdir(), 'slopworks-job-'))
   const timer = setTimeout(() => controller.abort(), Math.max(1, job.deadline - Date.now()))
-  const poll = setInterval(
-    () =>
-      void call('active', 'GET')
-        .then((r) => r.body?.cancel())
-        .catch(() => controller.abort()),
-    3000,
-  )
+  let checking = false
+  let finished = false
+  const poll = setInterval(() => {
+    if (checking) return
+    checking = true
+    void call('active', 'GET')
+      .then((r) => r.body?.cancel())
+      .catch(() => {
+        if (!finished) controller.abort()
+      })
+      .finally(() => (checking = false))
+  }, 3000)
+  // The Worker closes a job once it accepts the result. Ignore a check that is
+  // still being retried at that point.
+  function stopChecking() {
+    finished = true
+    clearInterval(poll)
+  }
   async function download(step: string) {
     const file = join(root, step)
     writeFileSync(file, Buffer.from(await (await call(step, 'GET')).arrayBuffer()))
@@ -472,7 +508,7 @@ export async function executeJob(options: Options) {
           builder,
           image: async () => readFileSync(await download('original.png')).toString('base64'),
         })
-        clearInterval(poll)
+        stopChecking()
         await call('inspected', 'POST', { result, stats: reports(usage) })
       } catch (error) {
         // A malformed answer is a completed call. The owner still needs the
@@ -483,7 +519,7 @@ export async function executeJob(options: Options) {
           !error.message.startsWith('Could not read the planning reply.')
         )
           throw error
-        clearInterval(poll)
+        stopChecking()
         await call('failed', 'POST', { error: error.message, stats: reports(usage) })
       }
       return
@@ -511,7 +547,7 @@ export async function executeJob(options: Options) {
         signal,
         run.target ? undefined : (inspection ?? [{ path: root, start: run.base }]),
       )
-      clearInterval(poll)
+      stopChecking()
       await call('discovered', 'POST', { raw, inputs, stats: reports(usage) })
       return
     }
@@ -595,7 +631,7 @@ export async function executeJob(options: Options) {
         : undefined
     // The Worker releases this job before dispatching the visual reviewer.
     // Once submitted, a heartbeat could mistake success for cancellation.
-    clearInterval(poll)
+    stopChecking()
     await call('verified', 'POST', {
       stats: reports(usage),
       sheet,
@@ -619,7 +655,7 @@ export async function executeJob(options: Options) {
     }).catch(() => {})
     throw new Error(message)
   } finally {
-    clearInterval(poll)
+    stopChecking()
     clearTimeout(timer)
     rmSync(root, { recursive: true, force: true })
   }

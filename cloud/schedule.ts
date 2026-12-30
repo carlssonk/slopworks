@@ -6,6 +6,7 @@ import type { Project } from '../src/model.ts'
 import { busy, projectFull } from '../src/model.ts'
 import { online, queued, type Run } from '../src/model.ts'
 import type { Records } from './database.ts'
+import { held } from './hold.ts'
 import { createJob } from './jobs.ts'
 import { machineFor } from './personal.ts'
 import type { Job } from './protocol.ts'
@@ -107,6 +108,8 @@ export function advanceReviews(state: Records, source: Source) {
 // request, skipping machines that are paused, offline or at capacity.
 export async function reserve(state: Records, sandbox: boolean) {
   const starts: { job: Job; repo: string; personal: boolean; secret?: string }[] = []
+  // Leave requests queued until the deployment finishes.
+  if (held(state.hold)) return { starts }
   const waiting = jobRuns(state)
     .filter((r) => queued(r) && !r.waitFor)
     .reverse()
