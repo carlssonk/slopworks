@@ -420,20 +420,56 @@ test('an agent can push a detached worktree, retry, read feedback and push a rev
   assert.equal(git(tree, 'status', '--porcelain'), '')
 })
 
+test('handoff context only opts in a unique writable connected repository', async (t) => {
+  const { root, repo, p, store, head, repository } = setup(t)
+  const { run } = await client(t, store)
+  const context = async (dir: string) => JSON.parse((await run(dir, 'context', '--json')).stdout)
+  const tree = join(root, 'separate worktree')
+  git(repo, 'worktree', 'add', '--detach', tree)
+  assert.deepEqual(await context(repo), {
+    connected: true,
+    handoff: true,
+    project: p.id,
+    repository: 'product',
+    releaseBranch: 'main',
+    base: head(),
+    releaseCheckout: true,
+    linked: false,
+  })
+  appendFileSync(join(tree, 'index.html'), 'uncommitted')
+  assert.equal((await context(tree)).releaseCheckout, false)
+  assert.equal((await context(tree)).handoff, true)
+  assert.equal((await context(repository('unrelated'))).handoff, false)
+  p.readOnly = true
+  assert.equal((await context(tree)).handoff, false)
+  p.readOnly = false
+  store.state.projects.push({ ...p, id: crypto.randomUUID(), path: tree })
+  assert.equal((await context(tree)).reason, 'ambiguous')
+  assert.equal(store.state.runs.length, 0)
+  assert.equal(git(tree, 'status', '--porcelain'), 'M index.html')
+  assert.equal(git(repo, 'status', '--porcelain'), '')
+})
+
 test('agent setup is reversible, repeatable and leaves existing files alone', async (t) => {
   const home = mkdtempSync(join(realpathSync(tmpdir()), 'slopworks-setup-'))
   t.after(() => rmSync(home, { recursive: true, force: true }))
   const setup = (...args: string[]) =>
     promisify(execFile)(process.execPath, [resolve('server/setup-agents.ts'), ...args], {
-      env: { ...process.env, HOME: home },
+      env: { ...process.env, HOME: home, CODEX_HOME: '', CLAUDE_CONFIG_DIR: '' },
     })
   const bin = join(home, '.local/bin/slopworks')
   const codex = join(home, '.agents/skills/slopworks')
   const claude = join(home, '.claude/skills/slopworks')
+  const global = join(home, '.codex/AGENTS.md')
+  const override = join(home, '.codex/AGENTS.override.md')
+  const memory = join(home, '.claude/CLAUDE.md')
+  mkdirSync(join(home, '.codex'))
+  writeFileSync(global, 'Keep my instructions')
   mkdirSync(join(home, '.claude/skills'), { recursive: true })
   writeFileSync(claude, 'keep')
   await assert.rejects(setup(), /Already in use/)
   assert.equal(readFileSync(claude, 'utf8'), 'keep')
+  assert.equal(readFileSync(global, 'utf8'), 'Keep my instructions')
   assert.ok(!existsSync(bin) && !existsSync(codex))
   rmSync(claude)
   await setup()
@@ -441,8 +477,23 @@ test('agent setup is reversible, repeatable and leaves existing files alone', as
   assert.match((await promisify(execFile)(bin, ['--help'])).stdout, /slopworks push/)
   for (const dir of [codex, claude])
     assert.equal(realpathSync(join(dir, 'SKILL.md')), realpathSync('skills/slopworks/SKILL.md'))
+  for (const path of [global, memory]) {
+    const body = readFileSync(path, 'utf8')
+    assert.equal(body.split('slopworks context --json').length, 2)
+    assert.match(body, /slopworks push --wait --json/)
+  }
+  await setup('--manual')
+  assert.equal(readFileSync(global, 'utf8'), 'Keep my instructions')
+  assert.ok(!existsSync(memory) && existsSync(bin))
+  writeFileSync(override, 'Local override\n')
+  await setup()
+  assert.equal(readFileSync(global, 'utf8'), 'Keep my instructions')
+  assert.match(readFileSync(override, 'utf8'), /slopworks context/)
+  appendFileSync(memory, 'New preference')
   await setup('--remove')
   assert.ok(![bin, codex, claude].some(existsSync))
+  assert.equal(readFileSync(override, 'utf8'), 'Local override\n')
+  assert.equal(readFileSync(memory, 'utf8'), 'New preference')
 })
 
 test('push refuses unrelated worktrees and reports failed checks separately from rejected submissions', async (t) => {

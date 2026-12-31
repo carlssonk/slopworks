@@ -44,6 +44,27 @@ function command(cwd: string, args: string[], input?: string | Buffer, env?: Nod
 export function git(cwd: string, ...args: string[]) {
   return command(cwd, args).toString().trim()
 }
+
+// Give a trusted task history at the pinned base, with its own refs and index.
+// Borrow Git objects only. Never copy remotes, hooks, checkout filters or the
+// user's working files. An alternate gives read access to repository history.
+export function taskGit(repo: Project, base: string, cwd: string) {
+  const objects = realpathSync(
+    git(repo.path, 'rev-parse', '--path-format=absolute', '--git-path', 'objects'),
+  )
+  if (/[\r\n]/.test(objects)) throw Error('Unsupported Git object path.')
+  git(cwd, 'init', '--template=', '-b', 'slopworks')
+  git(cwd, 'config', '--local', 'core.hooksPath', '/dev/null')
+  writeFileSync(join(cwd, '.git/objects/info/alternates'), objects + '\n', { flag: 'wx' })
+  git(cwd, 'update-ref', 'HEAD', base)
+  git(cwd, 'read-tree', base)
+  const skipped = command(cwd, ['ls-files', '-z'])
+    .toString()
+    .split('\0')
+    .filter((name) => name && !shareable(name))
+  if (skipped.length)
+    command(cwd, ['update-index', '--skip-worktree', '-z', '--stdin'], skipped.join('\0') + '\0')
+}
 export function clean(path: string) {
   if (realpathSync(path) !== path) throw new Error('The project path has changed.')
   const branch = git(path, 'symbolic-ref', 'HEAD').replace(/^refs\/heads\//, '')
@@ -237,7 +258,7 @@ export async function snapshot(
   sha: string,
   root: string,
   signal: AbortSignal,
-  hostedArchive = false,
+  hostedArchive: boolean | 'terminal' = false,
 ) {
   signal.throwIfAborted()
   const entries = command(p.path, ['ls-tree', '-rlz', sha]).toString().split('\0').filter(Boolean)
@@ -262,7 +283,7 @@ export async function snapshot(
     })
   // Hosted workspace uploads have their own uncompressed archive limit.
   if (
-    hostedArchive &&
+    hostedArchive === true &&
     files.reduce((total, f) => total + f.header.length + f.size + 1, 0) > 128 * 1024 * 1024
   )
     throw Error('Hosted workspace export exceeds 128 MiB.')

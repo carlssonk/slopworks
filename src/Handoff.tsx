@@ -3,7 +3,8 @@ import { Download, Copy, Check, ChevronRight, Repeat2 } from 'lucide-react'
 import { Modal } from './shared'
 import { Button } from './components/ui/button'
 import { Textarea } from './components/ui/textarea'
-import type { Run } from './model'
+import { terminalEnabled, type Run, type State } from './model'
+import { request } from './request'
 
 // Render only media already associated with this review. Export stays in the browser.
 export async function attachment(run: Run) {
@@ -93,26 +94,87 @@ export function SubmitHelp({
   close,
   manual,
   autopilot,
+  state,
+  project,
+  refresh,
 }: {
   close: () => void
   manual: () => void
   autopilot: () => void
+  state: State
+  project?: string
+  refresh: () => Promise<void>
 }) {
+  const [selected, select] = useState(project || state.projects[0]?.id)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const current = state.projects.find((p) => p.id === selected)
+  const enabled = current && terminalEnabled(state, current)
+  async function toggle() {
+    if (!current || saving) return
+    setSaving(true)
+    setError('')
+    try {
+      await request('projects/' + current.id + '/terminal', {
+        version: current.version ?? current.id,
+        enabled: !enabled,
+      })
+      await refresh()
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setSaving(false)
+    }
+  }
   const intro = 'Work on a separate branch or worktree. Commit the finished change and run'
   const command = pushCommand()
   const end = 'Return the review link and any warnings. Leave approval and release to me.'
   const message = [intro, command, end].join('\n\n')
   return (
-    <Modal title="Send a change for review" close={close}>
-      <p>
-        Give this instruction to Claude Code, Codex or another tool working in a connected
-        repository on this machine.
-      </p>
-      <div className="agent-instruction">
-        {intro}
-        <code>{command}</code>
-        {end}
-      </div>
+    <Modal title="Agent setup" close={close}>
+      {state.access === 'local' && state.agents && (
+        <section className="terminal-setup">
+          <strong>Terminal mode for New task</strong>
+          <p>
+            Tasks from your Mac and phone can run commands, use the network, read Git history and
+            load your CLI tools and skills. Only enable this for projects and devices you trust.
+          </p>
+          <div className="task-scope">
+            <select
+              aria-label="Terminal project"
+              value={selected}
+              disabled={saving}
+              onChange={(e) => {
+                select(e.target.value)
+                setError('')
+              }}
+            >
+              {state.projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+            <Button
+              size="sm"
+              variant={enabled ? 'outline' : 'default'}
+              disabled={saving || !current}
+              onClick={toggle}
+            >
+              {enabled ? 'Disable Terminal' : 'Enable Terminal'}
+            </Button>
+          </div>
+          {error && <p role="alert">{error}</p>}
+        </section>
+      )}
+      <section className="terminal-setup">
+        <strong>Automatic terminal handoff</strong>
+        <p>
+          Run <code>pnpm setup:agents</code> in Slopworks once. New Codex and Claude Code sessions
+          will get instructions to submit finished changes in connected projects. Keep Slopworks
+          running.
+        </p>
+      </section>
       <button className="pilot-option" onClick={autopilot}>
         <Repeat2 />
         <span>
@@ -124,16 +186,18 @@ export function SubmitHelp({
       <details className="profile-group">
         <summary>
           <ChevronRight />
-          One-time setup
+          Manual handoff
         </summary>
         <div>
+          <p>For another agent or an existing session, copy these instructions.</p>
+          <div className="agent-instruction">
+            {intro}
+            <code>{command}</code>
+            {end}
+          </div>
           <p>
-            Run <code>pnpm setup:agents</code> from the Slopworks directory to link the command and
-            shared skill. Keep Slopworks running while your agent works.
-          </p>
-          <p>
-            Each submission appears in your feed for review. Only your approval updates the release
-            branch.
+            Run <code>pnpm setup:agents --manual</code> to remove automatic instructions and keep
+            the command.
           </p>
         </div>
       </details>

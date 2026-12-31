@@ -802,7 +802,7 @@ function App() {
               <Terminal />
               <span>
                 <strong>Agent setup</strong>
-                <small>Send a commit from your terminal</small>
+                <small>Terminal mode and automatic handoff</small>
               </span>
               <ChevronRight />
             </button>
@@ -815,7 +815,14 @@ function App() {
         </Modal>
       )}
       {modal === 'submit' && (
-        <SubmitHelp close={close} manual={() => start()} autopilot={() => showPilot()} />
+        <SubmitHelp
+          state={state}
+          project={project}
+          refresh={refresh}
+          close={close}
+          manual={() => start()}
+          autopilot={() => showPilot()}
+        />
       )}
       {modal === 'autopilot' && (
         <AutopilotPanel

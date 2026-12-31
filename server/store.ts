@@ -21,7 +21,8 @@ import { progress } from '../src/autopilot.ts'
 import { control, controlAutopilot, pushAutopilot } from './autopilot.ts'
 
 export class Store {
-  state: State
+  // Session identifiers are local CLI state. Never include these in the feed.
+  state: State & { taskSessions?: Record<string, string> }
   file: string
   version = crypto.randomUUID()
   onReview?: (run: Run, event: 'verified' | 'cancel' | 'approve' | 'reject' | 'feedback') => void

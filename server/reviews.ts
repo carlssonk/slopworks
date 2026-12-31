@@ -191,7 +191,13 @@ export function submissionProject(p: Project) {
   return {
     id: p.id,
     name: p.name,
-    repositories: repoNames(p).map(({ id, path, key, readOnly }) => ({ id, path, key, readOnly })),
+    repositories: repoNames(p).map(({ id, path, key, readOnly, releaseBranch }) => ({
+      id,
+      path,
+      key,
+      readOnly,
+      releaseBranch,
+    })),
   }
 }
 export function reviewSummary(r: Run) {

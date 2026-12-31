@@ -26,6 +26,24 @@ button.task-settings {
 .task-compose > p {
   font-size: 13px;
 }
+.terminal-setup {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+.terminal-setup p,
+.task-mode p {
+  font-size: 13px;
+  line-height: 1.5;
+}
+.task-mode {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+.task-mode select {
+  flex-shrink: 0;
+}
 .task-toolbar,
 .task-scope,
 .task-reply {
@@ -61,6 +79,7 @@ button.task-settings {
   max-height: 30dvh;
 }
 .task-compose select,
+.terminal-setup select,
 .feedback-agent select {
   width: auto;
   min-width: 0;
@@ -288,7 +307,33 @@ dialog:has(.task-thread) {
     padding: 9px;
   }
 }
-@media (max-width: 330px) {
+button.task-attach {
+  color: var(--muted);
+  padding: 6px;
+  min-height: 38px;
+  flex-shrink: 0;
+}
+.task-image {
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+}
+.task-image img,
+.task-reference {
+  border-radius: 9px;
+  max-width: 100%;
+  max-height: 96px;
+  object-fit: contain;
+  margin-bottom: 6px;
+}
+.task-image button {
+  padding: 4px;
+}
+.task-reference {
+  margin-left: auto;
+  max-height: 144px;
+}
+@media (max-width: 388px) {
   button.auto-option svg {
     display: none;
   }

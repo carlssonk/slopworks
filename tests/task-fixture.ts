@@ -17,9 +17,42 @@ const assert = require('node:assert/strict')
 const args=process.argv.slice(2)
 const codex=args[0]==='exec'
 const flag=name=>args[args.indexOf(name)+1]
-assert(!fs.existsSync('.git') && !fs.existsSync('.env') && !fs.existsSync('.npmrc'))
+const terminal = fs.existsSync('.git')
+assert(!fs.existsSync('.env') && !fs.existsSync('.npmrc'))
 assert(!process.env.SLOPWORKS_DATA)
-if(codex){
+assert.equal(process.env.SLOPWORKS_MANAGED, '1')
+const prompt=fs.readFileSync(0,'utf8')
+const {currentRequest:q,conversation,review,base,continuingDraft}=JSON.parse(prompt.trim().split('\n').pop())
+if(prompt.includes('reference image or marked review')) {
+  assert(fs.existsSync('.slopworks/review.png'))
+  if(codex) assert(fs.existsSync(flag('--image')))
+}
+const resume = codex ? 'resume' : '--resume'
+const session = args.includes(resume) ? flag(resume) : crypto.randomUUID()
+if(terminal){
+  const git=(...args)=>require('node:child_process').execFileSync('git',args,{encoding:'utf8'}).trim()
+  assert.equal(git('rev-parse','HEAD'),base)
+  assert.equal(git('remote'),'')
+  assert.equal(git('branch','--show-current'),'slopworks')
+  if(!continuingDraft) assert.equal(git('status','--porcelain','--untracked-files=no'),'')
+  if(q==='Ask first') fs.appendFileSync('index.html','<p>Draft</p>')
+  if(q==='Blue') assert(continuingDraft && fs.readFileSync('index.html','utf8').includes('Draft'))
+  assert(prompt.includes('Slopworks-managed Terminal task'))
+  assert(!args.some(a=>['--ephemeral','--ignore-user-config','--no-subagents','--no-session-persistence','--restricted','--strict-mcp-config','--disable-slash-commands'].includes(a)))
+  if(codex){
+    assert(args.includes('--json'))
+    assert.equal(flag('--sandbox'),'workspace-write')
+    assert(args.includes('sandbox_workspace_write.network_access=true'))
+    console.log(JSON.stringify({type:'thread.started',thread_id:session}))
+    console.log(JSON.stringify({type:'item.started',item:{type:'command_execution',command:'sensitive command'}}))
+  } else {
+    assert.equal(flag('--permission-mode'),'auto')
+    assert.equal(flag('--output-format'),'stream-json')
+    console.log(JSON.stringify({type:'assistant',message:{content:[{type:'tool_use',name:'Bash'}]}}))
+  }
+  if(['Blue','Bigger','Fix marked area','Another','Last'].includes(q)) assert(args.includes(resume))
+  if(q==='Bigger') assert(git('log','--format=%s').includes('Updated the heading'))
+} else if(codex){
   assert(args.includes('--ephemeral') && args.includes('--ignore-user-config'))
   assert.equal(flag('--sandbox'),'workspace-write')
   assert(fs.existsSync(flag('--output-schema')))
@@ -28,8 +61,6 @@ if(codex){
   assert.equal(flag('--permission-mode'),'acceptEdits')
   assert(args.includes('--no-session-persistence'))
 }
-const prompt=fs.readFileSync(0,'utf8')
-const {currentRequest:q,conversation,review}=JSON.parse(prompt.trim().split('\n').pop())
 const result={kind:'change',message:'Updated the heading',files:['index.html'],deleted:[],suggestions:[]}
 const original=fs.readFileSync('index.html','utf8')
 if(q==='Ask first') Object.assign(result,{kind:'question',message:'Which color?',files:[]})
@@ -58,6 +89,7 @@ else {
   fs.writeFileSync('undeclared.txt','should not be committed')
 }
 if(codex) fs.writeFileSync(flag('--output-last-message'),JSON.stringify(result))
+else if(terminal) process.stdout.write(JSON.stringify({type:'result',session_id:session,structured_output:result}))
 else process.stdout.write(JSON.stringify({structured_output:result}))
 `,
     { mode: 0o700 },

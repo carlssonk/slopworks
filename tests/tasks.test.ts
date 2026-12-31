@@ -2,7 +2,7 @@ import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { join } from 'node:path'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { Tasks, type Alert } from '../server/tasks.ts'
 import { Store } from '../server/store.ts'
 import { connect, git } from '../server/git.ts'
@@ -229,4 +229,102 @@ test('a later terminal revision joins the same conversation without relaunching 
   assert.equal(second.task, task.id)
   assert.equal(task.status, 'review')
   assert.equal(store.state.runs.length, 2)
+})
+
+for (const agent of ['codex', 'claude']) {
+  test(
+    agent +
+      ' Terminal resumes the task after a question and restart, keeping Git history and approval separate',
+    async (t) => {
+      const { start, repo, tasks, store, head, root, p } = fixture(t)
+      assert.throws(() => start('Denied', { terminal: true }), /Enable Terminal/)
+      store.state.terminalProjects = { [p.id]: p.version! }
+      writeFileSync(join(repo, '.env'), 'PRIVATE')
+      const base = commit(repo, 'Private files')
+      const before = git(repo, 'branch', '--list')
+      const task = start('Ask first', { agent })
+      assert.equal(task.terminal, true)
+      await waitTask(task, 'question')
+      const session = store.state.taskSessions?.[task.id]
+      assert.ok(session)
+      const workspace = join(root, 'terminal-' + task.id)
+      assert.ok(existsSync(workspace))
+      await tasks.shutdown()
+      const fresh = new Store(root)
+      const bridge = new Tasks(fresh, mockAgents(root))
+      t.after(() => bridge.shutdown())
+      const resumed = bridge.update(task.id, { action: 'reply', text: 'Blue' })
+      await waitTask(resumed, 'review')
+      const r = fresh.run(resumed.review!)
+      assert.equal(fresh.state.taskSessions?.[task.id], session)
+      assert.match(r.diff!, /Draft.*Blue/)
+      assert(!existsSync(workspace))
+      assert.equal(git(repo, 'diff', '--name-only', base, r.candidate!), 'index.html')
+      assert.equal(git(repo, 'show', r.candidate! + ':.env'), 'PRIVATE')
+      assert.equal(head(), base)
+      assert.equal(git(repo, 'branch', '--list'), before)
+      assert.equal(git(repo, 'status', '--porcelain'), '')
+      bridge.start({ project: p.id, text: 'Bigger', agent, review: r.id })
+      await waitTask(resumed, 'review')
+      assert.equal(fresh.state.taskSessions?.[task.id], session)
+      const revision = fresh.run(resumed.review!)
+      assert.equal(revision.parent, r.id)
+      assert.match(revision.diff!, /Blue[\s\S]+Bigger/)
+      assert.equal(head(), base)
+      fresh.decide(revision.id, { action: 'approve' })
+      assert.equal(head(), revision.candidate)
+    },
+  )
+}
+
+test('Terminal mode respects project settings, optional limited turns and Autopilot boundaries', async (t) => {
+  const { start, p, tasks, store, head } = fixture(t)
+  const base = head()
+  store.state.terminalProjects = { [p.id]: p.version! }
+  const task = start('First', { autopilot: { limit: 3 } })
+  await waitTask(task, 'review')
+  assert.equal(head(), base)
+  assert.ok(store.state.taskSessions?.[task.id])
+  assert.deepEqual(
+    store.state.runs.map((r) => r.goal),
+    ['Last', 'Another', 'First'],
+  )
+  const limited = start('What changed?', { terminal: false })
+  await waitTask(limited, 'answered')
+  assert.equal(store.state.taskSessions?.[limited.id], undefined)
+  const other = start('Ask first')
+  await waitTask(other, 'question')
+  assert.notEqual(store.state.taskSessions?.[other.id], store.state.taskSessions?.[task.id])
+  p.version = crypto.randomUUID()
+  assert.throws(() => tasks.update(other.id, { action: 'reply', text: 'Blue' }), /Enable Terminal/)
+  assert.throws(() => start('Denied', { terminal: true }), /Enable Terminal/)
+  const fresh = start('What changed?')
+  assert.equal(fresh.terminal, false)
+  await waitTask(fresh, 'answered')
+})
+
+test('Terminal recovers interrupted workspaces without relaunching and drops stopped drafts', async (t) => {
+  const { start, tasks, store, p, root } = fixture(t)
+  store.state.terminalProjects = { [p.id]: p.version! }
+  const task = start('Ask first')
+  await waitTask(task, 'question')
+  const workspace = join(root, 'terminal-' + task.id)
+  assert.ok(task.draft && existsSync(workspace))
+  tasks.update(task.id, { action: 'stop' })
+  assert.ok(!task.draft && !existsSync(workspace))
+  await tasks.shutdown()
+  mkdirSync(workspace)
+  task.status = 'working'
+  store.save()
+  const fresh = new Store(root)
+  const bridge = new Tasks(fresh, mockAgents(root))
+  t.after(() => bridge.shutdown())
+  const interrupted = fresh.state.tasks![0]
+  assert.equal(interrupted.status, 'failed')
+  assert.ok(!existsSync(workspace))
+  const prior = fresh.state.taskSessions![task.id]
+  bridge.update(task.id, { action: 'retry' })
+  await waitTask(interrupted, 'question')
+  assert.notEqual(fresh.state.taskSessions![task.id], prior)
+  assert.equal(fresh.state.runs.length, 0)
 })

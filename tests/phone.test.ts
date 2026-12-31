@@ -219,3 +219,39 @@ test('a new code invalidates its predecessor and repeated incorrect guesses requ
   await manage({ action: 'disable' })
   assert.equal(phone.status().devices.length, 0)
 })
+
+test('only the Mac can grant Terminal access, phone progress excludes CLI session and command data', async (t) => {
+  const { post, manage, get, pair, p, store, root } = fixture(t)
+  const cookie = await pair((await manage({ action: 'pair' })).code)
+  const path = 'projects/' + p.id + '/terminal'
+  const enable = { enabled: true, version: p.version }
+  const body = { project: p.id, agent: 'codex', text: 'Ask first', terminal: true }
+  assert.equal((await post(path, enable, true, cookie)).status, 403)
+  assert.equal((await post('tasks', body, true, cookie)).status, 400)
+  assert.equal((await post(path, { ...enable, version: 'old' }, false)).status, 400)
+  assert.equal((await post(path, enable, false)).status, 200)
+  assert.equal(
+    (await post('tasks', { ...body, session: crypto.randomUUID() }, true, cookie)).status,
+    400,
+  )
+  assert.equal((await post('tasks', body, true, cookie)).status, 202)
+  const task = store.state.tasks![0]
+  await waitTask(task, 'question')
+  const session = store.state.taskSessions?.[task.id]
+  assert.ok(session)
+  const reply = (text: string) => post('tasks/' + task.id, { action: 'reply', text }, true, cookie)
+  assert.equal((await reply('Hang')).status, 200)
+  const until = Date.now() + 5000
+  while (!task.activity && Date.now() < until)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  const state = await (await get('/api/state', cookie)).text()
+  assert.match(state, /Running a command/)
+  assert(!state.includes(root) && !state.includes(session) && !state.includes('sensitive command'))
+  const disable = { ...enable, enabled: false }
+  assert.equal((await post(path, disable, false)).status, 409)
+  assert.equal((await post('tasks/' + task.id, { action: 'stop' }, true, cookie)).status, 200)
+  assert.equal(task.status, 'stopped')
+  assert.equal((await post(path, disable, false)).status, 200)
+  assert.equal((await reply('Blue')).status, 400)
+  assert.equal(store.state.runs.length, 0)
+})

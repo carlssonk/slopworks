@@ -1,7 +1,7 @@
 import { prerequisite } from './autopilot'
 import { Handoff } from './Handoff'
 import { GitPullRequestArrow } from 'lucide-react'
-import { busy, agentNames, type Agent } from './model'
+import { busy, agentNames, terminalEnabled, type Agent } from './model'
 import { checksFailed, visibilityOnly } from './verification'
 import { InspectView } from './InspectView'
 import { Diff } from './Diff'
@@ -1088,6 +1088,9 @@ export function Review({
                         .map((a) => (
                           <option key={a} value={a}>
                             {agentNames[a]}
+                            {(task?.review === run.id
+                              ? task.terminal
+                              : terminalEnabled(state, project)) && ' · Terminal'}
                           </option>
                         ))}
                       <option value="">Save feedback only</option>

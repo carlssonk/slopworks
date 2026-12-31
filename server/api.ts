@@ -146,7 +146,11 @@ export function api(store: Store, port: number, services: LocalServices = {}) {
     return c.json({
       ...(phone && { access: remote ? 'phone' : 'local' }),
       ...(remote && phone?.signIn && { emailLogin: true }),
-      ...(tasks && { agents: tasks.agents, tasks: store.state.tasks ?? [] }),
+      ...(tasks && {
+        agents: tasks.agents,
+        tasks: store.state.tasks ?? [],
+        terminalProjects: store.state.terminalProjects,
+      }),
       runs: store.state.runs,
       autopilots: store.state.autopilots,
       timeout: store.state.timeout,
@@ -167,6 +171,22 @@ export function api(store: Store, port: number, services: LocalServices = {}) {
       return c.json({ error: 'Stop the active task before changing this project.' }, 409)
     await next()
   })
+  if (tasks && !remote) {
+    app.post('/api/projects/:id/terminal', async (c) => {
+      const { enabled, version } = z
+        .strictObject({
+          enabled: z.boolean(),
+          version: z.string().min(1),
+        })
+        .parse(await c.req.json())
+      const p = store.project(c.req.param('id'))
+      if (version !== (p.version ?? p.id)) throw Error('Project settings changed. Reopen setup.')
+      if (enabled) (store.state.terminalProjects ??= {})[p.id] = version
+      else delete store.state.terminalProjects?.[p.id]
+      store.save()
+      return c.json({ ok: true })
+    })
+  }
   app.post('/api/projects/inspect', async (c) => {
     const { path, entry } = inspection.parse(await c.req.json())
     return c.json(preview(inspect(path, entry)))
@@ -249,8 +269,17 @@ export function api(store: Store, port: number, services: LocalServices = {}) {
     return c.json({ ok: true })
   })
   app.get('/api/media/:id/:file', (c) => {
-    const run = store.run(c.req.param('id'))
+    const id = c.req.param('id')
     const file = c.req.param('file')
+    if (/^reference-[a-f0-9-]{36}\.png$/.test(file)) {
+      const task = store.state.tasks?.find((t) => t.id === id)
+      if (!task?.messages.some((m) => !m.review && m.attachment === file)) return c.notFound()
+      c.header('Content-Type', 'image/png')
+      return c.body(
+        Readable.toWeb(createReadStream(join(store.dir, id, file))) as ReadableStream<Uint8Array>,
+      )
+    }
+    const run = store.run(id)
     const match = /^(desktop|mobile|terminal|host|guest)-(before|after)\.(png|webm)$/.exec(file)
     const scene = /^scene-([a-z0-9-]+)-(before|after)\.(png|webm)$/.exec(file)
     if (scene) {

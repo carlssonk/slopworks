@@ -13,6 +13,7 @@ type Review = ReturnType<typeof reviewSummary>
 
 const help = `Send a commit to a running local Slopworks server for review.
 
+  slopworks context --json
   slopworks push
   slopworks push --title "Menu spacing" --wait --json
   slopworks feedback REVIEW_ID_OR_URL
@@ -22,6 +23,8 @@ const help = `Send a commit to a running local Slopworks server for review.
 
 By default, push submits the current clean HEAD from a connected checkout
 or worktree. It never stages edits, runs git push or approves a release.
+context checks this Git repository's connection and release base without
+changing anything. Only an unambiguous writable match enables handoff.
 
 --head        Local branch or full commit ID (defaults to HEAD)
 --project     Connected release checkout path, project name or project ID
@@ -52,6 +55,36 @@ function common(path: string) {
     return realpathSync(git(path, 'rev-parse', '--path-format=absolute', '--git-common-dir'))
   } catch {
     return undefined
+  }
+}
+function context(projects: Project[]) {
+  const cwd = process.cwd()
+  const here = common(cwd)
+  const matches = projects.flatMap((p) =>
+    p.repositories.filter((r) => here && common(r.path) === here).map((r) => ({ p, r })),
+  )
+  if (!matches.length) return { connected: false, handoff: false }
+  if (matches.length > 1) return { connected: true, handoff: false, reason: 'ambiguous' }
+  const { p, r } = matches[0]
+  if (!r.releaseBranch)
+    throw Error('Confirm the release branch in project settings and restart an outdated server.')
+  const base = git(
+    cwd,
+    'rev-parse',
+    '--verify',
+    '--end-of-options',
+    'refs/heads/' + r.releaseBranch + '^{commit}',
+  )
+  return {
+    connected: true,
+    handoff: !r.readOnly,
+    project: p.id,
+    repository: r.key,
+    releaseBranch: r.releaseBranch,
+    base,
+    releaseCheckout:
+      realpathSync(git(cwd, 'rev-parse', '--show-toplevel')) === realpathSync(r.path),
+    linked: p.repositories.length > 1,
   }
 }
 function select(projects: Project[], key: string | undefined, parent?: Review) {
@@ -119,7 +152,10 @@ async function main() {
     console.log(pilot ? autopilotHelp : help)
     return
   }
-  if (
+  if (action === 'context') {
+    if (positionals.length !== 1 || Object.keys(v).some((k) => k !== 'json' && k !== 'port'))
+      throw Error('Usage: slopworks context [--json] [--port PORT]')
+  } else if (
     !(pilot && id === 'start') &&
     (v.limit !== undefined || v.minutes !== undefined || v.until !== undefined || v.continuous)
   )
@@ -132,6 +168,7 @@ async function main() {
     throw Error('Autopilot uses the selected task and the current clean commit.')
   if (
     !pilot &&
+    action !== 'context' &&
     (action === 'feedback'
       ? positionals.length !== 2
       : positionals.length > 1 || (action !== 'push' && !(action === 'review' && v.head?.length)))
@@ -162,7 +199,7 @@ async function main() {
       headers: { Origin: origin, 'Content-Type': 'application/json' },
       body: body ? JSON.stringify(body) : undefined,
       redirect: 'error',
-      signal: AbortSignal.timeout(30000),
+      signal: AbortSignal.timeout(action === 'context' ? 2500 : 30000),
     }).catch(() => {
       throw Error('Cannot reach Slopworks at ' + origin + '. Start it with pnpm dev.')
     })
@@ -175,6 +212,15 @@ async function main() {
     return result
   }
 
+  if (process.env.SLOPWORKS_MANAGED === '1') {
+    if (action !== 'context') throw Error('Slopworks handles submission for this task.')
+    console.log(JSON.stringify({ handoff: false, reason: 'managed' }))
+    return
+  }
+  if (action === 'context') {
+    console.log(JSON.stringify(context(await api<Project[]>('projects')), null, json ? 0 : 2))
+    return
+  }
   async function read(id: string) {
     const run = await api<Review>('reviews/' + id)
     const note = run.feedback

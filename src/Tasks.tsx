@@ -12,9 +12,18 @@ import {
 } from 'lucide-react'
 import { Button } from './components/ui/button'
 import { Modal, ago, labels } from './shared'
-import { agentNames, repoNames, taskBusy, type Task, type Agent, type State } from './model'
+import {
+  agentNames,
+  repoNames,
+  taskBusy,
+  terminalEnabled,
+  type Task,
+  type Agent,
+  type State,
+} from './model'
 import { request } from './request'
 import { usePilotLimits } from './AutopilotPanel'
+import { useTaskImage } from './TaskImage'
 import './tasks.css'
 
 // Keep a request ID until the Mac acknowledges it. Re-sending after a lost
@@ -27,6 +36,7 @@ export function useTaskPost() {
       project?: string
       repository?: string
       agent?: Agent
+      terminal?: boolean
       review?: string
       autopilot?: object
       region?: object
@@ -41,9 +51,11 @@ export function useTaskPost() {
       body.repository,
       body.review,
       body.agent,
+      body.terminal,
       body.text,
       body.region,
       body.moment,
+      body.image,
       !!body.autopilot,
     ])
     if (pending.current?.key !== key) pending.current = { key, id: crypto.randomUUID() }
@@ -83,29 +95,45 @@ export function TaskComposer({
   const [agent, setAgent] = useState<Agent>(state.agents![0])
   const [selected, setSelected] = useState(project ?? '')
   const [repository, setRepo] = useState('')
+  const [limited, setLimited] = useState(false)
   const [auto, setAuto] = useState(autopilot)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const limits = usePilotLimits()
+  const attachment = useTaskImage(busy)
   const submit = useTaskPost()
   const p = state.projects.find((p) => p.id === selected)
+  const available = !!p && terminalEnabled(state, p)
+  const terminal = available && !limited
   const repos = p ? repoNames(p).filter((r) => !r.readOnly) : []
   const current = repos.find((r) => r.id === repository) ?? repos[0]
   const active = state.tasks?.find((t) => t.project === p?.id && taskBusy(t))
   async function send(e: FormEvent) {
     e.preventDefault()
-    if (busy || active || !p || !current || !text.trim() || (auto && !limits.allowed)) return
+    if (
+      busy ||
+      attachment.reading ||
+      active ||
+      !p ||
+      !current ||
+      !text.trim() ||
+      (auto && !limits.allowed)
+    )
+      return
     setBusy(true)
     setError('')
     try {
       const data = await submit({
         text,
+        image: attachment.image,
         project: p.id,
         repository: current.id,
         agent,
+        terminal,
         autopilot: auto ? limits.values() : undefined,
       })
       await started(data.id)
+      attachment.clear()
       setText('')
     } catch (e) {
       setError((e as Error).message)
@@ -123,6 +151,7 @@ export function TaskComposer({
           onChange={(e) => {
             setSelected(e.target.value)
             setRepo('')
+            setLimited(false)
           }}
         >
           <option value="" disabled>
@@ -148,11 +177,30 @@ export function TaskComposer({
           </select>
         )}
       </div>
+      {available && (
+        <div className="task-mode">
+          <select
+            aria-label="Task mode"
+            value={terminal ? 'terminal' : 'limited'}
+            onChange={(e) => setLimited(e.target.value === 'limited')}
+          >
+            <option value="terminal">Terminal</option>
+            <option value="limited">Limited</option>
+          </select>
+          <p>
+            {terminal
+              ? 'Git, commands, network and your CLI tools'
+              : 'File edits in a temporary copy'}
+          </p>
+        </div>
+      )}
       <div className="task-entry">
+        {attachment.preview}
         <textarea
           aria-label="Task"
           rows={4}
-          maxLength={4000}
+          maxLength={32000}
+          onPaste={attachment.paste}
           placeholder="What should change?"
           required
           value={text}
@@ -173,6 +221,7 @@ export function TaskComposer({
               </option>
             ))}
           </select>
+          {attachment.picker}
           <button
             type="button"
             className="auto-option"
@@ -186,7 +235,14 @@ export function TaskComposer({
             className="send-task"
             aria-label={auto ? 'Start Autopilot' : 'Send task'}
             title={auto ? 'Start Autopilot' : 'Send task'}
-            disabled={!current || !text.trim() || busy || !!active || (auto && !limits.allowed)}
+            disabled={
+              !current ||
+              !text.trim() ||
+              busy ||
+              attachment.reading ||
+              !!active ||
+              (auto && !limits.allowed)
+            }
           >
             {busy ? <LoaderCircle className="spin" /> : <ArrowUp />}
           </button>
@@ -206,7 +262,14 @@ export function TaskComposer({
       ) : active ? (
         <p>A task is already running in {p?.name}.</p>
       ) : (
-        !auto && <p>{agentNames[agent]} works on your Mac. Changes wait for your approval.</p>
+        !auto && (
+          <p>
+            {agentNames[agent]} works on your Mac. Changes wait for your approval.
+            {p &&
+              !available &&
+              ' Enable Terminal in Agent setup on your Mac for Git and test commands.'}
+          </p>
+        )
       )}
     </form>
   )
@@ -234,7 +297,13 @@ export function TaskBar({
               ? agentNames[task.agent] + ' needs your reply'
               : agentNames[task.agent] + ' is working'}
           </strong>
-          <small>{waiting ? task.messages.at(-1)?.text : task.title}</small>
+          <small>
+            {waiting
+              ? task.messages.at(-1)?.text
+              : task.activity && task.activity !== 'Working'
+                ? task.activity + ' · ' + task.title
+                : task.title}
+          </small>
         </span>
         <ChevronRight />
       </button>
@@ -283,7 +352,7 @@ export function TaskList({
             <span>
               <strong>{t.title}</strong>
               <small>
-                {agentNames[t.agent]} ·{' '}
+                {agentNames[t.agent]} · {t.terminal && 'Terminal · '}
                 {t.status === 'review' && review ? labels[review.status] : status[t.status]} ·{' '}
                 {ago(t.updated)}
               </small>
@@ -316,6 +385,7 @@ export function TaskThread({
   const [error, setError] = useState('')
   const log = useRef<HTMLDivElement>(null)
   const reply = useTaskPost()
+  const attachment = useTaskImage(busy)
   const working = taskBusy(task)
   const name = agentNames[task.agent]
   const project = state.projects.find((p) => p.id === task.project)
@@ -326,12 +396,13 @@ export function TaskThread({
     if (log.current) log.current.scrollTop = log.current.scrollHeight
   }, [task.updated, task.status])
   async function send(action: 'reply' | 'stop' | 'retry') {
-    if (busy) return
+    if (busy || (action === 'reply' && attachment.reading)) return
     setBusy(true)
     setError('')
     try {
       if (action === 'reply') {
-        await reply({ text }, task.id)
+        await reply({ text, image: attachment.image }, task.id)
+        attachment.clear()
         setText('')
       } else await request('tasks/' + task.id, { action })
       await refresh()
@@ -348,7 +419,8 @@ export function TaskThread({
           <div>
             <strong>{project?.name ?? 'Disconnected project'}</strong>
             <p>
-              {name} · {description}
+              {name} · {task.terminal && 'Terminal · '}
+              {description}
             </p>
           </div>
           {task.autopilot && (
@@ -367,6 +439,19 @@ export function TaskThread({
                   <small>
                     {m.role === 'agent' ? name : 'You'} · {ago(m.time)}
                   </small>
+                )}
+                {!m.review && m.attachment && (
+                  <a
+                    href={'./api/media/' + task.id + '/' + m.attachment}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    <img
+                      className="task-reference"
+                      src={'./api/media/' + task.id + '/' + m.attachment}
+                      alt="Reference image"
+                    />
+                  </a>
                 )}
                 {run && m.role === 'system' ? (
                   <button onClick={() => review(run.id)}>
@@ -398,7 +483,9 @@ export function TaskThread({
           {working && (
             <div className="row task-pending">
               <LoaderCircle className="spin" />
-              {task.status === 'working' ? name + ' is working…' : 'Verifying the change…'}
+              {task.status === 'working'
+                ? (task.activity ?? name + ' is working') + '…'
+                : 'Verifying the change…'}
             </div>
           )}
         </div>
@@ -422,34 +509,43 @@ export function TaskThread({
           </div>
         )}
         {!working && project && (
-          <form
-            className="task-reply"
-            onSubmit={(e) => {
-              e.preventDefault()
-              if (text.trim()) void send('reply')
-            }}
-          >
-            <textarea
-              rows={2}
-              maxLength={4000}
-              required
-              placeholder={
-                task.status === 'question'
-                  ? 'Answer ' + name + '…'
-                  : 'Ask a question or request a change…'
-              }
-              aria-label="Reply"
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-              onKeyDown={(e) => {
-                if ((e.metaKey || e.ctrlKey) && e.key === 'Enter')
-                  e.currentTarget.form?.requestSubmit()
+          <>
+            {attachment.preview}
+            <form
+              className="task-reply"
+              onSubmit={(e) => {
+                e.preventDefault()
+                if (text.trim()) void send('reply')
               }}
-            />
-            <button className="send-task" aria-label="Send reply" disabled={busy || !text.trim()}>
-              <ArrowUp />
-            </button>
-          </form>
+            >
+              {attachment.picker}
+              <textarea
+                rows={2}
+                maxLength={32000}
+                onPaste={attachment.paste}
+                required
+                placeholder={
+                  task.status === 'question'
+                    ? 'Answer ' + name + '…'
+                    : 'Ask a question or request a change…'
+                }
+                aria-label="Reply"
+                value={text}
+                onChange={(e) => setText(e.target.value)}
+                onKeyDown={(e) => {
+                  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter')
+                    e.currentTarget.form?.requestSubmit()
+                }}
+              />
+              <button
+                className="send-task"
+                aria-label="Send reply"
+                disabled={busy || attachment.reading || !text.trim()}
+              >
+                <ArrowUp />
+              </button>
+            </form>
+          </>
         )}
       </section>
     </Modal>

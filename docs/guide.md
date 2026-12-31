@@ -16,9 +16,11 @@ Connect a trusted project once. Keep Slopworks running and ask the author to wor
 
 ### Set up your coding tool
 
-Run `pnpm setup:agents` once from the Slopworks directory. It links the command at `~/.local/bin/slopworks` and the [same short skill](../skills/slopworks/SKILL.md) into the personal skill directories for [Codex](https://learn.chatgpt.com/docs/build-skills) and [Claude Code](https://code.claude.com/docs/en/skills). Keep the Slopworks checkout in place and make sure `~/.local/bin` is on the tool's PATH. Start a fresh session if the tool has already loaded its skills. To remove the links, run `pnpm setup:agents --remove` from the same directory.
+Run `pnpm setup:agents` once from the Slopworks directory. It links the command at `~/.local/bin/slopworks` and the [shared skill](../skills/slopworks/SKILL.md) into both tools. It adds a marked block to your personal [Codex instructions](https://learn.chatgpt.com/docs/agent-configuration/agents-md) and [Claude Code instructions](https://code.claude.com/docs/en/memory). The usual locations are `~/.codex/AGENTS.md` and `~/.claude/CLAUDE.md`. Setup respects `CODEX_HOME`, an existing Codex override and `CLAUDE_CONFIG_DIR`. It leaves project files alone. Keep the Slopworks checkout in place.
 
-Ask for the handoff in your prompt, or use **Agent setup → Copy instructions** to add it to a project's `AGENTS.md` or `CLAUDE.md` when you want it by default. The installer leaves project files alone. There is no background watcher. Any tool with shell access can follow the same instruction.
+Start a fresh session. Before edits the instructions ask the agent to check `slopworks context --json`, which matches this Git repository against the running server without making changes. Only one writable match enables automatic handoff. The agent should work from the reported release base in a separate worktree, test, commit the intended changes, submit them and report the link and warnings. Set `SLOPWORKS_PORT` when using a custom port. Keep the server running.
+
+This depends on the agent following its instructions. There is no Git hook watching intermediate commits. Ask the agent to skip handoff for a particular request, run `pnpm setup:agents --manual` to remove the automatic instructions while keeping the links, or run `pnpm setup:agents --remove` to uninstall both. For other tools or an existing session, use **Agent setup → Copy instructions**.
 
 > Work on a separate branch or worktree. Commit the finished change and run `slopworks push --wait`. Return the review link and any warnings. Leave approval and release to me.
 

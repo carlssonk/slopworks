@@ -131,6 +131,9 @@ export interface Task {
   project: string
   repository: string
   agent: Agent
+  terminal?: boolean
+  activity?: string
+  draft?: { base: string; version: string }
   title: string
   status: 'working' | 'question' | 'answered' | 'verifying' | 'review' | 'stopped' | 'failed'
   messages: TaskMessage[]
@@ -206,6 +209,7 @@ export interface Scene {
 
 export interface State {
   tasks?: Task[]
+  terminalProjects?: Record<string, string>
   agents?: Agent[]
   access?: 'local' | 'phone'
   emailLogin?: boolean
@@ -219,6 +223,9 @@ export interface State {
   projects: Project[]
   runs: Run[]
   timeout: number
+}
+export function terminalEnabled(state: State, project: Project) {
+  return state.terminalProjects?.[project.id] === (project.version ?? project.id)
 }
 export interface Autopilot {
   id: string

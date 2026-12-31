@@ -12,12 +12,13 @@ import { delimiter, dirname, isAbsolute, join } from 'node:path'
 import { z } from 'zod'
 import { agentNames, type Agent, type Project } from '../src/model.ts'
 import { writable } from './repository.ts'
+import { terminalEvents, type TerminalTurn } from './terminal-events.ts'
 
-// An agent has one job in a disposable copy. It can return a question or a
-// file list, never a command, a Git ref, a permission change or an approval.
+// Both modes return a question, answer or explicit file list. Never interpret
+// a model response as a shell command, Git ref, permission change or approval.
 const result = z.strictObject({
   kind: z.enum(['change', 'question', 'answer']),
-  message: z.string().trim().min(1).max(4000),
+  message: z.string().trim().min(1).max(16000),
   files: z.array(z.string().min(1).max(320)).max(100),
   deleted: z.array(z.string().min(1).max(320)).max(100),
   suggestions: z.array(z.string().trim().min(1).max(512)).max(3),
@@ -66,7 +67,7 @@ export function installedAgents(): AgentBinaries {
 }
 
 function environment(agent: Agent) {
-  const env: NodeJS.ProcessEnv = {}
+  const env: NodeJS.ProcessEnv = { SLOPWORKS_MANAGED: '1' }
   for (const key of [
     'PATH',
     'HOME',
@@ -100,44 +101,61 @@ export async function invokeAgent(
   prompt: string,
   signal: AbortSignal,
   screenshot?: string,
+  terminal?: TerminalTurn,
 ) {
   const schemaFile = join(dirname(cwd), 'result-schema.json')
   const output = join(dirname(cwd), 'result.json')
   const codex = agent === 'codex'
   const name = agentNames[agent]
+  if (terminal?.session) z.uuid().parse(terminal.session)
+  const events = terminal && terminalEvents(agent, terminal)
   if (codex) writeFileSync(schemaFile, schema, { mode: 0o600, flag: 'wx' })
   const args = codex
     ? [
         'exec',
         '--sandbox',
         'workspace-write',
-        '--ignore-user-config',
-        '--no-subagents',
-        '--skip-git-repo-check',
-        '--ephemeral',
-        '--web-search',
-        'disabled',
+        ...(terminal
+          ? ['--json', '-c', 'sandbox_workspace_write.network_access=true']
+          : [
+              '--ignore-user-config',
+              '--no-subagents',
+              '--skip-git-repo-check',
+              '--ephemeral',
+              '--web-search',
+              'disabled',
+            ]),
         '--color',
         'never',
-        ...(screenshot ? ['--image', screenshot] : []),
         '--output-schema',
         schemaFile,
         '--output-last-message',
         output,
+        ...(terminal?.session ? ['resume', terminal.session] : []),
+        ...(screenshot ? ['--image', screenshot] : []),
         '-',
       ]
     : [
         '-p',
         '--output-format',
-        'json',
+        terminal ? 'stream-json' : 'json',
         '--json-schema',
         schema,
-        '--no-session-persistence',
-        '--permission-mode',
-        'acceptEdits',
-        '--restricted',
-        '--strict-mcp-config',
-        '--disable-slash-commands',
+        ...(terminal
+          ? [
+              '--verbose',
+              '--permission-mode',
+              'auto',
+              ...(terminal.session ? ['--resume', terminal.session] : []),
+            ]
+          : [
+              '--no-session-persistence',
+              '--permission-mode',
+              'acceptEdits',
+              '--restricted',
+              '--strict-mcp-config',
+              '--disable-slash-commands',
+            ]),
       ]
   signal.throwIfAborted()
   const child = spawn(binary, args, {
@@ -157,7 +175,8 @@ export async function invokeAgent(
   signal.addEventListener('abort', stop, { once: true })
   const code = await new Promise<number | null>((resolve) => {
     child.stdout.setEncoding('utf8').on('data', (data: string) => {
-      if (!codex && stdout.length < 1_000_000) stdout += data
+      if (events) events.write(data)
+      else if (!codex && stdout.length < 1_000_000) stdout += data
     })
     child.stderr.setEncoding('utf8').on('data', (data: string) => {
       diagnostics = (diagnostics + data).slice(-4096)
@@ -172,6 +191,7 @@ export async function invokeAgent(
     killGroup(child.pid, 'SIGKILL')
   })
   signal.throwIfAborted()
+  const stream = events?.finish()
   if (code !== 0) {
     const reason = /usage limit|rate limit|quota exceeded/i.test(diagnostics + stdout)
       ? 'Check the account’s usage limit.'
@@ -184,14 +204,15 @@ export async function invokeAgent(
       const file = lstatSync(output)
       if (!file.isFile() || file.nlink !== 1 || file.size > 64000) throw Error()
       value = JSON.parse(readFileSync(output, 'utf8'))
-    } else {
+    } else if (stream) value = stream.result
+    else {
       const response = JSON.parse(stdout)
       if (response.is_error) throw Error()
       value = response.structured_output
     }
     const turn = result.parse(value)
     if ((turn.kind === 'change') !== !!(turn.files.length + turn.deleted.length)) throw Error()
-    return turn
+    return { ...turn, session: stream?.session }
   } catch {
     throw Error(name + ' returned an incomplete result. Try again with a more specific request.')
   }

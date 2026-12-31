@@ -19,6 +19,8 @@ pnpm dev
 
 Open [Slopworks](http://127.0.0.1:4317) to try the sample review. No AI account required.
 
+`pnpm setup:agents` installs the local command, shared skill and reversible automatic handoff instructions for Codex and Claude Code. Use `pnpm setup:agents --manual` for just the command and skill. The sample works without either.
+
 If Slopworks is already running on the same port with the same data directory, `pnpm dev` prints its URL and exits successfully. To pick up code changes, stop the original server and run `pnpm dev` again.
 
 ## Work from your phone
@@ -27,10 +29,12 @@ Open **/mac/** on your Slopworks site and sign in with the owner email. Enter th
 
 [Connect your Mac once](docs/phone.md#one-time-setup). It runs the coding tools and keeps your local projects, so leave it awake with Slopworks running. Access starts off. The [phone guide](docs/phone.md) also covers temporary QR access, Home Screen notifications and revoking a session.
 
+On the Mac, open **Agent setup**, select a trusted project and choose **Enable Terminal**. New tasks on the phone default to [Terminal mode](docs/phone.md#terminal-mode), with Git history, command execution, networking, configured tools and resumable sessions. Choose **Limited** for file edits only. Both modes leave release to you.
+
 ## Receive a change from an agent
 
 1. In **Projects → Connect project**, choose a clean Git checkout on your release branch. Check the suggested verification settings. Do this once per project.
-2. Ask your agent to work on a separate branch or worktree. Tell it “When you're done, commit the change, send it to Slopworks and return the review link and any warnings.” **Agent setup** has a copyable prompt for any coding tool.
+2. After setup, open a fresh Codex or Claude Code session and describe the change. The installed instructions tell the agent to work separately, test, commit and return a review link. **Agent setup → Copy instructions** works with other tools and existing sessions.
 3. Open the link or the review feed. Compare the evidence, inspect the diff and give feedback, reject or approve. Local approval leaves pushing and deployment to you.
 
 The agent runs one command from its worktree on the same machine.

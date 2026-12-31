@@ -1,4 +1,4 @@
-import { writeFileSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
 import {
@@ -6,6 +6,7 @@ import {
   busy,
   repoNames,
   taskBusy,
+  terminalEnabled,
   type Agent,
   type Run,
   type Task,
@@ -15,25 +16,45 @@ import { progress } from '../src/autopilot.ts'
 import { installedAgents, type AgentBinaries } from './agent.ts'
 import { decision } from './decision.ts'
 import { errorText } from './reviews.ts'
-import { buildTurn, target } from './task-turn.ts'
+import { buildTurn, discardWorkspace, target } from './task-turn.ts'
 import type { Store } from './store.ts'
 
-const text = z.string().trim().min(1).max(4000)
+const text = z.string().trim().min(1).max(32000)
 const requestId = z.uuid().optional()
+const image = z
+  .string()
+  .max(5_000_000)
+  .regex(/^data:image\/png;base64,[A-Za-z0-9+/]+=*$/)
+  .optional()
+
+function saveImage(dir: string, url: string, feedback = false) {
+  const bytes = Buffer.from(url.split(',')[1], 'base64')
+  if (
+    bytes.length < 33 ||
+    bytes.readUInt32BE(0) !== 0x89504e47 ||
+    bytes.readUInt32BE(4) !== 0x0d0a1a0a ||
+    bytes.toString('ascii', 12, 16) !== 'IHDR' ||
+    !bytes.readUInt32BE(16) ||
+    !bytes.readUInt32BE(20) ||
+    bytes.readUInt32BE(16) * bytes.readUInt32BE(20) > 16_000_000
+  )
+    throw Error('Choose a valid PNG screenshot up to 16 megapixels.')
+  const name = (feedback ? 'feedback-' : 'reference-') + crypto.randomUUID() + '.png'
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  writeFileSync(join(dir, name), bytes, { flag: 'wx', mode: 0o600 })
+  return name
+}
 const start = z.strictObject({
   requestId,
   project: z.string().min(1),
   repository: z.string().min(1).optional(),
   agent: z.enum(['codex', 'claude']),
+  terminal: z.boolean().optional(),
   text,
   review: z.uuid().optional(),
   region: decision.shape.region,
   moment: decision.shape.moment,
-  image: z
-    .string()
-    .max(5_000_000)
-    .regex(/^data:image\/png;base64,[A-Za-z0-9+/]+=*$/)
-    .optional(),
+  image,
   autopilot: z
     .strictObject({
       limit: z.number().int().positive().optional(),
@@ -43,7 +64,7 @@ const start = z.strictObject({
     .optional(),
 })
 const update = z.discriminatedUnion('action', [
-  z.strictObject({ action: z.literal('reply'), text, requestId }),
+  z.strictObject({ action: z.literal('reply'), text, requestId, image }),
   z.strictObject({ action: z.literal('retry') }),
   z.strictObject({ action: z.literal('stop') }),
 ])
@@ -69,9 +90,11 @@ export class Tasks {
       this.reconcile()
     }
     for (const t of this.all) {
-      if (taskBusy(t))
+      delete t.activity
+      if (taskBusy(t)) {
+        discardWorkspace(store, t)
         this.fail(t, 'Slopworks restarted during this task. Retry to start a fresh copy.')
-      else if (t.status === 'question') this.deadline(t)
+      } else if (t.status === 'question') this.deadline(t)
     }
     this.reconcile()
   }
@@ -114,6 +137,8 @@ export class Tasks {
     }
   }
   private check(t: Task) {
+    if (t.terminal && !terminalEnabled(this.store.state, this.store.project(t.project)))
+      throw Error('Enable Terminal for this project in Agent setup on the Mac.')
     if (!this.binaries[t.agent])
       throw Error('Install and sign in to ' + agentNames[t.agent] + ' on the Mac first.')
     if (taskBusy(t) || this.active.has(t.id)) throw Error('This task is already running.')
@@ -139,9 +164,8 @@ export class Tasks {
     const previous = input.review ? this.store.run(input.review) : undefined
     if (previous && (previous.project !== p.id || previous.status !== 'review' || input.autopilot))
       throw Error('Choose an open review in this project.')
-    if (!previous && (input.image || input.region || input.moment))
-      throw Error('Choose a review to mark.')
-    if (input.image && !input.region && !input.moment)
+    if (!previous && (input.region || input.moment)) throw Error('Choose a review to mark.')
+    if (previous && input.image && !input.region && !input.moment)
       throw Error('Select a region or frame first.')
     const existing =
       previous?.task && this.all.find((t) => t.id === previous.task && t.review === previous.id)
@@ -155,12 +179,15 @@ export class Tasks {
       project: p.id,
       repository: repo,
       agent: input.agent,
+      terminal: input.terminal ?? terminalEnabled(this.store.state, p),
       title: previous?.goal ?? input.text.slice(0, 512),
       status: 'answered',
       updated: Date.now(),
       messages: [],
       review: previous?.id,
     }
+    if (existing && input.terminal !== undefined && !!task.terminal !== input.terminal)
+      throw Error('Continue with this review’s original task mode.')
     if (existing && (task.agent !== input.agent || (input.repository && task.repository !== repo)))
       throw Error('Continue with this review’s original agent and repository.')
     this.check(task)
@@ -168,19 +195,10 @@ export class Tasks {
     let attachment: string | undefined
     if (previous) {
       decision.parse({ action: 'feedback', reason: input.text, region, moment })
-      if (input.image) {
-        const bytes = Buffer.from(input.image.split(',')[1], 'base64')
-        if (bytes.readUInt32BE(0) !== 0x89504e47 || bytes.readUInt32BE(4) !== 0x0d0a1a0a)
-          throw Error('Choose a PNG screenshot.')
-        attachment = 'feedback-' + crypto.randomUUID() + '.png'
-        writeFileSync(join(this.store.dir, previous.id, attachment), bytes, {
-          flag: 'wx',
-          mode: 0o600,
-        })
-      }
+      if (input.image) attachment = saveImage(join(this.store.dir, previous.id), input.image, true)
       this.store.decide(previous.id, { action: 'feedback', reason: input.text, region, moment })
       previous.task = task.id
-    }
+    } else if (input.image) attachment = saveImage(join(this.store.dir, task.id), input.image)
     if (input.autopilot) {
       task.autopilot = this.store.autopilot({
         action: 'start',
@@ -220,8 +238,17 @@ export class Tasks {
         throw Error('There is nothing to retry.')
       this.check(t)
       if (this.pilot(t)?.reason) delete t.autopilot
-      if (input.action === 'reply') add(t, 'user', input.text, { requestId: input.requestId })
-      else add(t, 'system', 'Retrying the last request.')
+      if (input.action === 'reply')
+        add(t, 'user', input.text, {
+          requestId: input.requestId,
+          attachment: input.image && saveImage(join(this.store.dir, t.id), input.image),
+        })
+      else if (t.status === 'failed' && this.store.state.taskSessions?.[t.id]) {
+        // A missing or expired native session must not strand the conversation.
+        // Retry only on explicit request, supplying the saved task transcript.
+        delete this.store.state.taskSessions[t.id]
+        add(t, 'system', 'Retrying in a new CLI session with the saved conversation.')
+      } else add(t, 'system', 'Retrying the last request.')
       this.launch(t)
     }
     return t
@@ -233,9 +260,11 @@ export class Tasks {
     t.updated = Date.now()
     this.store.save()
     this.deadline(t)
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30 * 60_000)])
+    const minutes = t.terminal ? 180 : 30
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(minutes * 60_000)])
     const job = buildTurn(this.store, t, this.binaries[t.agent]!, signal, this.pilot(t))
       .then(({ turn, review }) => {
+        delete t.activity
         add(t, 'agent', turn.message)
         if (review) {
           // Keep the last delivered review as the conversation's parent until
@@ -256,7 +285,9 @@ export class Tasks {
         if (!controller.signal.aborted)
           this.fail(
             t,
-            signal.aborted ? 'The agent reached the 30 minute turn limit.' : errorText(error),
+            signal.aborted
+              ? 'The agent reached the ' + minutes + ' minute turn limit.'
+              : errorText(error),
           )
       })
       .finally(() => {
@@ -315,6 +346,7 @@ export class Tasks {
     }
   }
   private fail(t: Task, reason: string) {
+    delete t.activity
     this.endPilot(t, 'Task interrupted')
     delete t.pending
     t.status = 'failed'
@@ -323,6 +355,8 @@ export class Tasks {
     this.notify({ kind: 'failure', id: t.id })
   }
   private stop(t: Task, reason: string) {
+    if (t.status === 'question') discardWorkspace(this.store, t)
+    delete t.activity
     this.endPilot(t, reason)
     this.active.get(t.id)?.abort()
     delete t.pending
