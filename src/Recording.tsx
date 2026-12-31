@@ -15,7 +15,7 @@ export function Recording({
   onTime?: (seconds: number) => void
 }) {
   const ref = useRef<HTMLVideoElement>(null)
-  const base = '/api/media/' + id + '/' + device + (before ? '-before' : '-after')
+  const base = './api/media/' + id + '/' + device + (before ? '-before' : '-after')
   const { width, height } = views[device]
   useEffect(() => {
     const video = ref.current!

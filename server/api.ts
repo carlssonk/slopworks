@@ -1,47 +1,48 @@
-import { localCapabilities } from './capabilities.ts'
+import { keepRegressions } from './proof.ts'
 import { readScenes } from './scenes.ts'
 import { hasMedia, hasVideo } from '../src/verification.ts'
-import { sentPrompts } from './prompts.ts'
-import { directTask, saveExtras, submitted } from './tasks.ts'
-import { changeIdeas } from './backlog.ts'
+import { z } from 'zod'
 import { membership, modify } from './links.ts'
 import { localHead } from './multi.ts'
 import { connect as connectRepository } from './git.ts'
-import { updateMemory, followup } from './memory.ts'
-import { updatePreferences } from './preferences.ts'
 import { Hono } from 'hono'
+import { getCookie, setCookie } from 'hono/cookie'
+import { bodyLimit } from 'hono/body-limit'
+import { Phone, cookieName, cookieOptions } from './phone.ts'
+import { phoneAsset, phoneOperation } from './phone-routes.ts'
+import type { Tasks } from './tasks.ts'
 import { serveStatic } from '@hono/node-server/serve-static'
 import { statSync, createReadStream } from 'node:fs'
 import { Readable } from 'node:stream'
 import { join } from 'node:path'
-import { z } from 'zod'
-import { codex } from './builder.ts'
-import { errorText, Store } from './store.ts'
-import { discoverContext } from './project-map.ts'
-import { inspectProject } from './inspect.ts'
-import {
-  contextRequest,
-  testRequest,
-  previewRequest,
-  findFilesRequest,
-  opinionRequest,
-} from './inspection.ts'
-import { inspect, clean, validateProject } from './git.ts'
+import { Store } from './store.ts'
+import { errorText, reviewSummary, submissionProject } from './reviews.ts'
+import { inspect, clean, localBranches } from './git.ts'
+import { rehearseProject } from './verify.ts'
 import { connection, inspection, settings } from './contract.ts'
 import { preview } from './profile.ts'
 import { projectLists, disconnect } from './projects.ts'
-import { decision } from './decision.ts'
-import { viewsFor, type View } from '../src/model.ts'
+import { viewsFor, repoNames, taskBusy, type View } from '../src/model.ts'
 
-export function api(store: Store, port: number) {
-  const app = new Hono()
+type LocalServices = { phone?: Phone; tasks?: Tasks; remote?: boolean }
+type Device = NonNullable<ReturnType<Phone['device']>>
+
+export function api(store: Store, port: number, services: LocalServices = {}) {
+  const { phone, tasks, remote } = services
+  const app = new Hono<{ Variables: { device: Device } }>()
   app.use('*', async (c, next) => {
     const host = c.req.header('host')
-    if (!['127.0.0.1:' + port, 'localhost:' + port].includes(host ?? ''))
+    if (
+      remote
+        ? !phone?.origin ||
+          phone.origin !== 'https://' + host ||
+          c.req.header('x-forwarded-proto') === 'http'
+        : !['127.0.0.1:' + port, 'localhost:' + port].includes(host ?? '')
+    )
       return c.text('Loopback only', 403)
     if (
       !['GET', 'HEAD'].includes(c.req.method) &&
-      (c.req.header('origin') !== 'http://' + host ||
+      (c.req.header('origin') !== (remote ? phone?.origin : 'http://' + host) ||
         c.req.header('content-type') !== 'application/json')
     )
       return c.text('Local requests only', 403)
@@ -49,92 +50,150 @@ export function api(store: Store, port: number) {
     c.header('Cache-Control', 'no-store')
     c.header(
       'Content-Security-Policy',
-      "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
+      "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
     )
     c.header('Cross-Origin-Resource-Policy', 'same-origin')
+    c.header('Referrer-Policy', 'no-referrer')
+    if (remote && phone) {
+      const path = c.req.path
+      const read = c.req.method === 'GET' || c.req.method === 'HEAD'
+      if (!phone.signIn) {
+        if (read && phoneAsset(path)) return next()
+        if (c.req.method === 'POST' && path === '/api/phone/pair') return next()
+      }
+      const device = phone.signIn
+        ? await phone.signedIn(c.req.raw)
+        : phone.device(getCookie(c, cookieName))
+      if (!device) {
+        if (phone.signIn) {
+          c.header('X-Slopworks-Access', 'required')
+          return c.json({ error: 'Sign in again to continue.' }, 401)
+        }
+        c.header('X-Slopworks-Pair', 'required')
+        return c.json({ error: 'Pair this device on the Mac.' }, 401)
+      }
+      if (!phoneOperation(c.req.method, path))
+        return c.json({ error: 'Use the Mac to manage Slopworks.' }, 403)
+      c.set('device', device)
+    }
     await next()
   })
+  app.use(
+    '/api/*',
+    bodyLimit({ maxSize: 5_100_000, onError: (c) => c.json({ error: 'Request too large.' }, 413) }),
+  )
   app.onError((e, c) => c.json({ error: errorText(e) }, 400))
-  app.get('/api/state', (c) =>
-    c.json({
-      ...store.state,
+  if (phone && remote) {
+    app.post('/api/phone/pair', bodyLimit({ maxSize: 512 }), async (c) => {
+      setCookie(c, cookieName, phone.pair(await c.req.json()), cookieOptions)
+      return c.json({ ok: true })
+    })
+    app.post('/api/phone/signout', (c) => {
+      phone.revoke(c.get('device').id)
+      if (!phone.signIn) setCookie(c, cookieName, '', { ...cookieOptions, maxAge: 0 })
+      return c.json({ ok: true })
+    })
+    app.get('/api/phone/notifications', (c) => c.json(phone.notifications(c.get('device'))))
+    app.post('/api/phone/notifications', async (c) => {
+      const input = z.strictObject({ subscription: z.unknown() }).parse(await c.req.json())
+      phone.subscribe(c.get('device'), input.subscription)
+      return c.json({ ok: true })
+    })
+  }
+  if (phone && !remote) {
+    app.get('/api/phone', (c) => c.json(phone.status()))
+    app.post('/api/phone', async (c) => {
+      const command = z
+        .discriminatedUnion('action', [
+          z.strictObject({ action: z.literal('pair') }),
+          z.strictObject({ action: z.literal('enable') }),
+          z.strictObject({ action: z.literal('disable') }),
+          z.strictObject({ action: z.literal('revoke'), id: z.uuid() }),
+        ])
+        .parse(await c.req.json())
+      if (command.action === 'pair' || command.action === 'enable') {
+        if (command.action !== (phone.signIn ? 'enable' : 'pair'))
+          return c.json({ error: 'Check the sign-in method in Settings.' }, 400)
+        await phone.start(api(store, port, { ...services, remote: true }).fetch)
+        return c.json(phone.signIn ? phone.status() : await phone.issue())
+      }
+      if (command.action === 'disable') phone.disable()
+      else phone.revoke(command.id)
+      return c.json(phone.status())
+    })
+  }
+  if (tasks) {
+    app.post('/api/tasks', async (c) => c.json({ id: tasks.start(await c.req.json()).id }, 202))
+    app.post('/api/tasks/:id', async (c) =>
+      c.json({ id: tasks.update(c.req.param('id'), await c.req.json()).id }),
+    )
+  }
+  // A second local launch can identify the lock owner without loading review data.
+  app.get('/api/health', (c) => c.json({ pid: process.pid }))
+  app.get('/api/state', (c) => {
+    const lists = projectLists(store.state)
+    if (remote) {
+      const tag = '"' + store.version + '"'
+      c.header('ETag', tag)
+      if (c.req.header('if-none-match') === tag) return c.body(null, 304)
+      for (const field of ['projects', 'disconnected'] as const) {
+        lists[field] = lists[field].map((p) => {
+          const [main, ...linked] = repoNames(p)
+          return { ...p, path: main.key, linked: linked.map((r) => ({ ...r, path: r.key })) }
+        })
+      }
+    }
+    return c.json({
+      ...(phone && { access: remote ? 'phone' : 'local' }),
+      ...(remote && phone?.signIn && { emailLogin: true }),
+      ...(tasks && { agents: tasks.agents, tasks: store.state.tasks ?? [] }),
+      runs: store.state.runs,
+      autopilots: store.state.autopilots,
+      timeout: store.state.timeout,
       scenes: Object.fromEntries(
         store.state.runs.flatMap((run) => {
           const scenes = readScenes(store.dir, run)
           return scenes.length ? [[run.id, scenes]] : []
         }),
       ),
-      ...projectLists(store.state),
-      agent: store.agent,
-      autonomyAvailable: true,
-      capabilities: localCapabilities(store.builder),
-      refinementAvailable: localCapabilities(store.builder).planning !== 'unavailable',
-      pendingOpinions:
-        store.builder === codex
-          ? store.state.runs.filter((r) => store.active.has('opinion/' + r.id)).map((r) => r.id)
-          : undefined,
-      autonomyConnection: store.autonomy.connection,
-      occupiedSlots: store.occupiedSlots,
-    }),
-  )
-  app.post('/api/autonomy', async (c) => {
-    store.autonomy.control(await c.req.json())
-    void store.autonomy.tick()
-    return c.json({ ok: true })
+      ...lists,
+    })
   })
-  app.post('/api/projects/:id/ideas', async (c) => {
-    const p = store.project(c.req.param('id'))
-    const plan = changeIdeas(store.state, p.id, await c.req.json())
-    if (plan) {
-      const run = store.start(p.id, '', '', undefined, undefined, { promotion: plan })
-      void store.execute(run)
-      return c.json({ id: run.id }, 202)
-    }
-    store.save()
-    return c.json({ ok: true })
+  app.use('/api/projects/:id/*', async (c, next) => {
+    if (
+      c.req.method === 'POST' &&
+      store.state.tasks?.some((t) => t.project === c.req.param('id') && taskBusy(t))
+    )
+      return c.json({ error: 'Stop the active task before changing this project.' }, 409)
+    await next()
   })
   app.post('/api/projects/inspect', async (c) => {
     const { path, entry } = inspection.parse(await c.req.json())
     return c.json(preview(inspect(path, entry)))
   })
-  app.post('/api/projects/discover', async (c) => {
-    const input = findFilesRequest.parse(await c.req.json())
-    return c.json(discoverContext(input))
-  })
-  app.post('/api/projects/:id/context', async (c) => {
-    const input = contextRequest.parse(await c.req.json())
-    const p = store.project(c.req.param('id'))
-    const { base } = clean(p.path)
-    validateProject(p, base)
-    const map = async (signal: AbortSignal) => {
-      const plan = await inspectProject(p, base, { kind: 'context', input }, signal)
-      if (store.project(p.id) !== p || clean(p.path).base !== base)
-        throw Error('Project changed. Refresh the project context.')
-      return c.json(plan)
-    }
-    return input.observe
-      ? store.prepare('map/' + p.id, c.req.raw.signal, map)
-      : map(c.req.raw.signal)
-  })
   app.post('/api/projects/test', async (c) => {
-    const { path, profile, base, keep } = testRequest.parse(await c.req.json())
-    return c.json(await store.rehearse(path, profile, base, c.req.raw.signal, keep))
-  })
-  app.post('/api/projects/:id/preview', async (c) => {
-    const { version, agent } = previewRequest.parse(await c.req.json())
-    return c.json(await store.previewApp(c.req.param('id'), version, agent, c.req.raw.signal))
-  })
-  app.get('/api/projects/:id/preview/:token', (c) => {
-    const data = store.screenshots.get(
-      c.req.param('token'),
-      store.project(c.req.param('id')),
-      store.agent,
+    const { path, profile, base, keep } = connection
+      .required()
+      .extend({ keep: z.array(z.uuid()).max(8).optional() })
+      .parse(await c.req.json())
+    const p = connectRepository(path, profile, base)
+    keepRegressions(
+      p,
+      store.state.projects.find((r) => r.path === p.path && !r.disconnected),
+      keep,
     )
-    return c.body(new Uint8Array(Buffer.from(data, 'base64')), 200, { 'Content-Type': 'image/png' })
+    const { checks } = await rehearseProject(
+      p,
+      base,
+      AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(180000)]),
+    )
+    if (clean(p.path).base !== base) throw Error('Branch changed. Inspect again.')
+    return c.json({ base, checks })
   })
-  app.post('/api/projects/:id/refine', async (c) =>
-    c.json(await store.refine(c.req.param('id'), await c.req.json(), c.req.raw.signal)),
-  )
+  app.get('/api/projects/:id/branches', (c) => {
+    const p = store.project(c.req.param('id'))
+    return c.json(repoNames(p).map((repo) => ({ id: repo.id, ...localBranches(repo) })))
+  })
   app.post('/api/projects', async (c) => {
     const { path, profile, base } = connection.parse(await c.req.json())
     return c.json(store.add(path, profile, base))
@@ -144,102 +203,53 @@ export function api(store: Store, port: number) {
     const id = c.req.param('id')
     const fresh =
       input.action === 'save' ? connectRepository(input.path, input.profile, input.base) : undefined
-    const project = modify(store.state, id, input, store.autonomy.reserved(id), fresh)
+    const project = modify(store.state, id, input, false, fresh)
     store.save()
     return c.json(project)
   })
   app.post('/api/projects/:id/disconnect', (c) => {
-    if (store.autonomy.reserved(c.req.param('id')))
-      throw Error('Stop Autonomy before disconnecting.')
     disconnect(store.state, c.req.param('id'))
     store.save()
     return c.json({ ok: true })
   })
-  app.post('/api/projects/:id/memory', async (c) => {
-    updateMemory(store.state, c.req.param('id'), await c.req.json())
-    store.save()
-    return c.json({ ok: true })
-  })
-  app.post('/api/runs/:id/outcome', async (c) => {
-    followup(store.state, c.req.param('id'), await c.req.json())
-    store.save()
-    return c.json({ ok: true })
-  })
-  app.post('/api/projects/:id/preferences', async (c) => {
-    updatePreferences(store.state, c.req.param('id'), await c.req.json())
-    store.save()
-    return c.json({ ok: true })
-  })
   app.post('/api/projects/:id/settings', async (c) => {
-    const { profile, base, keep, taskLimit } = settings
+    const { profile, base, keep } = settings
       .extend({ keep: z.array(z.string().uuid()).max(8).optional() })
       .parse(await c.req.json())
-    return c.json(store.configure(c.req.param('id'), profile, base, keep, taskLimit))
+    return c.json(store.configure(c.req.param('id'), profile, base, keep))
   })
-  app.post('/api/settings', async (c) => {
-    const { timeout, localAgent, localReviewer, autoVisualRepair } = z
-      .object({
-        timeout: z.number().int().min(1).max(240).optional(),
-        autoVisualRepair: z.boolean().optional(),
-        localReviewer: z.enum(['Codex', 'Claude Code', 'adapter']).nullable().optional(),
-        localAgent: z.enum(['Codex', 'Claude Code']).nullable().optional(),
-      })
-      .parse(await c.req.json())
-    if (localAgent !== undefined && store.builder === codex) {
-      if (store.active.size && (localAgent ?? undefined) !== store.state.localAgent)
-        throw new Error('Wait for local runs to finish before changing agents.')
-      store.state.localAgent = localAgent ?? undefined
-    }
-    if (localReviewer !== undefined) store.state.localReviewer = localReviewer ?? undefined
-    if (autoVisualRepair !== undefined) store.state.autoVisualRepair = autoVisualRepair
-    if (!store.state.localReviewer) store.state.autoVisualRepair = false
-    if (timeout) store.state.timeout = timeout
-    store.drain()
-    store.save()
-    return c.json({ timeout: store.state.timeout })
+  app.get('/api/projects', (c) => c.json(projectLists(store.state).projects.map(submissionProject)))
+  app.post('/api/autopilot', async (c) => {
+    const input = await c.req.json<{ action?: string }>()
+    if (remote && input?.action !== 'stop')
+      return c.json({ error: 'Start Autopilot in a task.' }, 403)
+    const result = store.autopilot(input)
+    tasks?.reconcile()
+    return c.json(result)
   })
-  app.post('/api/runs', async (c) => {
-    const { project, goal, criteria, ...options } = directTask(await c.req.json())
-    const existing = submitted(store.state, project, options.submissionId)
-    if (existing) return c.json({ id: existing.id }, 202)
-    const run = store.start(project, goal, criteria, undefined, undefined, options)
-    void store.execute(run)
+  app.post('/api/autopilot/:id/reviews', async (c) => {
+    const run = store.pushAutopilot(c.req.param('id'), await c.req.json())
     return c.json({ id: run.id }, 202)
   })
-  app.get('/api/runs/:id/prompts', (c) =>
-    c.json(sentPrompts(store.dir, store.run(c.req.param('id')))),
-  )
-  app.post('/api/prompt', async (c) => c.json(store.prompt(await c.req.json())))
-  app.post('/api/projects/:id/extras', async (c) => {
-    saveExtras(store.project(c.req.param('id')), await c.req.json())
-    store.save()
-    return c.json({ ok: true })
-  })
-  app.get('/api/live/:kind/:id', (c) => {
-    const after = z.coerce.number().int().nonnegative().catch(0).parse(c.req.query('after'))
-    return c.json(store.live.read(c.req.param('kind') + '/' + c.req.param('id'), after))
+  app.get('/api/reviews/:id', (c) => c.json(reviewSummary(store.run(c.req.param('id')))))
+  app.post('/api/reviews', async (c) => {
+    const run = store.submit(await c.req.json())
+    return c.json({ id: run.id }, 202)
   })
   app.get('/api/runs/:id/head', (c) => {
-    const run = store.evidence(c.req.param('id'))
+    const run = store.run(c.req.param('id'))
     if (run.repositories) return c.json(localHead(store.project(run.project), run))
     const { branch, base } = clean(store.project(run.project).path)
     if (branch !== run.branch)
       throw new Error('Switch back to ' + run.branch + ' before reviewing this change.')
     return c.json({ head: base })
   })
-  app.post('/api/runs/:id/opinion', async (c) => {
-    const input = opinionRequest.parse(await c.req.json())
-    return c.json(await store.secondOpinion(c.req.param('id'), input, c.req.raw.signal))
-  })
   app.post('/api/runs/:id', async (c) => {
-    const { action, reason, region, moment, edit, saveCheck, reviewMs } = decision.parse(
-      await c.req.json(),
-    )
-    store.decide(c.req.param('id'), action, reason, region, moment, edit, saveCheck, reviewMs)
+    store.decide(c.req.param('id'), await c.req.json())
     return c.json({ ok: true })
   })
   app.get('/api/media/:id/:file', (c) => {
-    const run = store.evidence(c.req.param('id'))
+    const run = store.run(c.req.param('id'))
     const file = c.req.param('file')
     const match = /^(desktop|mobile|terminal|host|guest)-(before|after)\.(png|webm)$/.exec(file)
     const scene = /^scene-([a-z0-9-]+)-(before|after)\.(png|webm)$/.exec(file)

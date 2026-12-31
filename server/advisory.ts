@@ -1,6 +1,6 @@
 import { statSync } from 'node:fs'
 import { join } from 'node:path'
-import { advisory } from '../src/layers.ts'
+
 import { viewsFor, type Project, type Run } from '../src/model.ts'
 import { checksLabel, hasMedia, hasVideo } from '../src/verification.ts'
 import { createReport, recorder } from './evidence.ts'
@@ -9,8 +9,7 @@ import { verify } from './verify.ts'
 type Args = Parameters<typeof verify>
 const deliveryTime = 25000
 
-// Only offer captures written by this attempt. The folder can also contain a
-// parent's screenshot or files from before a repair.
+// Only offer captures written by this attempt. Each view needs a matched pair.
 function captured(run: Run, dir: string, since: number) {
   return viewsFor(run.recording?.kind).every((view) =>
     ['before', 'after'].every((side) =>
@@ -51,12 +50,12 @@ export function reviewWithWarning(
   ]
 }
 
-// Verify within the time left for the task, reserving enough to deliver it.
+// Verify within the time left for the review, reserving enough to deliver it.
 export async function check(deadline: number | undefined, ...args: Args) {
   const [, run, , signal] = args
   // Never attribute an earlier attempt's results to this one.
   delete run.verification
-  if (!advisory(run) || !deadline) return verify(...args)
+  if (!deadline) return verify(...args)
   const remaining = deadline - Date.now() - deliveryTime
   if (remaining < 5000) throw Error('No time was left to check this change.')
   const limit = AbortSignal.timeout(remaining)

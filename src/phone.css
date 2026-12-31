@@ -1,0 +1,79 @@
+main.pair-page {
+  padding: 24px 0;
+  width: min(440px, calc(100vw - 28px));
+  min-height: 100dvh;
+  place-content: center;
+}
+.pair-page .card,
+.phone-site,
+.device-list,
+.phone-alerts,
+.pair-info {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.pair-page .card {
+  padding: clamp(18px, 6vw, 30px);
+  gap: 18px;
+}
+.pair-page a {
+  text-align: center;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  font-size: 13px;
+}
+.phone-site code {
+  user-select: all;
+  overflow-wrap: anywhere;
+}
+.pair-page .brand {
+  margin: 0;
+}
+.pair-page label {
+  display: grid;
+  gap: 6px;
+  font-weight: 550;
+}
+.pair-page input {
+  font-size: 16px;
+}
+.pair-info {
+  justify-items: center;
+  gap: 6px;
+  text-align: center;
+}
+.pair-info code {
+  max-width: 100%;
+  user-select: all;
+  font-size: 13px;
+}
+.pair-info code:first-of-type {
+  font-size: 15px;
+  font-weight: 600;
+}
+.pair-info .qr {
+  width: min(220px, 49vw, 32dvh);
+  border-radius: 12px;
+}
+.device-list .row > div {
+  flex: 1;
+  min-width: 0;
+}
+.device-list p,
+.pair-info p,
+.pair-page p:last-child {
+  font-size: 13px;
+}
+.phone-alerts {
+  border-block: 1px solid var(--line);
+  padding-block: 18px;
+}
+.phone-proxy summary {
+  cursor: pointer;
+  font-weight: 550;
+}
+.phone-proxy p {
+  margin: 10px 0;
+  font-size: 13px;
+}

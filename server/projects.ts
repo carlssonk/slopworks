@@ -8,14 +8,6 @@ export function projectLists(state: State) {
   }
 }
 
-// Copy on the first settings change so queued runs and later worker callbacks
-// see the same inputs as the original submission.
-export function preserveBuildProfiles(state: State, project: Project) {
-  for (const run of state.runs) {
-    if (run.project === project.id && busy(run)) run.buildProfile ??= structuredClone(project)
-  }
-}
-
 export function connected(state: State, id: string) {
   const project = state.projects.find((p) => p.id === id && !p.disconnected)
   if (!project) throw new Error('Project is not connected.')

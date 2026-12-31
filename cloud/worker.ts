@@ -5,21 +5,17 @@ import type {
   Request as WorkerRequest,
   Response as WorkerResponse,
 } from '@cloudflare/workers-types'
-import { taskHeader, taskCallback } from './personal.ts'
-import { createRemoteJWKSet, jwtVerify } from 'jose'
+import { ownerSession, type OwnerAccess } from './access.ts'
 import { application, type Bindings } from './app.ts'
 import { github, type GitHubConfig } from './github.ts'
 
 export { JobSandbox } from './sandbox.ts'
 type Env = Bindings &
-  GitHubConfig & {
-    ACCESS_TEAM: string
-    ACCESS_AUD: string
-    OWNER_EMAIL: string
+  GitHubConfig &
+  OwnerAccess & {
     BUILD_SECRET: string
     PUBLISH_SECRET: string
   }
-const keys = new Map<string, ReturnType<typeof createRemoteJWKSet>>()
 function matches(header: string | null, secret: string) {
   if (!header || !secret || secret.length < 32) return false
   const encode = new TextEncoder()
@@ -32,54 +28,14 @@ function matches(header: string | null, secret: string) {
 }
 export async function identity(req: Request, env: Env) {
   if (new URL(req.url).pathname.startsWith('/jobs/')) {
-    if (
-      req.method === 'POST' &&
-      taskCallback.test(new URL(req.url).pathname) &&
-      req.headers.has(taskHeader)
-    ) {
-      return /^[a-f0-9]{64}$/.test(req.headers.get(taskHeader)!) ? ('claude' as const) : undefined
-    }
     const token = req.headers.get('authorization')
-    // Personal credentials are matched against the current D1 snapshot in
-    // the dedicated route. They cannot authenticate a build or publish job.
-    if (
-      new URL(req.url).pathname.startsWith('/jobs/personal/') &&
-      /^Bearer [a-f0-9]{64}$/.test(token ?? '')
-    )
-      return 'personal' as const
     if (env.SANDBOX && /^Bearer [a-f0-9]{64}$/.test(token ?? '')) return 'sandbox' as const
     if (env.BUILD_SECRET === env.PUBLISH_SECRET) return
     if (matches(token, env.BUILD_SECRET)) return 'build' as const
     if (matches(token, env.PUBLISH_SECRET)) return 'publish' as const
     return
   }
-  const token = req.headers.get('cf-access-jwt-assertion')
-  if (
-    !token ||
-    !env.ACCESS_AUD ||
-    !env.OWNER_EMAIL ||
-    !env.ACCESS_TEAM ||
-    !/^[a-z0-9-]+$/.test(env.ACCESS_TEAM)
-  )
-    return
-  const issuer = 'https://' + env.ACCESS_TEAM + '.cloudflareaccess.com'
-  if (!keys.has(issuer))
-    keys.set(issuer, createRemoteJWKSet(new URL(issuer + '/cdn-cgi/access/certs')))
-  try {
-    const { payload } = await jwtVerify(token, keys.get(issuer)!, {
-      issuer,
-      audience: env.ACCESS_AUD,
-      algorithms: ['RS256'],
-      requiredClaims: ['exp', 'email'],
-    })
-    if (
-      typeof payload.email === 'string' &&
-      payload.email.toLowerCase() === env.OWNER_EMAIL.toLowerCase()
-    )
-      return 'owner' as const
-  } catch {
-    return
-  }
+  if (await ownerSession(req, env)) return 'owner' as const
 }
 export default {
   async scheduled(_event: unknown, env: Env) {

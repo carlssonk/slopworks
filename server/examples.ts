@@ -1,6 +1,8 @@
-import { cpSync, realpathSync, readFileSync } from 'node:fs'
+import { cpSync, realpathSync, readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { inspect, git } from './git.ts'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { busy, type Project } from '../src/model.ts'
 import type { Store } from './store.ts'
 
 export const examples = {
@@ -27,11 +29,9 @@ export const examples = {
   },
 }
 
-export async function example(store: Store, kind: keyof typeof examples) {
-  const { goal, file, addition, criteria } = examples[kind]
-  const root = join(store.dir, kind)
-  cpSync(join('examples', kind), root, { recursive: true, errorOnExist: true, force: false })
-  git(root, 'init', '-b', 'main')
+// Only the bundled fixtures create content. These helpers are never exposed
+// as review routes, and only operate on freshly initialized demo repositories.
+function commit(root: string, title: string) {
   git(root, 'add', '.')
   git(
     root,
@@ -41,9 +41,62 @@ export async function example(store: Store, kind: keyof typeof examples) {
     'user.email=local@slopworks.invalid',
     'commit',
     '-m',
-    'Initial ' + kind + ' example',
+    title,
   )
+}
+function initialize(root: string) {
+  git(root, 'init', '-b', 'main')
+  commit(root, 'Original example')
+}
+export function fixtureBranch(root: string, file: string, content: string, goal: string) {
+  const branch = 'example/' + crypto.randomUUID()
+  git(root, 'checkout', '-b', branch)
+  writeFileSync(join(root, file), content)
+  commit(root, goal)
+  git(root, 'checkout', 'main')
+  return branch
+}
+export async function reviewExample(
+  store: Store,
+  p: Project,
+  goal: string,
+  criteria: string,
+  file: string,
+  content: string,
+) {
+  const head = fixtureBranch(p.path, file, content, goal)
+  const run = store.submit({ project: p.id, head, goal, criteria })
+  run.provider = 'Sample'
+  while (busy(run)) await sleep(50)
+  if (run.status !== 'review') throw Error(run.error ?? 'Example review interrupted.')
+  return run
+}
+export async function sample(store: Store) {
+  const path = join(store.dir, 'fjord')
+  if (store.state.projects.length || existsSync(path)) return
+  mkdirSync(path)
+  cpSync('sample/site', join(path, 'site'), { recursive: true })
+  initialize(path)
+  const project = store.add(realpathSync(path))
+  await reviewExample(
+    store,
+    project,
+    'Redesign the Lofoten landing page',
+    'Lofoten Islands',
+    'site/style.css',
+    readFileSync('sample/editorial.css', 'utf8'),
+  )
+}
+
+export async function example(store: Store, kind: keyof typeof examples) {
+  const { goal, file, addition, criteria } = examples[kind]
+  const root = join(store.dir, kind)
+  mkdirSync(root)
+  cpSync(join('examples', kind), root, { recursive: true, errorOnExist: true, force: false })
+  initialize(root)
   const { profile, base } = inspect(realpathSync(root))
+  profile.repository = false
+  profile.editable = [file]
   if (kind === 'cli') {
     profile.name = 'Trail report'
     profile.runner = {
@@ -78,8 +131,12 @@ export async function example(store: Store, kind: keyof typeof examples) {
     }
   }
   const project = store.add(realpathSync(root), profile, base)
-  const run = store.start(project.id, goal, criteria, undefined, undefined, { sample: true })
-  await store.execute(run, { [file]: readFileSync(join(root, file), 'utf8') + addition })
-  if (run.status !== 'review') throw new Error(run.error ?? 'Example verification failed')
-  return run
+  return reviewExample(
+    store,
+    project,
+    goal,
+    criteria,
+    file,
+    readFileSync(join(root, file), 'utf8') + addition,
+  )
 }

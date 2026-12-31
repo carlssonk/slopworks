@@ -1,24 +1,22 @@
-# GitHub Actions deployment
+# Hosted review and release
 
-For a hosted feed without a control repository, follow the [Cloudflare and personal runner guide](personal.md). This page covers the alternative GitHub Actions backend.
+Both backends serve an owner-only Worker with D1 state and private R2 evidence. Choose [Cloudflare Containers](personal.md) for a GitHub App installation, or follow the GitHub Actions instructions below. Neither backend requires a connected coding agent.
 
-Run `pnpm cloud:demo` for the [local cloud preview](http://127.0.0.1:4319). Each launch starts the bundled Worker with local D1 and R2, a disposable Git remote and a scripted change to Trail log. Try a redirect to turn the highlight orange, then approve. The preview simulates Access, GitHub's API, Actions dispatch and the coding agent. Git, Chromium, recordings, review decisions and the push to the temporary remote are real. No external account is required. The preview resets on restart.
+An optional [Mac feed](../docs/phone.md) uses the same owner sign-in at `/mac/`. A separate Worker handles just that path. Its private connection to the Mac has no GitHub credentials or hosted review database.
 
-## How a live run works
+## What runs
 
-1. Cloudflare Access authenticates the owner. The Worker checks the signed token, audience, issuer, expiration and email before serving the app, API or media. Build and publish jobs have separate credentials limited to job routes.
-2. Select a repository from the searchable list under **Projects → Connect project**. The Worker inspects the default branch. Confirm the [project settings](../docs/guide.md#connect-a-project) in **Projects** to store them in D1.
-3. An objective pins the branch and base SHA. D1 records the job before the Worker dispatches a fresh GitHub Actions runner in the Slopworks control repository. The build job fetches the project read-only, runs managed Codex in a disposable checkout or requests edits from the configured builder, then verifies the candidate independently. It uploads a Git bundle and evidence to a private R2 bucket. Each review artifact has a 64 MiB limit and the diff has a 400,000 character limit. Native repository transfers to remote builders can use a multipart archive of up to 256 MiB compressed. A review appears only after every expected object exists.
-4. Approval can wait indefinitely. If the branch advances, [update the review](../docs/guide.md#when-the-branch-changes) to verify the existing edits against its latest commit before approving. D1 stores each transition in a versioned transaction. A second simultaneous decision cannot claim the same review. Redirects import the previous bundle and reuse its original base. The previous review remains available if a redirect fails.
-5. **Publish to GitHub** starts a separate job with write access. It never runs project commands or the coding agent. It checks the SHA, single parent, diff, permitted paths and file modes, then pushes the exact commit with a lease on the original SHA. The Worker reads the remote branch before marking it approved. This is a direct fast-forward to the configured branch. Push-triggered automations may run. Use a project that permits direct updates. Required PR policies can block publication.
+1. Connect a trusted GitHub project and confirm its default branch and setup. Push the proposed commit to the target repository on a separate branch. Choose **Import change**. The Worker resolves both revisions and records the request before dispatch.
+2. A read-only job fetches the pinned revisions, verifies their history and release scope, and compares disposable snapshots. It saves the diff, command results, required captures and a Git bundle. Each object is limited to 64 MiB. The existing job name `build` now means verification.
+3. Review the change. **Feedback** saves a note and optional image location for the owner to share manually. **Stop** cancels a queued or running verification. Running jobs check liveness every three seconds. Synchronous Git operations can take longer to finish.
+4. **Publish to GitHub** starts a separate job with write access. It rechecks the approved revision, history, file permissions and diff, then pushes the exact commit with a lease on the original SHA. The Worker checks the remote before marking the review approved. Push-triggered workflows may run. A required pull request or branch policy can block release.
+5. For [linked repositories](../docs/guide.md#work-across-repositories), verification pins all participating bases. Publication is ordered and resumable. Each branch is a separate transaction.
 
-The project task limit and available runner slots determine capacity. The **Stop** button invalidates the build immediately. The runner polls every three seconds and aborts active work. A queued VM may finish setup and a synchronous Git operation may finish before the stop takes effect. Queued publications can be cancelled until the publishing job starts. See [parallel execution](../docs/guide.md#parallel-execution).
-
-For [hosted schedules](personal.md#hosted-schedules), keep the Worker and control repository on matching job protocols. Existing private configs need the one-minute Cron Trigger from [wrangler.jsonc](../wrangler.jsonc) for scheduled work. A goal can create build jobs within its limits. Only an owner approval can create a publish job. D1 stores the goal, session, permissions and queue. R2 holds private artifacts including the verified Git bundle.
+Keep the one-minute Cron Trigger. It expires interrupted jobs, resumes queued verifications and confirms deployments. It never schedules authoring or approves releases. Run `pnpm verify` for the local Worker tests. See [upgrade notes](../docs/handoff.md) before updating an existing deployment.
 
 ## Provisioning
 
-Use a Slopworks repository you control on GitHub with `main` as its default branch, GitHub Actions enabled and support for environment secrets. Keep control of that repository separate from agent projects. The builder should never be able to modify this workflow. Restrict changes to `main` and restrict both environments to that branch. The source repository can be public while the feed and its evidence stay private. On a public repository, treat workflow logs as public. Keep job inputs limited to the random job ID and role, and keep project details and errors in the authenticated feed. Use a private control repository if the existence or timing of runs is sensitive.
+Use a Slopworks repository you control on GitHub with `main` as its default branch, GitHub Actions enabled and support for environment secrets. Keep control of that repository separate from target projects. Target projects should have no permission to modify this workflow. Restrict changes to `main` and restrict both environments to that branch. The source repository can be public while the feed and its evidence stay private. On a public repository, treat workflow logs as public. Keep job inputs limited to the random job ID and role, and keep project details and errors in the authenticated feed. Use a private control repository if the existence or timing of runs is sensitive.
 
 ### Cloudflare
 
@@ -68,19 +66,8 @@ In the control repository, set the Actions variable `SLOPWORKS_URL` to the HTTPS
 | `RUNNER_SECRET` | Value of BUILD_SECRET | Value of PUBLISH_SECRET |
 | `ACCESS_CLIENT_ID`, `ACCESS_CLIENT_SECRET` | Build service token | Separate publish service token |
 | `PROJECT_TOKEN` | Target Contents read | Target Contents read and write |
-| `CODEX_API_KEY` | Omit for a paired subscription runner. For managed Codex only, a dedicated [Codex API key](https://learn.chatgpt.com/docs/non-interactive-mode) | Omit |
 
-To use a subscription, [pair a personal runner](personal.md#4-pair-a-machine) and select it in Agents. Leave model API keys unset.
-
-For another provider, commit a trusted executable [adapter](../docs/guide.md#choose-a-coding-agent) to the control repository. Set the Actions variable `SLOPWORKS_BUILDER` to the executable path relative to the control repo root. Supply `SLOPWORKS_BUILDER_KEY` as a **build** environment secret if needed. Omit `CODEX_API_KEY` in this configuration. Install any adapter dependencies in the build job before running `cloud/remote.ts`. Never load the adapter from an agent project.
-
-Review billing limits for Actions, model calls and Cloudflare. The time limit in **Agents** applies after the build job claims its assignment. The initial deadline allows up to five extra minutes for setup. Publication has ten minutes. Timeouts cannot enforce a dollar limit.
-
-### Planning and app verification
-
-Actions secrets live outside the Worker. Set the Worker variable `MANAGED_PLANNING` to `"1"` for managed Codex or `"files"` for a planning-capable command adapter. This tells the UI which Direct chat mode the configured builder supports. Never put the provider key in this variable. Paired runners and tested Claude connections advertise their capabilities separately. A planning request consumes a workflow run. Closing or cancelling an inspection invalidates its callbacks.
-
-**Build and serve** runs each revision in a fresh directory on the Actions runner. It uses the same [locked build and browser checks](../docs/guide.md#build-and-serve-in-cloudflare) as local and Cloudflare verification. The Actions runner uses its own network access. The Slopworks publisher runs in a separate job.
+The verification environment runs code from trusted target repositories. Keep the two environments separate and scope the tokens to the intended projects. Use the same version of the repository for the Worker and workflow.
 
 ### Deploy and check
 
@@ -98,10 +85,8 @@ pnpm exec wrangler secret put BUILD_SECRET --config wrangler.production.jsonc
 pnpm exec wrangler secret put PUBLISH_SECRET --config wrangler.production.jsonc
 ```
 
-Check signed-out access to the homepage, an asset and `/api/state`. All should require login or deny access. Sign in, connect a disposable project such as a separate repository containing the contents of `examples/browser`, and verify a stop, a redirect and an approval. Check that the published SHA matches the review. Test CLI commands separately on the hosted Linux runner. They require Bubblewrap and user namespaces and fail closed if unavailable.
+Check that signed-out requests to the homepage, an asset and `/api/state` require login or fail. Connect a disposable project, submit a test branch, try stopping verification, then verify a fresh review. Approve it and check the published SHA. Linux command checks require Bubblewrap and support for user namespaces.
 
-## Recovery and limits
+## Recovery
 
-- D1 holds project settings, run metadata, feedback, diffs and decisions. R2 holds screenshots, videos and candidate Git bundles. Treat both as private source material. Evidence persists until removed by the operator. Deleting a bundle can prevent redirects or publication. Local history stays on the local machine.
-- A missed dispatch or lost runner expires when the next request checks its deadline. Check Actions logs before retrying. Failed builds leave the parent intact. For an unconfirmed publish, check GitHub. Approving again reconciles an already-published SHA without a second push. If the branch has moved elsewhere, inspect the history and start a fresh review.
-- Use only trusted projects. Managed Codex has full access to the runner account and its network during implementation. Updated paired CLIs run with the same freedom on the paired machine. Review diffs and keep secrets out of the repository, input, visible pages and command output.
+If a publication is interrupted, inspect the target branch. Reopen approval to confirm an already applied commit or finish a partial release. If an unrelated commit landed, rebase outside Slopworks and import a new revision. Keep D1, candidate bundles and evidence together for as long as reviews should remain usable.

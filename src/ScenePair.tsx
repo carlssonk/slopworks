@@ -37,7 +37,7 @@ export function ScenePair({
   return (
     <>
       {['before', 'after'].map((side, i) => {
-        const url = '/api/media/' + run + '/scene-' + scene.id + '-' + side
+        const url = './api/media/' + run + '/scene-' + scene.id + '-' + side
         const style = { clipPath: i ? 'inset(0 0 0 ' + position + '%)' : 'none' }
         const label = scene.label + ' · ' + side
         return scene.video && !failed ? (

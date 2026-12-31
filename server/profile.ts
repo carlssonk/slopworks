@@ -3,12 +3,10 @@ import { contract, pathRule } from './contract.ts'
 import type { Contract, Inspection, Project, Runner } from '../src/model.ts'
 
 export type Entry = { path: string; size: number }
-const guide = /^(AGENTS|CLAUDE|README)\.md$/i
 const code =
   /\.(html|css|scss|less|[cm]?[jt]sx?|vue|svelte|py|rb|sh|go|rs|java|cpp|c|h|php|lua|swift|kt|sql|md|json|toml|ya?ml)$/i
 const privateFile =
   /(^|\/)(?:secrets?|credentials?|private[-_]key|service[-_]account)(?:[_.\/-]|$)/i
-const root = (file: string) => file.slice(0, file.lastIndexOf('/') + 1)
 
 export function inventory(entries: Entry[], chosen?: string) {
   const sources = entries.filter(
@@ -23,11 +21,7 @@ export function inventory(entries: Entry[], chosen?: string) {
   )
   const files = sources
     .map((f) => f.path)
-    .filter((f) => !guide.test(f) && !/\/(AGENTS|CLAUDE)\.md$/i.test(f))
-    .sort()
-  const guides = sources
-    .map((f) => f.path)
-    .filter((f) => guide.test(f))
+    .filter((f) => !/(^|\/)(AGENTS|CLAUDE)\.md$/i.test(f))
     .sort()
   const selected = chosen && files.includes(chosen) ? chosen : undefined
   const html = selected
@@ -37,13 +31,12 @@ export function inventory(entries: Entry[], chosen?: string) {
     : (files.find((f) => f === 'index.html') ??
       files.find((f) => f.endsWith('/index.html')) ??
       files.find((f) => f.endsWith('.html')))
-  return { files, guides, html, selected }
+  return { files, html, selected }
 }
 
 export function inspectFiles(entries: Entry[], chosen?: string) {
-  const { html, guides, files, selected } = inventory(entries, chosen)
+  const { html, files, selected } = inventory(entries, chosen)
   return [
-    ...guides,
     ...[
       'package.json',
       selected ?? html ?? files.find((f) => /\.(?:[cm]?js|py|ts|sh|rb)$/.test(f)),
@@ -60,7 +53,7 @@ export function discover(
   github?: Project['github'],
   chosen?: string,
 ): Scan {
-  const { files, guides, html, selected } = inventory(entries, chosen)
+  const { files, html, selected } = inventory(entries, chosen)
   if (!files.length) throw new Error('No supported source files found in this commit.')
   const source = excerpts[html ?? ''] ?? ''
   const title = source
@@ -109,13 +102,13 @@ export function discover(
               : {}),
           }
           note.push(
-            'Vite project with a lockfile. Build and serve will install locked dependencies and build each revision. Use Test setup before starting a task.',
+            'Vite project with a lockfile. Build and serve will install locked dependencies and build each revision. Use Test setup before importing a change.',
           )
         } else
           note.push(
             github
               ? 'Vite project. Commit an npm or pnpm lockfile and enable Build and serve before testing setup.'
-              : 'Local Vite project. Leave Setup empty to build offline with this checkout’s installed dependencies. Use Test setup to check the original before starting a task.',
+              : 'Local Vite project. Leave Setup empty to build offline with this checkout’s installed dependencies. Use Test setup to check the original before importing a change.',
           )
       } else if (/\.(tsx?|jsx)(?:["'?])/i.test(source))
         note.push(
@@ -123,7 +116,7 @@ export function discover(
         )
     }
     if (files.filter((f) => f.endsWith('index.html')).length > 1)
-      note.push('Multiple pages found. Check the entry file and edit scope.')
+      note.push('Multiple pages found. Check the entry file and release scope.')
   } else {
     const runtime = /\.(?:[cm]?js|ts)$/.test(entry)
       ? 'node'
@@ -144,63 +137,33 @@ export function discover(
     if (!runtime)
       note.push('No runnable entry detected. Review the diff or configure an offline check.')
   }
-  const related = html
-    ? runner
-      ? /\.(css|[cm]?[jt]sx?)$/
-      : /\.css$/
-    : /\.(?:[cm]?[jt]s|py|rb|sh|go|rs)$/
-  const candidates = [
-    entry,
-    ...files.filter((f) => f !== entry && f.startsWith(root(entry)) && related.test(f)),
-  ]
-  const sizes = new Map(entries.map((f) => [f.path, f.size]))
-  const editable: string[] = []
-  let total = 0
-  for (const f of candidates) {
-    const size = sizes.get(f) ?? 0
-    if (editable.length < 12 && total + size <= 85000) {
-      editable.push(f)
-      total += size
-    }
-  }
-  if (editable.length < candidates.length)
-    note.push('Some files exceed the initial selection budget. Review editable files.')
   const profile: Contract = {
     name,
     entry,
-    editable,
+    repository: true,
+    editable: [],
     visible,
     runner,
-    guidance: guides.slice(0, 3),
-    instructions: '',
   }
-  return { path, base, files, guides, profile, github, excerpts, note: note.join(' ') }
+  return { path, base, files, profile, github, excerpts, note: note.join(' ') }
 }
 
 export function preview({ excerpts: _, ...scan }: Scan): Inspection {
   return scan
 }
 
-export function validatedProfile(input: unknown, files: string[], guides: string[]) {
+export function validatedProfile(input: unknown, files: string[]) {
   const result = contract.safeParse(input)
   if (!result.success) {
     const issue = result.error.issues[0]
     throw new Error((issue.path.join(' · ') || 'Project settings') + ' — ' + issue.message)
   }
   const profile = result.data
-  if (
-    new Set([...(profile.contextFiles ?? []), ...profile.editable]).size !==
-    (profile.contextFiles?.length ?? 0) + profile.editable.length
-  )
-    throw Error('Read-only and editable selections must be distinct.')
   const available = new Set(files)
-  for (const f of [profile.entry, ...profile.editable, ...(profile.contextFiles ?? [])]) {
+  for (const f of [profile.entry, ...profile.editable]) {
     if (!available.has(f))
       throw new Error('Missing or unsupported source file: ' + f + '. Review project settings.')
   }
-  for (const f of profile.guidance)
-    if (!guides.includes(f))
-      throw new Error('Missing guidance file: ' + f + '. Review project settings.')
   return profile
 }
 
@@ -211,7 +174,7 @@ export function configure(
   base?: string,
 ): Project {
   if (base && base !== scan.base) throw new Error('The branch changed. Scan the project again.')
-  const { path, github, files, guides } = scan
-  const profile = validatedProfile(input, files, guides)
+  const { path, github, files } = scan
+  const profile = validatedProfile(input, files)
   return { id, version: crypto.randomUUID(), path, github, ...profile }
 }

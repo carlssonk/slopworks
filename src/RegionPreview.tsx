@@ -59,7 +59,7 @@ export function RegionPreview({
     <>
       <img
         draggable={false}
-        src={'/api/media/' + id + '/' + device + '-after.png'}
+        src={'./api/media/' + id + '/' + device + '-after.png'}
         alt={device + ' candidate screenshot'}
       />
       {region && (

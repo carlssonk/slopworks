@@ -1,5 +1,5 @@
 import { runtime } from './web-runtime.ts'
-import { archive } from './repository-builder.ts'
+import { archive } from './archive.ts'
 import type { Project } from '../src/model.ts'
 import type { WebHost } from './providers/browser.ts'
 
@@ -9,8 +9,8 @@ export function appHost(p: Project, signal: AbortSignal, host?: WebHost): WebHos
   if (!runner || runner.kind === 'cli' || !runner.web)
     throw Error('This runner has no configured app host.')
   const config = { entry: p.entry, web: runner.web, setup: runner.setup, check: runner.check }
-  return async (sha, visit, record, prepare) => {
-    const files = await archive(p, sha, signal, false, undefined, prepare)
+  return async (sha, visit, record) => {
+    const files = await archive(p, sha, signal)
     const app = runtime(config, signal)
     try {
       await app.prepare(files)

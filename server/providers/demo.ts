@@ -2,24 +2,6 @@ import type { Locator, Page } from 'playwright'
 import { stepsForView, type DemoStep, type Feature } from '../feature.ts'
 import { armClipboard, copiedText } from './clipboard.ts'
 
-export class DemoError extends Error {
-  readonly planFailure: boolean
-  constructor(message: string, planFailure = false) {
-    super(message)
-    this.planFailure = planFailure
-  }
-}
-
-export async function inspectPage(page: Page) {
-  const tree = await page.locator('body').ariaSnapshot({ timeout: 2000 })
-  const controls = await page
-    .locator('button, input, select, [role], a, textarea, [data-testid], li')
-    .evaluateAll((nodes) =>
-      nodes.slice(0, 70).map((el) => el.outerHTML.split('>')[0].slice(0, 220)),
-    )
-  return tree.slice(0, 4400) + '\n' + controls.join('\n').slice(0, 5000)
-}
-
 // Draw inside the isolated capture only. Playwright video omits the OS cursor.
 // The closed shadow root keeps the indicator independent of app button styles.
 async function point(page: Page, target: Locator, click: boolean) {
@@ -120,8 +102,7 @@ async function holds(page: Page, s: Assertion) {
       .locator(s.within)
       .filter({ visible: true })
       .evaluateAll((nodes) => nodes.map((node) => (node as HTMLElement).innerText))
-    if (labels.length > 1)
-      throw new DemoError('Expected one visible result for ' + s.within + '.', true)
+    if (labels.length > 1) throw Error('Expected one visible result for ' + s.within + '.')
     const normalize = (text: string) => text.replace(/\s+/gu, ' ').trim()
     return typeof labels[0] === 'string' && normalize(labels[0]) === normalize(s.text)
   }
@@ -164,7 +145,6 @@ export async function demonstrate(
   const { requirements } = feature
   const selected = stepsForView(requirements, feature.steps, view)
   const steps = selected.map(({ step }) => step)
-  const actions: { before: number; after: number }[] = []
   const outcome = () => page.locator('body').ariaSnapshot({ timeout: 2000 })
   const demonstrated = new Set<number>()
   const changedByAction = new Map<number, Set<number>>()
@@ -193,13 +173,10 @@ export async function demonstrate(
             ) {
               signal.throwIfAborted()
               return {
-                actions,
                 difference: { step: index + 1, label: requirements[s.test - 1].label },
               }
             }
-            throw new DemoError(
-              'Expected ' + JSON.stringify(s) + ' for ' + requirements[s.test - 1].label,
-            )
+            throw Error('Expected ' + JSON.stringify(s) + ' for ' + requirements[s.test - 1].label)
           }
           await page.waitForTimeout(100)
         }
@@ -215,7 +192,7 @@ export async function demonstrate(
         }
         await page.waitForTimeout(400)
         if ('clipboard' in s && (await copiedText(page, true)) !== s.clipboard)
-          throw new DemoError('Expected a single stable clipboard result.')
+          throw Error('Expected a single stable clipboard result.')
       } else {
         // A visible button or an already true assertion cannot prove an interaction.
         if (!('reload' in s)) {
@@ -242,55 +219,47 @@ export async function demonstrate(
             }
             const matched = await holds(page, result)
             if ('unchangedDuring' in result && result.unchangedDuring && !matched)
-              throw new DemoError(
+              throw Error(
                 'The preserved state must be present before the action for ' +
                   requirements[result.test - 1].label,
-                true,
               )
             before.set(j, matched)
           }
         }
         onAction?.()
-        const started = performance.now()
         if ('click' in s) await gesture(page, s.click, 'click')
         else if ('fill' in s) await gesture(page, s.fill, 'fill', s.value, true)
         else if ('hover' in s) await gesture(page, s.hover, 'hover')
         else if ('select' in s) await gesture(page, s.select, 'select', s.value)
         else if ('press' in s) await page.keyboard.press(s.press)
         else await page.reload({ waitUntil: 'load' })
-        actions.push({ before: started, after: performance.now() })
       }
     } catch (e) {
       signal.throwIfAborted()
       const message = (e as Error).message.slice(0, 320)
-      throw new DemoError(
-        'Feature step ' + (index + 1) + ' failed. ' + message,
-        !(e instanceof DemoError) || e.planFailure,
-      )
+      throw Error('Feature step ' + (index + 1) + ' failed. ' + message)
     }
   }
   // A state that was already true is evidence only alongside a measured
   // transition. A different click or another preservation check cannot qualify.
   for (const { action, test, anchor } of preserved) {
     if (!changedByAction.get(action)?.has(anchor))
-      throw new DemoError(
+      throw Error(
         'No observable change for test ' +
           anchor +
           ' on the action checking ' +
           requirements[test - 1].label,
-        true,
       )
     demonstrated.add(test)
   }
   requirements.forEach((r, i) => {
     if ((!r.view || r.view === view) && r.interactive && !demonstrated.has(i + 1))
-      throw new DemoError(
+      throw Error(
         'No observable change demonstrated for ' +
           r.label +
           '. Show a transition or pair an unchangedDuring check with the action that changes another result.',
-        true,
       )
   })
   await page.waitForTimeout(1100)
-  return { actions, difference: undefined }
+  return { difference: undefined }
 }

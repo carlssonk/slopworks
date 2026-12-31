@@ -35,32 +35,31 @@ export async function release(steps: Steps) {
     if (activity?.holder !== id) throw new Error('Another deployment is already in progress.')
     return activity
   }
-  const active = (a: Activity) => a.jobs + a.reviews + a.tests
   let paused = false
   try {
     const limit = Date.now() + waitMinutes * minute
     let current = await hold(5, { fenced: true })
     paused = true
-    log('New tasks are paused.')
+    log('New jobs are paused.')
     let reported = -1
     for (;;) {
       signal?.throwIfAborted()
-      if (!active(current)) {
+      if (!current.jobs) {
         // Cover the whole deployment, then check again. This also catches a job
         // that started if an earlier, shorter pause expired unexpectedly.
         current = await hold(45, { fenced: true })
-        if (!active(current)) break
+        if (!current.jobs) break
       }
-      if (active(current) !== reported) {
-        reported = active(current)
+      if (current.jobs !== reported) {
+        reported = current.jobs
         log('Waiting for ' + reported + ' running ' + (reported === 1 ? 'job.' : 'jobs.'))
       }
       if (Date.now() >= limit)
-        throw new Error('Tasks are still running after ' + waitMinutes + ' minutes. Not deployed.')
+        throw new Error('Jobs are still running after ' + waitMinutes + ' minutes. Not deployed.')
       await sleep(20000)
       current = await hold(5)
     }
-    log('No tasks are running. Deploying.')
+    log('No jobs are running. Deploying.')
     await deploy()
     await hold(confirmMinutes + 2, { ready: true })
     log('Deployed. Waiting for the new version to respond.')
@@ -76,11 +75,11 @@ export async function release(steps: Steps) {
       await sleep(10000)
     }
     paused = false
-    log('The new version is running. New tasks have resumed.')
+    log('The new version is running. New jobs have resumed.')
   } finally {
     if (paused)
       await query([releaseQuery(id), fence]).then(
-        () => log('New tasks have resumed.'),
+        () => log('New jobs have resumed.'),
         () => log('Could not end the pause. It expires by itself within an hour.'),
       )
   }
@@ -149,7 +148,7 @@ async function main() {
   for (const name of ['SIGINT', 'SIGTERM'] as const)
     process.once(name, () => controller.abort(new Error('Deployment stopped.')))
 
-  // Finish everything slow or likely to fail before pausing tasks. The dry run
+  // Finish everything slow or likely to fail before pausing jobs. The dry run
   // also builds the container image, so the deployment can reuse its layers.
   console.log('Building.')
   execFileSync('pnpm', ['build'], { stdio: 'inherit' })

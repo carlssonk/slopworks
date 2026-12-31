@@ -1,7 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { Project } from '../src/model.ts'
 import type { WebHost } from '../server/providers/browser.ts'
-import { archive } from '../server/repository-builder.ts'
+import { archive } from '../server/archive.ts'
 
 type Call = (step: string, method?: string, body?: object | Buffer) => Promise<Response>
 type Status = {
@@ -15,8 +15,8 @@ type Status = {
 // Keep credentials on the trusted side. A new guest owns each commit, including
 // repairs. Never put project-provided URLs in the job callback URL.
 export function webHost(p: Project, call: Call, signal: AbortSignal): WebHost {
-  return async (sha, visit, record, prepare) => {
-    const files = await archive(p, sha, signal, false, undefined, prepare)
+  return async (sha, visit, record) => {
+    const files = await archive(p, sha, signal)
     await call('runtime-start')
     try {
       const deadline = Date.now() + 90000

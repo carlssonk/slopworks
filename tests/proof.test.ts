@@ -1,4 +1,3 @@
-import { chooseExtras, planned, warning } from './layers.ts'
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, writeFileSync, rmSync, realpathSync } from 'node:fs'
@@ -7,16 +6,24 @@ import { tmpdir } from 'node:os'
 import { git } from '../server/git.ts'
 import { commandResult } from '../server/workspace.ts'
 import { Store } from '../server/store.ts'
-import { setAcceptance, parseAcceptance } from '../server/feature.ts'
 import type { Run, Runner } from '../src/model.ts'
 import type { OwnerProof } from '../server/proof.ts'
 import { ownerFeature } from '../server/proof.ts'
 import { demonstrate } from '../server/providers/demo.ts'
-import { once } from 'node:events'
 import { chromium } from 'playwright'
-import { serve } from '@hono/node-server'
-import { api } from '../server/api.ts'
 
+import { fixtureBranch } from '../server/examples.ts'
+import { busy } from '../src/model.ts'
+import { setTimeout as sleep } from 'node:timers/promises'
+
+function warning(store: Store, run: Run) {
+  assert.equal(run.status, 'review', run.error)
+  assert.throws(() => store.decide(run.id, { action: 'approve', saveCheck: true }), /did not pass/)
+  const row = run.verification!.observations.find((row) => row.label === 'Slopworks checks')!
+  const text = row.before?.detail ?? row.after!.detail!
+  store.decide(run.id, { action: 'reject' })
+  return text
+}
 function example(t: TestContext, runner: Runner, source: string, proof: OwnerProof) {
   const root = mkdtempSync(join(realpathSync(tmpdir()), 'slopworks-guard-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
@@ -26,8 +33,7 @@ function example(t: TestContext, runner: Runner, source: string, proof: OwnerPro
   writeFileSync(join(path, entry), source)
   git(path, 'add', '.')
   git(path, '-c', 'user.name=Local', '-c', 'user.email=test@example.com', 'commit', '-m', 'Initial')
-  let content = ''
-  const store = new Store(root, async () => ({ [entry]: content }))
+  const store = new Store(root)
   const p = store.add(
     path,
     {
@@ -39,17 +45,20 @@ function example(t: TestContext, runner: Runner, source: string, proof: OwnerPro
     },
     git(path, 'rev-parse', 'HEAD'),
   )
+
   async function tryIt(body: string, useProof = true) {
-    content = body
-    const run = store.start(
-      p.id,
-      'Correct a reported failure',
-      '',
-      undefined,
-      undefined,
-      useProof ? { proof, defect: proof.kind === 'browser' } : {},
-    )
-    await store.execute(run)
+    const head = fixtureBranch(path, entry, body, 'External change')
+    const run = store.submit({
+      project: p.id,
+      head,
+      proof: useProof
+        ? proof.kind === 'browser'
+          ? { ...proof, reproduce: true }
+          : proof
+        : undefined,
+    })
+    const until = Date.now() + 60000
+    while (busy(run) && Date.now() < until) await sleep(50)
     return run
   }
   return { store, p, tryIt }
@@ -79,119 +88,6 @@ test('A targeted example distinguishes a button change from unrelated or partial
   })
   await assert.rejects(demonstrate(page, ambiguous, signal), /one visible result/)
 })
-test('A mobile owner can import evidence and refine a failure without manually configuring a check', async (t) => {
-  const proof: OwnerProof = { kind: 'startup', error: 'missing theme', result: 'Ready' }
-  const { p, store } = example(
-    t,
-    { kind: 'browser', steps: [{ visible: 'h1' }] },
-    '<script>throw Error("missing theme")</script>',
-    proof,
-  )
-  p.shareRuntime = true
-  const prompts: string[] = []
-  store.builder = async (_p, r) => {
-    assert.equal(r.proof, undefined)
-    assert.equal(r.defect, false)
-    assert.match(r.evidence!, /trace-503/)
-    return { 'index.html': '<h1>Ready</h1>' }
-  }
-  store.builder.ask = async (prompt) => {
-    prompts.push(prompt)
-    if (prompt.includes('Before implementation'))
-      return JSON.stringify([
-        {
-          label: 'The app loads successfully',
-          interactive: false,
-          startup: { error: 'missing theme', result: 'Ready' },
-        },
-      ])
-    if (prompt.includes('Design a short')) return JSON.stringify([{ test: 1, text: 'Ready' }])
-    return JSON.stringify({
-      goal: 'Recover after a missing theme',
-      assumption: 'Keep the original settings.',
-      questions: [],
-    })
-  }
-  let port = 0
-  const server = serve({ hostname: '127.0.0.1', port, fetch: (req) => api(store, port).fetch(req) })
-  await once(server, 'listening')
-  port = (server.address() as { port: number }).port
-  const browser = await chromium.launch()
-  t.after(async () => {
-    for (const active of store.active.values()) active.abort()
-    server.close()
-    await browser.close()
-  })
-  const page = await browser.newPage({ viewport: { width: 375, height: 720 } })
-  page.setDefaultTimeout(9000)
-  const click = (name: string) => page.getByRole('button', { name, exact: true }).first().click()
-  await page.goto('http://127.0.0.1:' + port)
-  await click('New task')
-  await page.getByLabel('Planning message').fill('Fix startup')
-  assert.equal(await page.getByText('Pin a check').count(), 0)
-  assert.equal(await page.locator('[name="defect"]').count(), 0)
-  await page.getByText('Add evidence').click()
-  await page.getByLabel('Import a local crash report').setInputFiles({
-    name: 'crash.log',
-    mimeType: 'text/plain',
-    buffer: Buffer.from('trace-503: missing theme'),
-  })
-  await page.getByText('Evidence attached').waitFor()
-  assert.equal(prompts.length, 0)
-  await click('More planning options')
-  await click('Improve prompt')
-  await page.getByLabel('Proposed outcome').waitFor()
-  assert.match(prompts[0], /trace-503/)
-  assert.ok(!prompts[0].includes(JSON.stringify(proof)))
-  assert.ok(!prompts[0].includes('observedApp'))
-  await page.getByLabel('Planning message').fill('Fix the startup error and show Ready')
-  assert.equal(await page.getByLabel('Proposed outcome').count(), 0)
-  assert.ok(await page.locator('main.task-page').evaluate((el) => el.clientWidth >= el.scrollWidth))
-  assert.equal(prompts.length, 1)
-  assert.equal(store.state.runs.length, 0)
-  await chooseExtras(page, planned)
-  await click('Start task')
-  await page.locator('main.task-page').waitFor({ state: 'detached' })
-  const until = Date.now() + 60000
-  while (store.active.size && Date.now() < until) await page.waitForTimeout(100)
-  const [run] = store.state.runs
-  assert.equal(run.status, 'review', run.error)
-  assert.match(run.checks!.join(' '), /Original scenario skipped because startup failed/)
-  assert.equal(git(p.path, 'rev-parse', 'HEAD'), run.base)
-})
-test('Automatic reproduction respects the objective and cannot substitute an invented startup error', () => {
-  const download = { goal: 'Retry a sound when its download fails after a lost connection' } as Run
-  setAcceptance(download, [{ interactive: true, label: 'Continue to the scene' }])
-  assert.equal(download.defect, false)
-  const dialog = { goal: 'Fix spacing in the header' } as Run
-  setAcceptance(dialog, [{ interactive: false, label: 'More room above the title' }])
-  assert.equal(dialog.defect, false)
-  const broken = { goal: 'Submit should no longer clear the next entry' } as Run
-  setAcceptance(broken, [{ interactive: true, reproduce: true, label: 'Keep the next entry' }])
-  assert.equal(broken.defect, true)
-  const candidate = {
-    label: 'Loads',
-    interactive: false,
-    startup: { error: 'theme error', result: 'Ready' },
-  }
-  assert.throws(
-    () => setAcceptance({ goal: 'Fix startup' } as Run, [candidate]),
-    /reported exception/,
-  )
-  assert.throws(
-    () => setAcceptance({ goal: 'Fix startup and show Ready' } as Run, [candidate]),
-    /reported exception/,
-  )
-  assert.throws(
-    () => parseAcceptance(JSON.stringify([{ ...candidate, interactive: true }])),
-    /compatible/,
-  )
-  assert.throws(
-    () =>
-      parseAcceptance(JSON.stringify([{ interactive: false, label: 'Loads', reproduce: true }])),
-    /compatible/,
-  )
-})
 test('A sandbox launch error cannot serve as a matching CLI failure', async (t) => {
   const root = mkdtempSync(join(realpathSync(tmpdir()), 'slopworks-launch-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
@@ -215,7 +111,7 @@ test('CLI reproduction matches the exit and diagnostic, saves a guard and reject
   assert.equal(run.status, 'review', run.error)
   assert.ok(run.checks?.some((c) => c.includes('exit 3')))
   assert.ok(!run.checks?.some((c) => c.includes('Both commands')))
-  store.decide(run.id, 'approve', '', undefined, undefined, undefined, true)
+  store.decide(run.id, { action: 'approve', saveCheck: true })
   assert.equal(p.regressions?.[0].source, run.id)
   assert.match(warning(store, await tryIt("console.log('Total 12')", false)), /Saved regression/)
 })
@@ -262,7 +158,7 @@ test('a seeded game fix needs one new result and a preserved result for the othe
   assert.equal(run.status, 'review', run.error)
   assert.match(run.checks!.join(' '), /guest .*missing before and present after/)
 })
-test('owner-pinned browser interactions bypass model planning and reject a broken neighbor', async (t) => {
+test('owner-pinned browser interactions flag a broken neighbor', async (t) => {
   const html = (body: string) =>
     `<h1>Join</h1><input><button onclick="${body}">Go</button><output></output>`
   const { store, tryIt } = example(t, { kind: 'browser', steps: [{ visible: 'h1' }] }, html(''), {

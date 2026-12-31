@@ -3,11 +3,12 @@ import assert from 'node:assert/strict'
 import { rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { chromium } from 'playwright'
-import { featureSchema, parseAcceptance } from '../server/feature.ts'
+import { featureSchema, acceptance } from '../server/feature.ts'
 import { isolateClipboard } from '../server/providers/clipboard.ts'
 import { demonstrate } from '../server/providers/demo.ts'
 import { verify } from '../server/verify.ts'
-import { git, propose } from '../server/git.ts'
+import { fixtureBranch } from '../server/examples.ts'
+import { git } from '../server/git.ts'
 import { fixture } from './trail-fixture.ts'
 
 const write = { label: 'Copy the exact export', interactive: true, clipboard: 'write' }
@@ -45,11 +46,11 @@ test('a clipboard criterion needs a fresh action and exact assertion on every ap
       ],
     ),
   )
-  assert.deepEqual(parseAcceptance(JSON.stringify([write, denied])), [write, denied])
+  assert.deepEqual(acceptance.parse([write, denied]), [write, denied])
 })
 
 test('scoped controls, exact writes and denied prompts replay against the pinned base on both screens', async (t) => {
-  const { store, root, p, repo } = fixture()
+  const { draft, root, p, repo } = fixture()
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const html = (
     payload: string,
@@ -78,8 +79,8 @@ test('scoped controls, exact writes and denied prompts replay against the pinned
   )
   p.visible = ['#copy']
   p.runner = { kind: 'browser', steps: [{ visible: '#copy' }] }
-  const run = store.start(p.id, 'Fix exported text', '')
-  run.candidate = propose(p, run, run.base, { 'index.html': html(text) })
+  const run = draft('Fix exported text')
+  run.candidate = git(repo, 'rev-parse', fixtureBranch(repo, 'index.html', html(text), run.goal))
   run.feature = featureSchema.parse({
     requirements: [
       write,
@@ -142,11 +143,11 @@ test('copy proof rejects a toast, a stale write, wrong whitespace and a wrong fa
 })
 
 test('desktop-only copy can prove a change while a broken shared mobile check still fails', async (t) => {
-  const { store, root, p } = fixture()
+  const { draft, root, p } = fixture()
   t.after(() => rmSync(root, { recursive: true, force: true }))
   p.visible = ['h1']
   p.runner = { kind: 'browser', steps: [{ visible: 'h1' }], web: { port: 4173, path: '/' } }
-  const run = store.start(p.id, 'Correct desktop shortcut output', '')
+  const run = draft('Correct desktop shortcut output')
   run.candidate = 'fixed'
   run.feature = featureSchema.parse({
     requirements: [
@@ -156,27 +157,20 @@ test('desktop-only copy can prove a change while a broken shared mobile check st
     steps: [{ ...copy, view: 'desktop' }, expected, { test: 2, visible: 'footer' }],
   })
   const check = () =>
-    verify(
-      p,
-      run,
-      join(root, run.id),
-      new AbortController().signal,
-      undefined,
-      async (sha, visit) => {
-        const html = `<style>@media(max-width:600px){#copy${sha === 'broken' ? ',footer' : ''}{display:none}}</style>
+    verify(p, run, join(root, run.id), new AbortController().signal, async (sha, visit) => {
+      const html = `<style>@media(max-width:600px){#copy${sha === 'broken' ? ',footer' : ''}{display:none}}</style>
       <h1>Page</h1><button id="copy">Copy</button><footer>Shared</footer>
       <script>document.querySelector('#copy').onclick=()=>navigator.clipboard.writeText(${JSON.stringify(sha === run.base ? 'old' : text)})</script>`
-        await visit({
-          entry: 'index.html',
-          request: async () => ({
-            status: 200,
-            headers: { 'content-type': 'text/html' },
-            body: Buffer.from(html).toString('base64'),
-          }),
-        })
-        return ['App ready']
-      },
-    )
+      await visit({
+        entry: 'index.html',
+        request: async () => ({
+          status: 200,
+          headers: { 'content-type': 'text/html' },
+          body: Buffer.from(html).toString('base64'),
+        }),
+      })
+      return ['App ready']
+    })
   const checks = await check()
   assert.ok(checks.some((c) => c.includes('Behavior change on desktop')))
   assert.ok(!checks.some((c) => c.includes('Behavior change on mobile')))

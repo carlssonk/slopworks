@@ -1,5 +1,4 @@
 import { z } from 'zod'
-import { preserveBuildProfiles } from './projects.ts'
 import type { State, Project, Run } from '../src/model.ts'
 import { checksFailed } from '../src/verification.ts'
 import { featureSchema, type Feature } from './feature.ts'
@@ -16,7 +15,11 @@ const example = z
   })
   .refine((row) => !!row.field === (row.value !== undefined), 'Choose both a field and its input.')
 export const ownerProof = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('browser'), cases: z.array(example).min(1).max(4) }),
+  z.strictObject({
+    kind: z.literal('browser'),
+    reproduce: z.literal(true).optional(),
+    cases: z.array(example).min(1).max(4),
+  }),
   z.strictObject({ kind: z.literal('startup'), error: expected, result: expected }),
   z.strictObject({
     kind: z.literal('cli'),
@@ -59,6 +62,7 @@ export function pinProof(p: Project, run: Run, raw: unknown) {
     throw Error('Choose a matching proof for a single candidate.')
   run.proof = proof
   if (proof.kind === 'browser') {
+    run.defect = proof.reproduce
     run.feature = ownerFeature(proof)
     run.requirements = run.feature.requirements
   } else delete run.defect
@@ -96,9 +100,8 @@ export function keepRegressions(p: Project, previous?: Project, keep?: string[])
       throw Error('Remove saved ' + (kind ?? 'browser') + ' checks before changing runner types.')
   }
 }
-export function rememberCheck(state: State, p: Project, saved: Regression) {
+export function rememberCheck(_state: State, p: Project, saved: Regression) {
   if (p.regressions?.some((r) => r.source === saved.source)) return
-  preserveBuildProfiles(state, p)
   ;(p.regressions ??= []).push(saved)
   p.version = crypto.randomUUID()
 }

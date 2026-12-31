@@ -9,7 +9,7 @@ import {
   type Repository,
   type State,
 } from '../src/model.ts'
-import { argv, connection, direction } from './contract.ts'
+import { argv, connection } from './contract.ts'
 import { connected } from './projects.ts'
 import { keepRegressions } from './proof.ts'
 const change = { version: z.string().min(1) }
@@ -19,9 +19,6 @@ export const membership = z.discriminatedUnion('action', [
     ...change,
     action: z.literal('details'),
     name: z.string().trim().min(1).max(64),
-    instructions: z.string().trim().max(4000),
-    goals: direction,
-    principles: direction,
   }),
   connection.required().extend({
     ...change,
@@ -35,7 +32,6 @@ export const membership = z.discriminatedUnion('action', [
   z.strictObject({ ...change, action: z.literal('integration'), command: argv.optional() }),
   z.strictObject({ ...change, action: z.literal('order'), ids: z.array(id).min(1) }),
 ])
-export const selection = z.array(id).min(1).optional()
 function availablePath(state: State, path: string) {
   if (
     state.projects.some(
@@ -64,12 +60,9 @@ export function modify(
   )
     throw Error('Finish the project’s runs and pending reviews first.')
   if (input.action === 'details') {
-    const { name, instructions, goals, principles } = input
     const next = {
       ...p,
-      name,
-      instructions,
-      wildcard: goals.length || principles.length ? { goals, principles } : undefined,
+      name: input.name,
       version: crypto.randomUUID(),
     }
     state.projects[state.projects.indexOf(p)] = next
@@ -89,8 +82,7 @@ export function modify(
       return r
     })
   } else if (input.action === 'save') {
-    if (!fresh || fresh.repository || p.repository)
-      throw Error('Use selected file permissions before linking repositories.')
+    if (!fresh) throw Error('Missing repository.')
     if (input.id && (!previous || previous.path !== fresh.path)) throw Error('Unknown repository.')
     if (!input.id) availablePath(state, fresh.path)
     const repo: Repository = {
@@ -98,9 +90,10 @@ export function modify(
       id: previous?.id ?? fresh.id,
       folder: previous?.folder,
       readOnly: input.readOnly,
-      wildcard: undefined,
     }
     if (previous) {
+      checkReleaseBranch(previous, repo)
+      repo.guidance = previous.guidance
       keepRegressions(repo, previous, input.keep)
       list[list.indexOf(previous)] = repo
     } else list.push(repo)
@@ -113,22 +106,11 @@ export function modify(
   if (list.length === 1) integration = undefined
   const [first, ...linked] = list
   // Changing the publication order must not replace the owner's project identity.
-  const instructions = linked.length
-    ? p.instructions
-    : [p.instructions, first.instructions].filter(Boolean).join('\n')
-  if (instructions && instructions.length > 4000)
-    throw Error(
-      'Shorten the combined project and repository instructions before removing the last linked repository.',
-    )
   const next: Project = {
     ...first,
     id: p.id,
     primaryId: first.id,
-    primaryInstructions: linked.length ? first.instructions : undefined,
     name: p.name,
-    instructions,
-    wildcard: p.wildcard,
-    extras: p.extras,
     linked,
     version: crypto.randomUUID(),
     integration,
@@ -143,10 +125,17 @@ export function modify(
   state.projects[state.projects.indexOf(p)] = next
   return next
 }
+function checkReleaseBranch(p: Repository, updated: Repository) {
+  const branch = p.github?.branch ?? p.releaseBranch
+  if (branch && branch !== (updated.github?.branch ?? updated.releaseBranch))
+    throw Error('Release branch changed. Return to ' + branch + ' before updating settings.')
+}
 export function retainLinks(p: Project, updated: Project) {
+  checkReleaseBranch(p, updated)
   if (p.linked?.length)
     throw Error('Edit the project and each repository separately in project settings.')
   return Object.assign(updated, {
+    guidance: p.guidance,
     linked: p.linked,
     primaryId: p.primaryId,
     readOnly: p.readOnly,
@@ -170,7 +159,7 @@ export function pin(
 }
 export function pinned(p: Project, run: Run) {
   if (!run.repositories?.length || run.profileVersion !== (p.version ?? p.id))
-    throw Error('Repository settings changed. Start a new task.')
+    throw Error('Repository settings changed. Import the change again.')
   const chosen = selectedRepos(
     p,
     run.repositories.map((r) => r.id),
@@ -181,7 +170,6 @@ export function pinned(p: Project, run: Run) {
       repo.id !== rev.id ||
       repo.key !== rev.key ||
       !!repo.readOnly !== rev.readOnly ||
-      repo.repository ||
       (rev.readOnly && rev.candidate)
     )
       throw Error('Invalid repository scope.')
@@ -193,67 +181,6 @@ export function combinedDiff(pins: Revision[]) {
     .filter((r) => r.candidate)
     .map((r) => 'Repository · ' + r.key + ' (' + r.branch + ')\n' + r.diff)
     .join('\n\n')
-}
-type SourceRow = {
-  repo: Repository & { key: string }
-  editable: Record<string, string>
-  guidance: unknown
-  readOnly?: Record<string, string>
-}
-// Pick whole files round-robin so one large repository cannot consume the
-// entire request. A named file, including the discovery evidence, goes first.
-function bounded(groups: Record<string, string>[], goal: string, remaining: number) {
-  const named = new Set(
-    goal.match(/[a-zA-Z0-9_./-]+/g)?.map((s) => s.replace(/^\.\//, '').replace(/\.$/, '')),
-  )
-  const queues = groups.map((group) => Object.entries(group))
-  const items: [string, string][] = []
-  for (let i = 0; queues.some((q) => i < q.length); i++)
-    for (const q of queues) if (q[i]) items.push(q[i])
-  const selected: Record<string, string> = {}
-  for (const [path, body] of items.sort(
-    ([a], [b]) => Number(named.has(b)) - Number(named.has(a)),
-  )) {
-    const size = JSON.stringify({ [path]: body }).length
-    if (size > remaining) {
-      if (named.has(path))
-        throw Error('Named files exceed the combined source budget. Narrow this request.')
-      continue
-    }
-    remaining -= size
-    selected[path] = body
-  }
-  return selected
-}
-export function localQuery(key: string, goal: string) {
-  return (
-    goal +
-    ' ' +
-    (goal.match(/[a-zA-Z0-9_./-]+/g) ?? [])
-      .filter((s) => s.startsWith(key + '/'))
-      .map((s) => s.slice(key.length + 1))
-      .join(' ')
-  )
-}
-export function discoveryInputs(rows: SourceRow[], goal: string) {
-  const editable: Record<string, string>[] = [],
-    read: Record<string, string>[] = [],
-    guides: Record<string, unknown> = Object.create(null)
-  for (const { repo, editable: source, guidance, readOnly } of rows) {
-    guides[repo.key] = {
-      guidance,
-      instructions: repo.instructions,
-      entry: repo.entry,
-      runner: repo.runner,
-    }
-    const qualify = (group: Record<string, string>) =>
-      Object.fromEntries(Object.entries(group).map(([file, text]) => [repo.key + '/' + file, text]))
-    ;(repo.readOnly ? read : editable).push(qualify(source))
-    if (readOnly) read.push(qualify(readOnly))
-  }
-  const files = bounded(editable, goal, 90000)
-  if (!Object.keys(files).length) throw Error('No editable source fits the combined request.')
-  return { files, references: bounded(read, goal, 48000), guides }
 }
 export function branchStatus(run: Run, heads: Revision[]) {
   const changed: string[] = []

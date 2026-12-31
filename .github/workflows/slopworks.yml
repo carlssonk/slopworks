@@ -35,8 +35,6 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           bwrap --unshare-all --ro-bind / / true
           pnpm exec playwright install --with-deps chromium
-      - if: inputs.role == 'build' && vars.SLOPWORKS_BUILDER == ''
-        run: npm install --global @openai/codex@0.180.0
       - run: pnpm exec tsx cloud/remote.ts
         env:
           JOB_ID: ${{ inputs.job }}
@@ -46,6 +44,3 @@ jobs:
           ACCESS_CLIENT_SECRET: ${{ secrets.ACCESS_CLIENT_SECRET }}
           RUNNER_SECRET: ${{ secrets.RUNNER_SECRET }}
           PROJECT_TOKEN: ${{ secrets.PROJECT_TOKEN }}
-          SLOPWORKS_BUILDER: ${{ vars.SLOPWORKS_BUILDER }}
-          SLOPWORKS_BUILDER_KEY: ${{ secrets.SLOPWORKS_BUILDER_KEY }}
-          CODEX_API_KEY: ${{ secrets.CODEX_API_KEY }}

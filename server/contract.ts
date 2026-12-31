@@ -1,6 +1,4 @@
 import { z } from 'zod'
-import { goalLimit } from '../src/model.ts'
-export const objectiveGoal = z.string().trim().min(1).max(goalLimit)
 export const pathRule = z
   .string()
   .max(320)
@@ -59,26 +57,10 @@ const runner = z.discriminatedUnion('kind', [
     steps,
   }),
 ])
-export const direction = z
-  .array(
-    z
-      .string()
-      .trim()
-      .min(1)
-      .max(400)
-      .regex(/^[^\p{Cc}]+$/u),
-  )
-  .refine((items) => items.join('\n').length <= 2000, 'Use up to 2,000 characters per list.')
 const shape = z
   .object({
-    wildcard: z.strictObject({ principles: direction, goals: direction }).optional(),
-    agentChecks: z.boolean().optional(),
-    shareRuntime: z.boolean().optional(),
-    contextFiles: z.array(pathRule).max(64).optional(),
     repository: z.boolean().optional(),
     name: z.string().trim().min(1).max(64),
-    instructions: z.string().trim().max(4000).default(''),
-    guidance: z.array(pathRule).max(3).default([]),
     entry: pathRule,
     editable: z
       .array(pathRule)
@@ -90,7 +72,7 @@ const shape = z
 export const contract = shape
   .refine(
     (p) => (p.repository ? p.editable.length === 0 : p.editable.length > 0),
-    'Choose editable files or enable repository access.',
+    'Choose files to release or allow eligible repository files.',
   )
   .refine(
     (p) => p.runner || p.editable.every((file) => /\.(css|html)$/.test(file)),
@@ -123,7 +105,4 @@ export const connection = z.strictObject({
     .optional(),
 })
 export const inspection = connection.pick({ path: true }).extend({ entry: pathRule.optional() })
-export const settings = connection
-  .required({ profile: true, base: true })
-  .omit({ path: true })
-  .extend({ taskLimit: z.number().int().min(1).max(5).optional() })
+export const settings = connection.required({ profile: true, base: true }).omit({ path: true })

@@ -1,475 +1,338 @@
-// Portable task policy. Adapters resolve immutable Git pins, select a builder,
-// persist the returned task and dispatch work. Never start I/O from this module.
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { z } from 'zod'
 import {
-  atReviewLimit,
-  blocksDecision,
+  agentNames,
   busy,
-  canSubmit,
-  viewsFor,
-  type Project,
+  repoNames,
+  taskBusy,
+  type Agent,
   type Run,
-  type State,
-  type Target,
-  openAnswer,
+  type Task,
+  type TaskMessage,
 } from '../src/model.ts'
-import { hasMedia, hasVideo } from '../src/verification.ts'
-import { effortRisk, type EffortMode } from '../src/effort.ts'
-import { layered, layerNames, withRequired } from '../src/layers.ts'
-import { objectiveGoal } from './contract.ts'
-import { evidence } from './planning.ts'
-import { branchStatus, pendingPublication, selection } from './links.ts'
-import { afterApproval, checkDependency, dependencies, refreshFailure } from './review-queue.ts'
-import { ownerProof, pinProof, rememberCheck } from './proof.ts'
-import { pinPreferences } from './preferences.ts'
-import { pinMemory } from './memory.ts'
-import { pinVisualRepair } from './visual.ts'
-import { retryContext } from './retry.ts'
-import type { RetryEdit } from './decision.ts'
-import type { promotion } from './backlog.ts'
+import { progress } from '../src/autopilot.ts'
+import { installedAgents, type AgentBinaries } from './agent.ts'
+import { decision } from './decision.ts'
+import { errorText } from './reviews.ts'
+import { buildTurn, target } from './task-turn.ts'
+import type { Store } from './store.ts'
 
-export const directRequest = z.strictObject({
-  project: z.string(),
-  submissionId: z.uuid().optional(),
-  waitFor: z.uuid().optional(),
-  repositories: selection,
-  version: z.string().optional(),
-  defect: z.boolean().optional(),
-  proof: ownerProof.optional(),
-  screenshot: z.string().uuid().optional(),
-  // The planning chat this task continues. Local tasks only.
-  conversation: z.uuid().optional(),
-  evidence: evidence.optional(),
-  effort: z.enum(['auto', 'standard', 'high']).optional(),
-  layers: z.array(z.enum(layerNames)).max(layerNames.length).optional(),
-  recommendedHigh: z.boolean().optional(),
-  contextPin: z
-    .strictObject({ base: z.string().regex(/^[a-f0-9]{40}$/), version: z.string() })
+const text = z.string().trim().min(1).max(4000)
+const requestId = z.uuid().optional()
+const start = z.strictObject({
+  requestId,
+  project: z.string().min(1),
+  repository: z.string().min(1).optional(),
+  agent: z.enum(['codex', 'claude']),
+  text,
+  review: z.uuid().optional(),
+  region: decision.shape.region,
+  moment: decision.shape.moment,
+  image: z
+    .string()
+    .max(5_000_000)
+    .regex(/^data:image\/png;base64,[A-Za-z0-9+/]+=*$/)
     .optional(),
-  goal: objectiveGoal,
-  criteria: z.string().trim().max(120).default(''),
+  autopilot: z
+    .strictObject({
+      limit: z.number().int().positive().optional(),
+      until: z.number().int().positive().optional(),
+      continuous: z.boolean().optional(),
+    })
+    .optional(),
 })
+const update = z.discriminatedUnion('action', [
+  z.strictObject({ action: z.literal('reply'), text, requestId }),
+  z.strictObject({ action: z.literal('retry') }),
+  z.strictObject({ action: z.literal('stop') }),
+])
+export type Alert = { kind: 'review' | 'question' | 'answer' | 'failure'; id: string }
 
-export function directTask(value: unknown) {
-  return directRequest.parse(value)
+function add(t: Task, role: TaskMessage['role'], text: string, extra?: Partial<TaskMessage>) {
+  t.updated = Date.now()
+  t.messages.push({ role, text, time: t.updated, ...extra })
 }
 
-export const extrasRequest = z.strictObject({
-  extras: z.array(z.enum(layerNames)).max(layerNames.length),
-})
-// The defaults only fill in the form. Every task still states its own extras.
-export function saveExtras(p: Project, value: unknown) {
-  const extras = withRequired(extrasRequest.parse(value).extras)
-  p.extras = extras.length ? extras : undefined
-}
-
-export function submitted(state: State, project: string, id?: string) {
-  return id
-    ? state.runs.find((run) => run.project === project && run.submissionId === id)
-    : undefined
-}
-
-export type TaskOptions = Omit<
-  z.infer<typeof directRequest>,
-  'project' | 'goal' | 'criteria' | 'repositories'
-> & {
-  parent?: Run
-  feedback?: string
-  after?: string
-  scheduledSession?: string
-  autonomous?: {
-    session: string
-    requirements: NonNullable<Run['requirements']>
-    preferences: boolean
+export class Tasks {
+  private active = new Map<string, AbortController>()
+  private running = new Set<Promise<void>>()
+  private suggestions = new Map<string, string[]>()
+  private deadlines = new Map<string, ReturnType<typeof setTimeout>>()
+  constructor(
+    private store: Store,
+    private binaries: AgentBinaries = installedAgents(),
+    private notify: (alert: Alert) => void = () => {},
+  ) {
+    store.onReview = (run, event) => {
+      if (event === 'verified' || event === 'cancel') this.verified(run)
+      this.reconcile()
+    }
+    for (const t of this.all) {
+      if (taskBusy(t))
+        this.fail(t, 'Slopworks restarted during this task. Retry to start a fresh copy.')
+      else if (t.status === 'question') this.deadline(t)
+    }
+    this.reconcile()
   }
-  proposed?: ReturnType<typeof promotion>
-  visualRepair?: Run['visualRepair']
-  rerecord?: boolean
-  refresh?: boolean
-  retry?: { run: Run; edit?: RetryEdit }
-  reply?: { run: Run; text: string }
-  region?: Run['region']
-  moment?: Run['moment']
-}
-export type TaskInput = TaskOptions & Pick<Run, 'goal' | 'criteria'>
-export type TaskBase = Pick<Run, 'base' | 'branch' | 'repositories'>
-export type Connection = {
-  provider: Run['provider']
-  target?: Target
-  planner: boolean
-  workspace?: import('./capabilities.ts').Capabilities['workspace']
-}
-
-export function assertScope(p: Project, previous?: Run, version?: string) {
-  if (version && version !== (p.version ?? p.id))
-    throw Error('Project settings changed. Reopen this task.')
-  if (
-    previous &&
-    (p.linked?.length || previous.repositories) &&
-    previous.profileVersion !== (p.version ?? p.id)
-  )
-    throw Error('Repository permissions have changed. Start a new task.')
-}
-
-// Explore, Autopilot and promoted ideas are workflows the owner chose. A Direct
-// task starts with nothing added. Replays keep the choices of the original.
-function taskLayers(input: TaskInput, sample: boolean, previous?: Run) {
-  if (sample || input.autonomous || input.proposed) return
-  const replay =
-    (input.retry && !input.retry.edit) ||
-    input.reply ||
-    input.refresh ||
-    input.rerecord ||
-    input.visualRepair
-  const layers = input.layers ?? (replay ? previous?.layers : (previous?.layers ?? []))
-  // Recording a demo needs a plan. So does reproducing a defect, unless the
-  // owner already described the interaction to check.
-  return layers && withRequired(layers, !!input.rerecord || (input.defect === true && !input.proof))
-}
-
-export function createTask(
-  state: State,
-  p: Project,
-  pin: TaskBase,
-  connection: Connection,
-  input: TaskInput,
-): Run {
-  const { base, branch, repositories } = pin
-  const {
-    goal,
-    criteria,
-    parent,
-    feedback,
-    retry,
-    reply,
-    autonomous,
-    scheduledSession,
-    waitFor,
-    contextPin,
-    screenshot,
-    proof,
-    region,
-    moment,
-    proposed,
-    visualRepair,
-    refresh,
-    rerecord,
-  } = input
-  const project = p.id
-  const previous = retry?.run ?? reply?.run ?? parent
-  const sample = connection.provider === 'Sample'
-  assertScope(p, previous, input.version)
-  if (repositories && (rerecord || visualRepair || screenshot || proof))
-    throw Error('This action requires a single repository.')
-  if (contextPin && (base !== contextPin.base || (p.version ?? p.id) !== contextPin.version))
-    throw Error('Project changed. Refresh the project context.')
-  if (waitFor && (screenshot || contextPin))
-    throw Error('Screenshots and version-specific context require an independent task.')
-  const context = retry
-    ? retryContext(state.runs, retry.run, p, base, branch, retry.edit, repositories)
-    : undefined
-  if (
-    retry &&
-    !retry.edit &&
-    !refresh &&
-    !rerecord &&
-    retry.run.provider !== 'Sample' &&
-    (retry.run.provider !== connection.provider ||
-      retry.run.target?.machine !== connection.target?.machine)
-  )
-    throw Error('Builder changed. Use Edit & retry with the current builder.')
-  if (
-    !canSubmit(state, p) ||
-    ((parent || retry || autonomous || scheduledSession || proposed) &&
-      state.runs.some((r) => r.project === project && busy(r) && !r.waitFor))
-  )
-    throw Error('This project is busy. Finish its current run first.')
-  if (atReviewLimit(state, project, parent?.id))
-    throw Error('Finish an open review for this project first.')
-  if (parent) {
-    if (parent.project !== project || parent.status !== 'review' || parent.branch !== branch)
-      throw Error('Review no longer current. Start a fresh task.')
-    const status = repositories && branchStatus(parent, repositories)
-    if (status?.applied) throw Error('Finish publication before changing this review.')
-    const changed = status ? !!status.changed.length : base !== parent.base
-    if (
-      refresh &&
-      (!parent.checks?.length ||
-        !parent.candidate ||
-        !changed ||
-        (!status && base === parent.candidate) ||
-        region ||
-        moment)
-    )
-      throw Error('No branch update is available for this review.')
-    if (!refresh && changed) throw Error('Branch changed. Open Approve to update this review.')
-    if (
-      rerecord &&
-      (!parent.checks?.length ||
-        !parent.candidate ||
-        p.runner?.kind !== 'browser' ||
-        refresh ||
-        region ||
-        moment)
-    )
-      throw Error('Cannot record this revision.')
-  } else if (refresh || rerecord || visualRepair) throw Error('Missing original review.')
-  checkSelection(parent, feedback, region, moment)
-  if (
-    screenshot &&
-    (autonomous || scheduledSession || sample || parent || retry || !connection.planner)
-  )
-    throw Error('Screenshots require a new Direct task.')
-
-  const run: Run = {
-    id: crypto.randomUUID(),
-    submissionId: input.submissionId,
-    time: Date.now(),
-    project,
-    branch,
-    base,
-    repositories,
-    profileVersion: p.version ?? p.id,
-    status: 'queued',
-    timeout: state.timeout,
-    waitFor,
-    afterApproval: input.after,
-    dependsOn: dependencies(state, project, branch, base),
-    goal,
-    criteria,
-    feedback,
-    region,
-    moment,
-    refresh,
-    rerecord,
-    visualRepair,
-    parent: parent?.id,
-    revision: parent ? parent.revision + 1 : 1,
-    provider: (refresh || rerecord) && parent ? parent.provider : connection.provider,
-    target: refresh ? undefined : connection.target,
-    recording: p.runner
-      ? { kind: p.runner.kind, seed: p.runner.kind === 'game' ? p.runner.seed : undefined }
-      : undefined,
-    requirements: visualRepair ? parent?.feature?.requirements : undefined,
-    ...proposed,
-    ...context,
-    ...(reply && replyContext(state.runs, reply.run, reply.text)),
-    layers: taskLayers(input, sample, previous),
+  get agents() {
+    return (Object.keys(agentNames) as Agent[]).filter((a) => this.binaries[a])
   }
-  if (p.repository) {
-    if (!refresh && !rerecord && run.resume !== 'verification' && connection.workspace === 'files')
-      throw Error(
-        'This project requires repository access. Select Codex or Claude Code with a native checkout, or update your paired runner.',
+  private get all() {
+    return this.store.state.tasks ?? []
+  }
+  private pilot(t: Task) {
+    const p = this.store.state.autopilots?.find((p) => p.id === t.autopilot)
+    return p && progress(this.store.state, p)
+  }
+  private endPilot(t: Task, reason: string) {
+    const pilot = this.pilot(t)
+    if (pilot && !pilot.reason) this.store.autopilot({ action: 'stop', id: pilot.id, reason })
+    clearTimeout(this.deadlines.get(t.id))
+    this.deadlines.delete(t.id)
+    this.suggestions.delete(t.id)
+  }
+  private deadline(t: Task) {
+    const pilot = this.pilot(t)
+    if (!pilot?.until || pilot.reason || this.deadlines.has(t.id)) return
+    const timeout = setTimeout(
+      () => {
+        this.deadlines.delete(t.id)
+        this.reconcile()
+        this.deadline(t)
+      },
+      Math.min(pilot.until - Date.now(), 2_147_483_647),
+    )
+    timeout.unref()
+    this.deadlines.set(t.id, timeout)
+  }
+  reconcile() {
+    for (const t of this.all) {
+      if (!t.autopilot || (t.status !== 'working' && t.status !== 'question')) continue
+      const reason = this.pilot(t)?.reason
+      if (reason) this.stop(t, reason)
+    }
+  }
+  private check(t: Task) {
+    if (!this.binaries[t.agent])
+      throw Error('Install and sign in to ' + agentNames[t.agent] + ' on the Mac first.')
+    if (taskBusy(t) || this.active.has(t.id)) throw Error('This task is already running.')
+    if (this.all.some((other) => other.project === t.project && taskBusy(other)))
+      throw Error('A task is already running in this project.')
+    if (this.active.size >= 2)
+      throw Error('Two agents are already running. Wait for one to finish.')
+    target(this.store, t, this.pilot(t)?.reason ? undefined : this.pilot(t))
+  }
+
+  start(raw: unknown) {
+    const input = start.parse(raw)
+    // A mobile client may lose the response after starting a paid turn.
+    // Replaying the same request must return the original conversation.
+    if (input.requestId) {
+      const seen = this.all.find(
+        (t) =>
+          t.project === input.project && t.messages.some((m) => m.requestId === input.requestId),
       )
-    run.repository = true
+      if (seen) return seen
+    }
+    const p = this.store.project(input.project)
+    const previous = input.review ? this.store.run(input.review) : undefined
+    if (previous && (previous.project !== p.id || previous.status !== 'review' || input.autopilot))
+      throw Error('Choose an open review in this project.')
+    if (!previous && (input.image || input.region || input.moment))
+      throw Error('Choose a review to mark.')
+    if (input.image && !input.region && !input.moment)
+      throw Error('Select a region or frame first.')
+    const existing =
+      previous?.task && this.all.find((t) => t.id === previous.task && t.review === previous.id)
+    const repo =
+      input.repository ??
+      previous?.repositories?.find((r) => r.candidate)?.id ??
+      repoNames(p).find((r) => !r.readOnly)?.id
+    if (!repo) throw Error('Choose a writable repository.')
+    const task: Task = existing || {
+      id: crypto.randomUUID(),
+      project: p.id,
+      repository: repo,
+      agent: input.agent,
+      title: previous?.goal ?? input.text.slice(0, 512),
+      status: 'answered',
+      updated: Date.now(),
+      messages: [],
+      review: previous?.id,
+    }
+    if (existing && (task.agent !== input.agent || (input.repository && task.repository !== repo)))
+      throw Error('Continue with this review’s original agent and repository.')
+    this.check(task)
+    const { region, moment } = input
+    let attachment: string | undefined
+    if (previous) {
+      decision.parse({ action: 'feedback', reason: input.text, region, moment })
+      if (input.image) {
+        const bytes = Buffer.from(input.image.split(',')[1], 'base64')
+        if (bytes.readUInt32BE(0) !== 0x89504e47 || bytes.readUInt32BE(4) !== 0x0d0a1a0a)
+          throw Error('Choose a PNG screenshot.')
+        attachment = 'feedback-' + crypto.randomUUID() + '.png'
+        writeFileSync(join(this.store.dir, previous.id, attachment), bytes, {
+          flag: 'wx',
+          mode: 0o600,
+        })
+      }
+      this.store.decide(previous.id, { action: 'feedback', reason: input.text, region, moment })
+      previous.task = task.id
+    }
+    if (input.autopilot) {
+      task.autopilot = this.store.autopilot({
+        action: 'start',
+        project: p.id,
+        repository: repo,
+        goal: task.title,
+        ...input.autopilot,
+      }).id
+    } else delete task.autopilot
+    if (!existing) (this.store.state.tasks ??= []).unshift(task)
+    add(task, 'user', input.text, {
+      requestId: input.requestId,
+      review: previous?.id,
+      region,
+      moment,
+      attachment,
+    })
+    this.launch(task)
+    return task
   }
-  if (!refresh && !rerecord && run.resume !== 'verification' && connection.workspace === 'native')
-    run.native = true
-  if (refresh || rerecord) run.native = parent?.native
-  checkDependency(state, run)
-
-  if (!layered(run, 'guidance')) delete run.preferences
-  else if (!autonomous || autonomous.preferences) {
-    pinMemory(
-      state,
-      run,
-      retry && !retry.edit ? retry.run : refresh || rerecord || visualRepair ? parent : undefined,
-    )
-    pinPreferences(state, run)
-  }
-  if (autonomous) {
-    run.autonomy = autonomous.session
-    run.requirements = autonomous.requirements
-    if (run.requirements.some((r) => r.interactive)) run.defect = input.defect
-  } else if (scheduledSession) run.autonomy = scheduledSession
-  else if (!sample && !refresh && p.runner?.kind !== 'cli') {
-    run.reviewer = state.reviewer
-    run.localReviewer = state.localReviewer
-    if (!repositories) pinVisualRepair(state, run)
-  }
-
-  // Never send an old crash report to a new builder or an edited retry.
-  const prior = retry?.edit ? undefined : previous
-  if (!autonomous && !sample) {
-    if (input.evidence) run.evidence = input.evidence
-    else if (prior?.provider === run.provider && prior.target?.machine === run.target?.machine)
-      run.evidence = prior.evidence
-    // An earlier automatic choice belongs to the workflow it was made for.
-    const inherited = run.layers && !previous?.layers ? undefined : previous
-    const policy =
-      input.effort ?? (inherited?.autoEffort ? 'auto' : retry?.edit ? undefined : inherited?.effort)
-    applyEffort(run, policy, input.recommendedHigh ?? prior?.autoEffort?.recommended)
-    if (run.saved && prior?.autoEffort?.replanned && run.autoEffort) run.autoEffort.replanned = true
+  update(id: string, raw: unknown) {
+    const t = this.all.find((item) => item.id === id)
+    if (!t) throw Error('Unknown task.')
+    const input = update.parse(raw)
     if (
-      p.runner?.kind === 'browser' &&
-      (connection.planner || proof?.kind === 'browser' || prior?.proof?.kind === 'browser')
+      input.action === 'reply' &&
+      input.requestId &&
+      t.messages.some((m) => m.requestId === input.requestId)
     )
-      run.defect =
-        input.defect ??
-        (layered(run, 'criteria') || proof || prior?.proof ? prior?.defect : undefined)
-    else if (input.defect) throw Error('Reproduction needs a browser project and a planner.')
-    if (
-      !connection.planner &&
-      (run.layers
-        ? layered(run, 'criteria') || layered(run, 'challenge')
-        : run.autoEffort || run.effort === 'high')
-    )
-      throw Error('Independent review needs a planning connection.')
+      return t
+    if (input.action === 'stop') {
+      if (!taskBusy(t) && t.status !== 'question') throw Error('This task already finished.')
+      if (t.pending) this.store.decide(t.pending, { action: 'cancel' })
+      else this.stop(t, 'Stopped by user')
+    } else {
+      if (input.action === 'retry' && t.status !== 'failed' && t.status !== 'stopped')
+        throw Error('There is nothing to retry.')
+      this.check(t)
+      if (this.pilot(t)?.reason) delete t.autopilot
+      if (input.action === 'reply') add(t, 'user', input.text, { requestId: input.requestId })
+      else add(t, 'system', 'Retrying the last request.')
+      this.launch(t)
+    }
+    return t
   }
-  pinProof(p, run, proof ?? prior?.proof)
-  return run
-}
-
-function applyEffort(run: Run, policy: EffortMode | undefined, recommended?: boolean) {
-  if (policy === 'auto' && !run.refresh && !run.rerecord) {
-    const risk = effortRisk([run.goal, run.criteria, run.feedback].join('\n'), recommended)
-    run.autoEffort = { risk, recommended }
-    run.effort = risk || run.repaired ? 'high' : 'standard'
-  } else if (policy !== 'auto') run.effort = policy
-}
-
-export function retryInput(run: Run, parent: Run | undefined, edit?: RetryEdit): TaskInput {
-  if (run.autonomy) throw Error('Start a new session or create a Direct task.')
-  return {
-    goal: run.goal,
-    criteria: run.criteria,
-    parent,
-    feedback: run.feedback,
-    region: run.region,
-    moment: run.moment,
-    refresh: run.refresh,
-    rerecord: run.rerecord,
-    retry: { run, edit },
+  private launch(t: Task) {
+    const controller = new AbortController()
+    this.active.set(t.id, controller)
+    t.status = 'working'
+    t.updated = Date.now()
+    this.store.save()
+    this.deadline(t)
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30 * 60_000)])
+    const job = buildTurn(this.store, t, this.binaries[t.agent]!, signal, this.pilot(t))
+      .then(({ turn, review }) => {
+        add(t, 'agent', turn.message)
+        if (review) {
+          // Keep the last delivered review as the conversation's parent until
+          // this candidate passes verification, including across a restart.
+          t.pending = review.id
+          t.status = 'verifying'
+          if (t.autopilot) this.suggestions.set(t.id, turn.suggestions)
+          // Git validation can fail synchronously before the task is linked.
+          if (!busy(review)) this.verified(review)
+        } else {
+          t.status = turn.kind === 'question' ? 'question' : 'answered'
+          if (t.status === 'answered') this.endPilot(t, 'Agent finished without a change')
+          this.notify({ kind: t.status === 'question' ? 'question' : 'answer', id: t.id })
+        }
+        this.store.save()
+      })
+      .catch((error) => {
+        if (!controller.signal.aborted)
+          this.fail(
+            t,
+            signal.aborted ? 'The agent reached the 30 minute turn limit.' : errorText(error),
+          )
+      })
+      .finally(() => {
+        this.active.delete(t.id)
+        this.running.delete(job)
+      })
+    this.running.add(job)
   }
-}
-
-function checkSelection(
-  parent: Run | undefined,
-  feedback?: string,
-  region?: Run['region'],
-  moment?: Run['moment'],
-) {
-  const mark = region ?? moment
-  if (
-    mark &&
-    (!parent?.checks?.length ||
-      !parent.candidate ||
-      !feedback ||
-      !hasMedia(parent) ||
-      !viewsFor(parent.recording?.kind).includes(mark.device) ||
-      (moment && (!hasVideo(parent) || region)))
-  )
-    throw Error('Choose a single screenshot or recording on a verified revision.')
-}
-
-// This guard also applies to dismiss, cancel and retry, which do not create a revision.
-export function checkFeedback(action: string, region?: Run['region'], moment?: Run['moment']) {
-  if ((region || moment) && action !== 'redirect')
-    throw Error('Only redirects can include a selection.')
-}
-
-export function revisionInput(
-  parent: Run,
-  action: 'redirect' | 'refresh' | 'rerecord',
-  reason: string,
-  region?: Run['region'],
-  moment?: Run['moment'],
-): TaskInput {
-  if (action === 'redirect' && !reason) throw Error('A reason is required.')
-  return {
-    parent,
-    goal: parent.goal,
-    criteria: parent.criteria,
-    region,
-    moment,
-    feedback: action === 'redirect' ? reason : action === 'rerecord' ? parent.feedback : undefined,
-    refresh: action === 'refresh',
-    rerecord: action === 'rerecord',
+  private verified(run: Run) {
+    const t = this.all.find((t) => t.pending === run.id && t.status === 'verifying')
+    if (run.status === 'review') {
+      this.notify({ kind: 'review', id: run.id })
+      // A revision can also come from the user's terminal. Keep its link
+      // in the same conversation without starting another agent turn.
+      if (!t && !run.task && run.parent) {
+        const previous = this.all.find((item) => item.review === run.parent && !taskBusy(item))
+        if (previous) {
+          run.task = previous.id
+          previous.review = run.id
+          previous.status = 'review'
+          add(previous, 'system', 'Ready for review', { review: run.id })
+          this.store.save()
+        }
+      }
+    }
+    if (!t) return
+    if (run.status !== 'review') {
+      if (run.status === 'cancelled') this.stop(t, 'Verification cancelled')
+      else this.fail(t, run.error || 'Verification failed.')
+      return
+    }
+    delete t.pending
+    t.review = run.id
+    t.status = 'review'
+    add(t, 'system', 'Ready for review', { review: run.id })
+    const suggestions = this.suggestions.get(t.id)
+    this.suggestions.delete(t.id)
+    try {
+      const current = this.pilot(t)
+      if (current) {
+        if (!current.reason && suggestions?.length) {
+          const next = this.store.autopilot({ action: 'next', review: run.id, suggestions })
+          if (next.phase === 'build' && next.task) {
+            add(t, 'system', 'Next change · ' + next.task)
+            this.launch(t)
+            return
+          }
+        }
+        const reason = this.pilot(t)?.reason ?? 'No further changes suggested'
+        this.endPilot(t, reason)
+        add(t, 'system', reason)
+      }
+      this.store.save()
+    } catch (error) {
+      this.fail(t, errorText(error))
+    }
   }
-}
-
-export function checkReview(state: State, run: Run, action: string, saveCheck?: boolean) {
-  if (
-    run.status !== 'review' ||
-    state.runs.some((r) => r.project === run.project && blocksDecision(r, action))
-  )
-    throw Error('This review is not available.')
-  if (pendingPublication(run) && action !== 'approve')
-    throw Error('Finish publishing this partially applied linked review first.')
-  if (run.repositories && (saveCheck || action === 'rerecord'))
-    throw Error('This action is unavailable for a linked review.')
-}
-export function recordReviewTime(run: Run, reviewMs?: number) {
-  if (reviewMs) run.reviewMs = (run.reviewMs ?? 0) + reviewMs
-}
-
-function completeAttempt(run: Run) {
-  delete run.phase
-  delete run.repairReason
-  if (run.status !== 'failed' && run.status !== 'answered' && !run.requirements?.[0]?.manual)
-    delete run.requirements
-  run.endedAt = Date.now()
-}
-
-export function interrupted(
-  state: State,
-  run: Run,
-  status: 'failed' | 'cancelled',
-  message: string,
-) {
-  run.status = status
-  run.error = message
-  completeAttempt(run)
-  refreshFailure(state, run)
-}
-
-// The run ended with a message for the owner instead of a change.
-export function answered(run: Run, answer: string) {
-  run.status = 'answered'
-  run.answer = answer
-  completeAttempt(run)
-}
-
-function replyContext(runs: Run[], run: Run, reply: string) {
-  if (!openAnswer(run, runs)) throw Error('This question is no longer open.')
-  return {
-    replyTo: run.id,
-    discussion: [...(run.discussion ?? []), { answer: run.answer ?? '', reply }],
-    requirements: run.requirements,
-    resume: run.requirements ? ('build' as const) : undefined,
+  private fail(t: Task, reason: string) {
+    this.endPilot(t, 'Task interrupted')
+    delete t.pending
+    t.status = 'failed'
+    add(t, 'system', reason)
+    this.store.save()
+    this.notify({ kind: 'failure', id: t.id })
   }
-}
-
-export function replyInput(run: Run, parent: Run | undefined, text: string): TaskInput {
-  if (!text) throw Error('Write a reply first.')
-  return {
-    goal: run.goal,
-    criteria: run.criteria,
-    parent,
-    feedback: run.feedback,
-    region: run.region,
-    moment: run.moment,
-    reply: { run, text },
+  private stop(t: Task, reason: string) {
+    this.endPilot(t, reason)
+    this.active.get(t.id)?.abort()
+    delete t.pending
+    t.status = 'stopped'
+    add(t, 'system', reason)
+    this.store.save()
   }
-}
-
-export function delivered(run: Run, parent?: Run) {
-  if (parent) parent.status = 'revised'
-  run.status = 'review'
-  completeAttempt(run)
-  run.delivered = run.endedAt
-}
-export function rejectReview(run: Run, reason: string) {
-  if (!reason) throw Error('A reason is required.')
-  run.status = 'rejected'
-  run.reason = reason
-  run.decided = Date.now()
-}
-export function approved(state: State, p: Project, run: Run, saved = run.saveRegression) {
-  run.status = 'approved'
-  run.decided = Date.now()
-  if (saved) rememberCheck(state, p, saved)
-  delete run.saveRegression
-  delete run.error
-  afterApproval(state, run)
+  shutdown() {
+    for (const c of this.active.values()) c.abort()
+    for (const timer of this.deadlines.values()) clearTimeout(timer)
+    return Promise.allSettled(this.running).then(() => {})
+  }
 }

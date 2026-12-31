@@ -1,4 +1,3 @@
-import { fullWorkflow } from './layers.ts'
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import {
@@ -18,8 +17,16 @@ import { serve } from '@hono/node-server'
 import { chromium } from 'playwright'
 import { api } from '../server/api.ts'
 import { Store } from '../server/store.ts'
-import { example } from '../server/examples.ts'
-import { blob, git, snapshot, inspect, connect, checkSnapshotCapacity } from '../server/git.ts'
+import { example, reviewExample } from '../server/examples.ts'
+import {
+  blob,
+  git,
+  validateProject,
+  snapshot,
+  inspect,
+  connect,
+  checkSnapshotCapacity,
+} from '../server/git.ts'
 import { runScenario } from '../server/providers/browser.ts'
 import { execute, inSnapshot } from '../server/workspace.ts'
 import { viewsFor, views, type Run } from '../src/model.ts'
@@ -83,7 +90,7 @@ test('streamed snapshots preserve binary, empty and executable files and handle 
 
 test('CLI checks and output are captured from pinned copies, failures preserve the review', async (t) => {
   const dir = temporary(t)
-  const store = new Store(dir, async () => ({ 'report.mjs': 'process.exit(4)' }))
+  const store = new Store(dir)
   const run = await example(store, 'cli')
   evidence(store, run)
   const project = store.project(run.project)
@@ -111,17 +118,14 @@ test('CLI checks and output are captured from pinned copies, failures preserve t
   assert.ok(!existsSync(join(project.path, 'generated.mjs')))
   assert.throws(
     () =>
-      store.decide(run.id, 'redirect', 'x', { device: 'desktop', x: 0, y: 0, width: 5, height: 5 }),
-    /verified revision/,
+      store.decide(run.id, {
+        action: 'feedback',
+        reason: 'x',
+        region: { device: 'desktop', x: 0, y: 0, width: 5, height: 5 },
+      }),
+    /unavailable/,
   )
-  const retry = fullWorkflow(
-    store.start(run.project, run.goal, run.criteria, run.id, 'Break the command'),
-  )
-  await store.execute(retry)
-  assert.equal(retry.status, 'failed')
-  assert.match(retry.error!, /exited with 4/)
-  assert.equal(run.status, 'review')
-  store.decide(run.id, 'approve', '')
+  store.decide(run.id, { action: 'approve' })
   assert.equal(git(project.path, 'rev-parse', 'HEAD'), run.candidate)
   const config = join(project.path, 'report.mjs')
   const { base, profile } = inspect(project.path)
@@ -153,7 +157,11 @@ test('CLI checks and output are captured from pinned copies, failures preserve t
     '-m',
     'Rename entry',
   )
-  assert.throws(() => store.start(run.project, 'Stale command', ''), /Missing or unsupported/)
+
+  assert.throws(
+    () => validateProject(changed, git(project.path, 'rev-parse', 'HEAD')),
+    /Missing or unsupported/,
+  )
   symlinkSync(config, join(project.path, 'link'))
   git(project.path, 'add', 'link')
   git(
@@ -197,29 +205,28 @@ test('command limits, cancellation and writes stay inside the scratch directory'
   await assert.rejects(pending, /stopped/)
 })
 
-test('browser scenario covers both devices and rejects a broken interaction', async (t) => {
-  const store = new Store(temporary(t), async () => ({
-    'index.html': '<h1>Broken</h1><script>throw new Error("failed")</script>',
-  }))
+test('browser scenario covers both devices and flags a broken interaction', async (t) => {
+  const store = new Store(temporary(t))
   const run = await example(store, 'browser')
   evidence(store, run)
-  const next = fullWorkflow(store.start(run.project, run.goal, '', run.id, 'Break the form'))
-  await store.execute(next)
-  assert.equal(next.status, 'failed')
-  assert.match(next.error!, /step 1 failed|Browser error/)
+
+  const p = store.project(run.project)
+  const next = await reviewExample(
+    store,
+    p,
+    run.goal,
+    '',
+    'index.html',
+    '<h1>Broken</h1><script>throw new Error("failed")</script>',
+  )
+  assert.ok(next.verification?.observations.some((row) => row.after?.status === 'failed'))
   assert.equal(run.status, 'review')
 })
 
-test('game review serves seekable recordings for each player and redirects a marked guest frame', async (t) => {
+test('game review serves seekable recordings for each player and exports a marked guest frame', async (t) => {
   const dir = temporary(t)
-  let attached: Buffer | undefined
-  const store = new Store(dir, async (p, _run, start, _signal, image) => {
-    attached = readFileSync(image!)
-    return {
-      'style.css':
-        blob(p.path, start, 'style.css').toString() + '\n#board.online .beacon{background:#ff99ee}',
-    }
-  })
+
+  const store = new Store(dir)
   const run = await example(store, 'game')
   evidence(store, run)
   assert.equal(run.recording?.seed, 517)
@@ -267,24 +274,20 @@ test('game review serves seekable recordings for each player and redirects a mar
       document.querySelector('video')?.currentTime === 1 &&
       !document.querySelector('video')!.seeking,
   )
-  await click('Redirect')
+  await click('Feedback')
   await page.getByText(/Pause to attach a frame · 1.00s/).waitFor()
   await click('Attach frame')
   await page.getByRole('textbox').fill('Use pink here')
-  await click('Start revision')
-  // The feedback box also holds this text until the dialog closes.
-  await page.getByRole('dialog').waitFor({ state: 'detached' })
-  await page.getByText('Use pink here', { exact: true }).waitFor()
-  const revision = store.state.runs[0]
-  assert.deepEqual(revision.moment, { device: 'guest', seconds: 1 })
-  assert.equal(revision.parent, run.id)
+
+  await click('Save feedback')
+  const download = page.getByRole('link', { name: 'Download PNG' })
+  await download.waitFor()
+  const attached = Buffer.from((await download.getAttribute('href'))!.split(',')[1], 'base64')
+  assert.deepEqual(store.run(run.id).changeRequest?.moment, { device: 'guest', seconds: 1 })
+  assert.equal(store.state.runs.length, 1)
+  assert.equal(store.run(run.id).status, 'review')
   assert.equal(attached?.readUInt32BE(16), 1280)
   assert.equal(attached?.readUInt32BE(20), 580)
-  await click('View full description')
-  assert.equal(
-    await page.locator('dialog video').getAttribute('src'),
-    '/api/media/' + run.id + '/guest-after.webm',
-  )
 })
 
 test('the game must report the configured seed and role in both views', async (t) => {

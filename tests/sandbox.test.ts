@@ -32,7 +32,7 @@ test('The job image source selection can load the runner without the frontend ch
   assert.match(result.stderr, /Error: Missing JOB_ROLE/)
 })
 
-test('Cloudflare dispatch scopes GitHub App access and isolates model and publisher credentials', async (t) => {
+test('Cloudflare dispatch scopes GitHub App access and separates verification and publisher credentials', async (t) => {
   const { privateKey, publicKey } = await generateKeyPair('RS256', { extractable: true })
   const original = globalThis.fetch
   t.after(() => {
@@ -62,7 +62,7 @@ test('Cloudflare dispatch scopes GitHub App access and isolates model and publis
   const env: GitHubConfig = {
     GITHUB_APP_ID: '42',
     GITHUB_APP_KEY: await exportPKCS8(privateKey),
-    CODEX_API_KEY: 'managed',
+
     ACCESS_CLIENT_ID: 'id',
     ACCESS_CLIENT_SECRET: 'access',
     SLOPWORKS_URL: 'https://demo.example.com',
@@ -91,10 +91,10 @@ test('Cloudflare dispatch scopes GitHub App access and isolates model and publis
     claimed: false,
     deadline: Date.now() + 10000,
   }
-  await assert.rejects(source.dispatch(job, 'other/project', true, 'token'), /installation.*404/)
-  await source.dispatch(job, 'test/trails', true, 'one')
-  await source.dispatch({ ...job, role: 'publish' }, 'test/trails', false, 'two')
-  await source.dispatch(job, 'test/trails', false, 'three')
+  await assert.rejects(source.dispatch(job, 'other/project', 'token'), /installation.*404/)
+  await source.dispatch(job, 'test/trails', 'one')
+  await source.dispatch({ ...job, role: 'publish' }, 'test/trails', 'two')
+  await source.dispatch(job, 'test/trails', 'three')
   assert.deepEqual(
     launched.map((e) => e.PROJECT_TOKEN),
     ['repo-read', 'repo-write', 'repo-read'],
@@ -105,7 +105,7 @@ test('Cloudflare dispatch scopes GitHub App access and isolates model and publis
   )
   assert.deepEqual(
     launched.map((e) => e.CODEX_API_KEY),
-    [undefined, undefined, 'managed'],
+    [undefined, undefined, undefined],
   )
   assert.ok(launched.every((e) => !e.GITHUB_APP_KEY))
   assert.equal(alarms[0], job.deadline + 30000)
@@ -115,8 +115,8 @@ test('Cloudflare dispatch scopes GitHub App access and isolates model and publis
     { path: 'test/trails', write: false },
     { path: 'test/api', write: true },
   ]
-  await source.dispatch({ ...job, repositories }, 'test/trails', true, 'four')
-  await source.dispatch({ ...job, repositories, role: 'publish' }, 'test/trails', false, 'five')
+  await source.dispatch({ ...job, repositories }, 'test/trails', 'four')
+  await source.dispatch({ ...job, repositories, role: 'publish' }, 'test/trails', 'five')
   assert.deepEqual(JSON.parse(launched[3].PROJECT_TOKENS), {
     'test/trails': 'repo-read',
     'test/api': 'api-read',

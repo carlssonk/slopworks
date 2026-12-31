@@ -1,18 +1,10 @@
 # Slopworks
 
-A visual review feed for coding agents. Compare before-and-after screenshots and recordings, inspect the diff, then approve, redirect or reject the change.
+Send a task to Claude Code or Codex from your phone, or submit a commit from any tool. Compare it with the release branch, ask for changes and approve the exact version you reviewed.
 
-*TikTok for pull requests. Doomscroll your way to production.*
+![Slopworks comparing a proposed change to the Fjord landing page](docs/review.jpg)
 
-![Slopworks reviewing a proposed redesign of the Fjord landing page](docs/review.jpg)
-
-Open **Review evidence** to compare commands, exit codes and output on the pinned commits. Agent claims, observed results and items for human review are separate. Browser captures are optional. A library can use a diff and its existing test command. [How verification works](docs/guide.md#automatic-project-checks).
-
-One project can include a frontend, API and other [linked repositories](docs/guide.md#work-across-repositories). Choose the project once. Each task gets one review with diffs, checks and commits for each changed repository.
-
-**Connect only projects you trust.** [Native builds](docs/guide.md#native-builds) run Claude Code or Codex with command approvals disabled. The agent can use the runner account’s tools, files and network. A disposable checkout keeps task changes separate. Approval governs what Slopworks merges or publishes.
-
-Local and hosted runs share [one task engine](docs/task-engine.md). The same project, request and agent capabilities should produce the same instructions, verification and review options. Local approval fast-forwards your checkout. Hosted approval publishes the reviewed commit to GitHub.
+Slopworks captures matching screenshots and recordings, compares command results and shows the Git diff. Approval fast-forwards a clean local checkout or publishes the exact reviewed commit to GitHub. A changed base requires a new review.
 
 ## Try it locally
 
@@ -21,24 +13,42 @@ Use Node.js 24, pnpm 10 and Git on macOS or Linux.
 ```sh
 pnpm install --frozen-lockfile
 pnpm exec playwright install chromium
+pnpm setup:agents
 pnpm dev
 ```
 
-Open [Slopworks](http://127.0.0.1:4317) and choose **Compare** on the sample review and drag the divider. No API key needed.
+Open [Slopworks](http://127.0.0.1:4317) to try the sample review. No AI account required.
 
-<details>
-<summary>Connect your own project</summary>
+If Slopworks is already running on the same port with the same data directory, `pnpm dev` prints its URL and exits successfully. To pick up code changes, stop the original server and run `pnpm dev` again.
 
-1. [Configure a coding agent](docs/guide.md#choose-a-coding-agent).
-2. Open **Projects → Connect project** and [inspect a trusted repository](docs/guide.md#connect-a-project). No setup files required.
-3. Review the suggested settings and choose **Test setup**. Connect the project, then open **New task → Direct** to start directly or talk through the change with a planning-capable builder.
+## Work from your phone
 
-[Try a scripted crash fix](docs/guide.md#try-a-crash-fix-without-a-provider) or [review two connected changes](docs/guide.md#try-a-complete-session-offline) with a disposable project and no provider calls.
+Open **/mac/** on your Slopworks site and sign in with the owner email. Enter the code from your inbox. Use **+** to send a task to Codex or Claude Code, answer questions, mark a screenshot and approve the result. You can do this from anywhere the phone is online.
 
-Slopworks checks the proposal against the pinned commits. Approving locally fast-forwards the affected branches in the order you chose. Redirecting lets you mark a screenshot or attach a video frame.
+[Connect your Mac once](docs/phone.md#one-time-setup). It runs the coding tools and keeps your local projects, so leave it awake with Slopworks running. Access starts off. The [phone guide](docs/phone.md) also covers temporary QR access, Home Screen notifications and revoking a session.
 
-</details>
+## Receive a change from an agent
 
-Start with [an outcome](docs/guide.md#start-with-an-outcome). In **New task**, choose **Direct** for a specific request, **Explore** to find an improvement toward a goal, or **Autopilot** to let the agent choose what to build. You can [schedule any approach](docs/guide.md#schedule-a-task). Each proposal includes evidence and waits for your approval. [Track what you keep](docs/guide.md#measure-results) over time.
+1. In **Projects → Connect project**, choose a clean Git checkout on your release branch. Check the suggested verification settings. Do this once per project.
+2. Ask your agent to work on a separate branch or worktree. Tell it “When you're done, commit the change, send it to Slopworks and return the review link and any warnings.” **Agent setup** has a copyable prompt for any coding tool.
+3. Open the link or the review feed. Compare the evidence, inspect the diff and give feedback, reject or approve. Local approval leaves pushing and deployment to you.
 
-[User guide](docs/guide.md) · [Milestone evidence](docs/milestone-validation.md) · [Cloud & personal runners](cloud/personal.md) · [Roadmap](PLAN.md) · [MIT license](LICENSE)
+The agent runs one command from its worktree on the same machine.
+
+```sh
+slopworks push --wait
+```
+
+This submits the current clean commit for review. It leaves the Git remote and release branch alone. The optional setup command links the CLI and one shared skill for Codex and Claude Code. See the [guide](docs/guide.md#submit-a-change) for revisions, JSON output, manual submission, hosted projects and uninstall instructions.
+
+## Autopilot
+
+Ask your coding agent to keep going after the first change.
+
+> Use Slopworks Autopilot to add search to the menu. Recommend and build the best follow-ups for that feature. Stop after five changes or one hour, whichever comes first.
+
+The agent submits each change separately. Review and approve the changes in order. Choose **New task → Autopilot** to run from the Mac, or **Agent setup → Autopilot** to copy instructions into an existing agent session. Keep Slopworks running. See [running Autopilot](docs/guide.md#run-autopilot) for deadlines, continuous mode and resuming a session.
+
+**Use only trusted repositories and commits.** Verification can execute project code, including setup and test commands, before approval. A temporary copy keeps verification separate from the checkout. It does not isolate malicious code from the machine.
+
+[Guide](docs/guide.md) · [Review protocol](docs/review-engine.md) · [Hosted setup](cloud/README.md) · [Product principle](PLAN.md) · [MIT license](LICENSE)

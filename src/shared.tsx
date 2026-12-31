@@ -15,24 +15,26 @@ export const labels = {
   answered: 'Replied',
   failed: 'Failed',
 }
-export function IdeaGuidance({ idea }: { idea: import('../server/standing').Idea }) {
-  if (!idea.principleText && !idea.goalText) return null
+export function Brand() {
   return (
-    <div className="grid gap-1">
-      {idea.principleText && (
-        <p>
-          <strong>Design principle</strong> · {idea.principleText}
-        </p>
-      )}
-      {idea.goalText && (
-        <p>
-          <strong>Project goal</strong> · {idea.goalText}
-        </p>
-      )}
+    <div className="brand">
+      <svg
+        viewBox="0 0 36 36"
+        aria-hidden="true"
+        fill="none"
+        strokeWidth="4.3"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        <path d="M5 22V6h16" stroke="#1ad7ce" />
+        <path d="M15 30h16V14" stroke="#ff3059" />
+        <path d="M8 24V9h15M13 27h15V12" stroke="currentColor" />
+        <circle cx="18" cy="18" r="3" fill="currentColor" />
+      </svg>
+      Slopworks
     </div>
   )
 }
-
 export function ago(time: number) {
   const min = Math.floor((Date.now() - time) / 60000)
   if (min < 1) return 'Just now'

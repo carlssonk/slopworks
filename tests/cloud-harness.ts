@@ -1,6 +1,5 @@
-// Local-only stand-ins for Access, GitHub and Codex. The deployed Worker has
+// Local-only stand-ins for Access and GitHub. The deployed Worker has
 // no test login, test endpoints, or alternative authorization path.
-import { planned } from './layers.ts'
 import { Miniflare, convertV4MiniflareOptions, Response as Reply } from 'miniflare'
 import { generateKeyPair, exportJWK, exportPKCS8, SignJWT } from 'jose'
 import { cpSync, mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs'
@@ -8,16 +7,12 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { blob, git } from '../server/git.ts'
 import { examples } from '../server/examples.ts'
-import { read } from '../cloud/database.ts'
-import type { Builder } from '../server/builder.ts'
-import { jobRuns } from '../cloud/schedule.ts'
 import { executeJob } from '../cloud/runner.ts'
 import type { Role } from '../cloud/protocol.ts'
 import type { State } from '../src/model.ts'
 
 export const deployment = '0f0e0d0c-0b0a-4908-8706-050403020100'
-export async function harness(routine = false, app = false, managed = false) {
-  const fires: { id: string; secret: string }[] = []
+export async function harness(app = false) {
   const root = mkdtempSync(join(tmpdir(), 'slopworks-remote-'))
   const repo = join(root, 'repo'),
     remote = join(root, 'remote.git')
@@ -55,9 +50,6 @@ export async function harness(routine = false, app = false, managed = false) {
   const pending: Promise<void>[] = []
   const test = {
     auto: false,
-    fireStatus: 200,
-    fireMetadata: undefined as Record<string, unknown> | undefined,
-    images: 0,
     repositories: ['test/trails', 'test/second', 'test/third'],
   }
   // Miniflare indexes asset names at startup. A later build replaces those
@@ -76,8 +68,6 @@ export async function harness(routine = false, app = false, managed = false) {
       d1Databases: ['DB'],
       r2Buckets: ['MEDIA'],
       bindings: {
-        SLOPWORKS_CONNECTION_KEY: 'fe'.repeat(32),
-        MANAGED_PLANNING: managed ? '1' : '0',
         DEPLOY_ID: deployment,
         ACCESS_TEAM: 'test',
         ACCESS_AUD: 'test',
@@ -95,7 +85,6 @@ export async function harness(routine = false, app = false, managed = false) {
               ),
             }
           : { PROJECTS: test.repositories.join(',') }),
-        ...(routine ? { CLAUDE_ROUTINE_ID: 'trig_Test', CLAUDE_ROUTINE_TOKEN: 'trigger' } : {}),
       },
       assets: {
         directory: assets,
@@ -108,23 +97,6 @@ export async function harness(routine = false, app = false, managed = false) {
         const url = new URL(req.url)
         if (req.url === issuer + '/cdn-cgi/access/certs')
           return Reply.json({ keys: [{ ...jwk, kid: '1' }] })
-        if (
-          url.href === 'https://api.anthropic.com/v1/claude_code/routines/trig_Test/fire' &&
-          req.headers.get('authorization') ===
-            (routine ? 'Bearer trigger' : 'Bearer test-only-credential')
-        ) {
-          if (test.fireStatus !== 200)
-            return new Reply('private provider response', { status: test.fireStatus })
-          const { text } = (await req.json()) as { text: string }
-          fires.push(JSON.parse(text))
-          return Reply.json(
-            test.fireMetadata ?? {
-              type: 'routine_fire',
-              claude_code_session_id: 'session_test' + fires.length,
-              claude_code_session_url: 'https://example.invalid/',
-            },
-          )
-        }
         const repoName = url.pathname.split('/').slice(2, 4).join('/')
         if (app && url.hostname === 'api.github.com') {
           if (url.pathname === '/app/installations') return Reply.json([{ id: 78 }])
@@ -163,8 +135,43 @@ export async function harness(routine = false, app = false, managed = false) {
           return new Reply(null, { status: 403 })
         const remote = remoteFor(repoName)
         if (url.pathname === '/repos/test/trails') return Reply.json({ default_branch: 'main' })
-        if (url.pathname === '/repos/test/trails/commits/main')
-          return Reply.json({ sha: head(repoName) })
+
+        if (url.pathname === '/repos/test/trails/branches')
+          return Reply.json(
+            git(remote, 'for-each-ref', '--format=%(refname:strip=2)', 'refs/heads/')
+              .split('\n')
+              .map((name) => ({ name })),
+          )
+        if (url.pathname.startsWith('/repos/test/trails/git/ref/heads/')) {
+          const ref =
+            'refs/' + decodeURIComponent(url.pathname.slice('/repos/test/trails/git/ref/'.length))
+          try {
+            return Reply.json({
+              ref,
+              object: {
+                type: 'commit',
+                sha: git(remote, 'rev-parse', '--verify', '--end-of-options', ref),
+              },
+            })
+          } catch {
+            return new Reply(null, { status: 404 })
+          }
+        }
+        if (url.pathname.startsWith('/repos/test/trails/commits/')) {
+          try {
+            return Reply.json({
+              sha: git(
+                remote,
+                'rev-parse',
+                '--verify',
+                '--end-of-options',
+                decodeURIComponent(url.pathname.slice('/repos/test/trails/commits/'.length)),
+              ),
+            })
+          } catch {
+            return new Reply(null, { status: 404 })
+          }
+        }
         if (
           url.pathname === '/repos/test/trails/git/trees/' + head(repoName) &&
           url.search === '?recursive=1'
@@ -208,32 +215,15 @@ export async function harness(routine = false, app = false, managed = false) {
       .replaceAll(';', ';\n')
       .trim(),
   )
-  async function work(input = jobs.at(-1)!, builder?: Builder) {
-    const { state } = await read(db)
-    const runId = state.jobs.find((j) => j.id === input.job)?.run
-    const project = jobRuns(state).find((r) => r.id === runId)?.project
-    const path =
-      state.projects.find((p) => p.id === project)?.path ??
-      state.planning?.find((i) => i.run.id === runId)?.setup?.path
+
+  async function work(input = jobs.at(-1)!) {
     return executeJob({
       url,
       secret: secrets[input.role],
       jobId: input.job,
       role: input.role,
-      remote: path ? remoteFor(path) : remote,
+      remote,
       remoteFor,
-      builder:
-        builder ??
-        (async (p, run, start, signal, image) => {
-          signal.throwIfAborted()
-          if (image && readFileSync(image).length) test.images++
-          const { file, addition } = examples.browser
-          return {
-            [file]:
-              blob(p.path, start, file).toString() +
-              (run.parent ? '<style>li:first-child{background:#ffcb98}</style>' : addition),
-          }
-        }),
     })
   }
   async function request(path: string, body?: object) {
@@ -254,15 +244,30 @@ export async function harness(routine = false, app = false, managed = false) {
     return res.json()
   }
   const state = (): Promise<State> => api('state')
+
+  function change(branch = 'feature', html = examples.browser.addition, repoPath = 'test/trails') {
+    git(repo, 'checkout', '-B', branch, 'main')
+    writeFileSync(index, readFileSync(index, 'utf8') + html)
+    git(repo, 'add', '.')
+    git(
+      repo,
+      '-c',
+      'user.name=Test',
+      '-c',
+      'user.email=test@example.com',
+      'commit',
+      '-m',
+      'External change',
+    )
+    git(repo, 'push', remoteFor(repoPath), 'HEAD:refs/heads/' + branch)
+    const commit = git(repo, 'rev-parse', 'HEAD')
+    git(repo, 'checkout', 'main')
+    return commit
+  }
   async function seed() {
-    const project = await api('projects', { path: 'test/trails' })
-    await api('runs', {
-      project: project.id,
-      goal: examples.browser.goal,
-      criteria: examples.browser.criteria,
-      layers: planned,
-      effort: 'auto',
-    })
+    const p = await api('projects', { path: 'test/trails' })
+    change()
+    await api('reviews', { project: p.id, head: 'feature', goal: examples.browser.goal })
     await work()
     return (await state()).runs[0]
   }
@@ -279,7 +284,7 @@ export async function harness(routine = false, app = false, managed = false) {
     remoteFor,
     work,
     jobs,
-    fires,
+    change,
     secrets,
     async wake() {
       const response = await mf.dispatchFetch(
@@ -293,25 +298,5 @@ export async function harness(routine = false, app = false, managed = false) {
     jwt,
     media: await mf.getR2Bucket('MEDIA'),
     db,
-  }
-}
-
-export function proofResponse(prompt: string) {
-  if (prompt.includes('Independently attempt'))
-    return {
-      'verification.json': JSON.stringify([
-        {
-          verdict: 'concern',
-          finding: 'Only visibility was checked.',
-          check: 'Check the newest row manually.',
-        },
-      ]),
-    }
-  return {
-    'verification.json': JSON.stringify(
-      prompt.includes('Before implementation')
-        ? [{ label: 'Newly logged entry is shown', interactive: false }]
-        : [{ test: 1, visible: 'li' }],
-    ),
   }
 }

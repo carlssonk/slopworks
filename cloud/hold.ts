@@ -3,7 +3,7 @@ import type { D1Database } from '@cloudflare/workers-types'
 // A deployment pauses new jobs by writing this record straight to D1. Running
 // jobs continue. The pause expires by itself if the deployment is interrupted.
 export type Hold = { id: string; until: number; ready?: boolean }
-export type Activity = { holder: string | null; jobs: number; reviews: number; tests: number }
+export type Activity = { holder: string | null; jobs: number }
 
 export const held = (hold?: Hold, now = Date.now()) => !!hold && hold.until > now
 
@@ -31,15 +31,11 @@ export const releaseQuery = (id: string) =>
 
 const length = (key: string) =>
   `coalesce((SELECT json_array_length(value) FROM records WHERE key='${key}'),0)`
-export const activityQuery = (now = Date.now()) =>
+export const activityQuery = () =>
   "SELECT (SELECT json_extract(value,'$.id') FROM records WHERE key='deploy') AS holder," +
   "(SELECT count(*) FROM records WHERE key='job' AND value<>'null')+" +
   length('moreJobs') +
-  ' AS jobs,' +
-  length('visualTasks') +
-  ' AS reviews,' +
-  "(SELECT count(*) FROM records WHERE key='claudeProbe' AND json_extract(value,'$.digest') IS NOT NULL " +
-  `AND json_extract(value,'$.deadline')>${Math.round(now)}) AS tests`
+  ' AS jobs'
 
 // The new Worker ends the pause. This confirms that its scheduled handler runs
 // and can write to D1. Wait for `ready`, set once its container image is live.

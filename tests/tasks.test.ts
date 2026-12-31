@@ -1,223 +1,232 @@
-import { test } from 'node:test'
+import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { rmSync } from 'node:fs'
-import { once } from 'node:events'
-import { serve } from '@hono/node-server'
-import { chromium } from 'playwright'
-import { fixture, fix } from './autonomy-fixture.ts'
-import { api } from '../server/api.ts'
-import { git } from '../server/git.ts'
-import { harness } from './cloud-harness.ts'
-import { read } from '../cloud/database.ts'
-import type { Builder } from '../server/builder.ts'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { join } from 'node:path'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { Tasks, type Alert } from '../server/tasks.ts'
+import { Store } from '../server/store.ts'
+import { connect, git } from '../server/git.ts'
+import { setup, commit } from './review-fixture.ts'
+import { mockAgents, waitTask } from './task-fixture.ts'
 
-test('New task shares the prompt across approaches and runs scheduled Direct tasks without discovery', async (t) => {
-  let now = Date.now()
-  const { store, repo, builder, root, p, prompts } = fixture({ now: () => now })
-  t.after(() => rmSync(root, { recursive: true, force: true }))
-  const before = git(repo, 'rev-parse', 'HEAD')
-  const ask = builder.ask!
-  builder.ask = async (...args) => {
-    if (args[0].includes('Before implementation'))
-      return JSON.stringify([{ label: fix.test, interactive: true }])
-    return ask(...args)
-  }
-  let port = 0
-  const server = serve({ hostname: '127.0.0.1', port, fetch: (req) => api(store, port).fetch(req) })
-  await once(server, 'listening')
-  t.after(() => {
-    server.close()
-  })
-  port = (server.address() as { port: number }).port
-  const browser = await chromium.launch()
-  t.after(() => browser.close())
-  const page = await browser.newPage()
-  page.setDefaultTimeout(7500)
-  const button = (name: string) => page.getByRole('button', { name, exact: true })
-  const mode = (name: string) => page.getByRole('radio', { name, exact: true })
-  const view = async (name: string) => {
-    assert.ok(
-      await page.evaluate(() =>
-        [document.documentElement, ...document.querySelectorAll('dialog, .dialogbody')].every(
-          (e) => e.scrollWidth <= e.clientWidth + 1,
-        ),
-      ),
-    )
-    if (process.env.SLOPWORKS_SCREENSHOTS)
-      await page.screenshot({ path: '.slopworks-local/tasks/' + name + '.png' })
-  }
-  await page.goto('http://127.0.0.1:' + port)
-  await button('New task').click()
-  assert.ok(await mode('Direct').isChecked())
-  const field = page.getByLabel('What would you like to accomplish?')
-  const composer = page.getByLabel('Planning message')
-  const quickGoal = 'Keep the weather selection.\nPreserve the layout.'
-  await composer.fill(quickGoal)
-  assert.equal(await page.locator('.task-copy').textContent(), quickGoal)
-  // Capture a direct submission without occupying a slot for the scheduling test.
-  await page.route('**/api/runs', (route) => route.fulfill({ json: { id: crypto.randomUUID() } }), {
-    times: 1,
-  })
-  const [submitted] = await Promise.all([
-    page.waitForRequest('**/api/runs'),
-    button('Start task').click(),
-  ])
-  assert.equal(submitted.postDataJSON().goal, quickGoal)
-  assert.equal(prompts.length, 0)
-  await composer.waitFor({ state: 'hidden' })
-  await button('New task').click()
-  assert.equal(await composer.inputValue(), '')
-  await composer.fill(fix.goal)
-  assert.equal(await page.locator('.task-copy').innerText(), fix.goal)
-  assert.ok(await button('Start task').isEnabled())
-  await page.setViewportSize({ width: 1920, height: 1080 })
-  assert.ok((await page.locator('.task-page').boundingBox())!.width > 1600)
-  for (const height of [1080, 480]) {
-    await page.setViewportSize({ width: 1920, height })
-    const panel = (await page.locator('.task-settings').boundingBox())!
-    assert.equal(panel.y, 0)
-    assert.equal(panel.height, height)
-    const start = (await button('Start task').boundingBox())!
-    assert.equal(start.y + start.height, height - 24)
-    assert.equal(await page.evaluate(() => document.documentElement.scrollHeight), height)
-  }
-  await page.setViewportSize({ width: 1280, height: 720 })
-  await view('objective')
-  await page.getByText('Add evidence', { exact: true }).click()
-  await page
-    .getByLabel('Reproduction steps, report or log excerpt')
-    .fill('Reopen the page after enabling Rain.')
-  await page.getByRole('radiogroup', { name: 'Approach' }).waitFor()
-  await mode('Explore').check()
-  assert.equal(await field.inputValue(), fix.goal)
-  await field.fill('x'.repeat(401))
-  await page.getByText(/Shorten the prompt by 1 character/).waitFor()
-  assert.ok(await button('Start task').isDisabled())
-  await mode('Direct').check()
-  assert.equal(await composer.inputValue(), 'x'.repeat(401))
-  assert.ok(await button('Start task').isEnabled())
-  await mode('Explore').check()
-  const updated = fix.goal + ' Preserve the layout.'
-  await field.fill(updated)
-  await page.getByLabel('When', { exact: true }).selectOption('once')
-  await page.locator('[name=at]').fill('2099-01-15T10:00')
-  await view('standing')
-  await page.setViewportSize({ width: 320, height: 710 })
-  await mode('Autopilot').check()
-  assert.ok(await field.isHidden())
-  await view('wildcard')
-  await page.keyboard.press('ArrowLeft')
-  assert.ok(await mode('Explore').isChecked())
-  await page.keyboard.press('ArrowLeft')
-  assert.ok(await mode('Direct').isChecked())
-  assert.equal(await page.locator('.task-copy').innerText(), updated)
-  await button('Schedule task').click()
-  await page.getByText(/Next window/).waitFor()
-  await view('scheduled')
-  assert.equal(await button('Scheduled').getAttribute('aria-pressed'), 'true')
-  await button('Runs').click()
-  await button('Scheduled').click()
-  await button('Use again').click()
-  assert.ok(await mode('Direct').isChecked())
-  assert.equal(await page.locator('.task-copy').innerText(), updated)
-  await page.keyboard.press('Escape')
-  const [plan] = store.autonomy.data.plans
-  assert.equal(plan.mode, 'objective')
-  assert.equal(plan.projects[0].id, p.id)
-  assert.equal(plan.evidence, 'Reopen the page after enabling Rain.')
-  await store.autonomy.tick()
+function fixture(t: TestContext) {
+  const f = setup(t)
+  const alerts: Alert[] = []
+  const tasks = new Tasks(f.store, mockAgents(f.root), (e) => alerts.push(e))
+  t.after(() => tasks.shutdown())
+  const start = (text: string, options: Record<string, unknown> = {}) =>
+    tasks.start({ project: f.p.id, text, agent: 'codex', ...options })
+  return { ...f, tasks, start, alerts }
+}
+
+test('phone tasks preserve answers and issue reviewable revisions without touching checkout', async (t) => {
+  const { start, repo, tasks, store, head, alerts } = fixture(t)
+  writeFileSync(join(repo, '.env'), 'PRIVATE')
+  const base = commit(repo, 'Private files')
+  const task = start('Ask first')
+  assert.throws(
+    () => tasks.update(task.id, { action: 'reply', text: 'Too soon' }),
+    /already running/,
+  )
+  await waitTask(task, 'question')
   assert.equal(store.state.runs.length, 0)
-  now = plan.next!
-  await store.autonomy.tick()
-  await store.autonomy.tick()
-  assert.equal(store.state.runs.length, 1, store.autonomy.data.sessions[0].reason)
-  const [run] = store.state.runs
-  assert.equal(run.status, 'review', run.error)
-  assert.equal(run.goal, updated)
-  assert.equal(run.evidence, plan.evidence)
-  assert.equal(run.autonomy, store.autonomy.data.sessions[0].id)
-  assert.equal(store.autonomy.data.sessions[0].findings[0].ideas.length, 0)
-  assert.doesNotMatch(prompts.join(' '), /Discover/)
-  assert.equal(git(repo, 'rev-parse', 'HEAD'), before)
-  await button('View change').click()
-  await button('Approve').waitFor()
+  tasks.update(task.id, { action: 'reply', text: 'Blue' })
+  await waitTask(task, 'review')
+  const r = store.run(task.review!)
+  assert.equal(r.task, task.id)
+  assert.match(r.diff!, /Blue/)
+  assert.equal(head(), base)
+  assert.equal(git(repo, 'status', '--porcelain'), '')
+  assert.equal(git(repo, 'diff', '--name-only', base, r.candidate!), 'index.html')
+  assert.equal(git(repo, 'show', r.candidate! + ':.env'), 'PRIVATE')
+  tasks.update(task.id, { action: 'reply', text: 'What changed?' })
+  await waitTask(task, 'answered')
+  assert.equal(store.state.runs.length, 1)
+  assert.equal(start('Bigger', { review: r.id }).id, task.id)
+  await waitTask(task, 'review')
+  const revision = store.run(task.review!)
+  assert.equal(revision.parent, r.id)
+  assert.equal(revision.feedback, 'Bigger')
+  assert.equal(r.status, 'revised')
+  assert.match(revision.diff!, /Blue[\s\S]+Bigger/)
+  assert.deepEqual(
+    alerts.map((a) => a.kind),
+    ['question', 'review', 'answer', 'review'],
+  )
+  assert.equal(head(), base)
+  store.decide(revision.id, { action: 'approve' })
+  assert.equal(head(), revision.candidate)
+  assert.equal(readFileSync(join(repo, '.env'), 'utf8'), 'PRIVATE')
+})
+test('Claude Code may revise an existing external submission', async (t) => {
+  const { start, review, branch, store } = fixture(t)
+  const first = await review(branch())
+  const task = start('Adjust menu', { agent: 'claude', review: first.id })
+  await waitTask(task, 'review')
+  const revision = store.run(task.review!)
+  assert.equal(revision.parent, first.id)
+  assert.match(revision.diff!, /Menu[\s\S]+Adjust menu/)
+})
+test('Autopilot advances from the last verified commit and stops at the requested limit', async (t) => {
+  const { start, store, head } = fixture(t)
+  const base = head()
+  const task = start('First', { autopilot: { limit: 3 } })
+  await waitTask(task, 'review')
+  assert.equal(head(), base)
+  const rows = store.state.runs.slice().reverse()
+  assert.deepEqual(
+    rows.map((r) => r.goal),
+    ['First', 'Another', 'Last'],
+  )
+  assert.equal(rows[1].base, rows[0].candidate)
+  assert.equal(rows[2].base, rows[1].candidate)
+  assert.equal(
+    store.autopilot({ action: 'status', id: task.autopilot }).reason,
+    'Change limit reached',
+  )
+  assert.throws(() => store.decide(rows[2].id, { action: 'approve' }), /first/)
+  for (const r of rows) store.decide(r.id, { action: 'approve' })
+  assert.equal(head(), rows[2].candidate)
+})
+test('stopping a task or hitting a deadline interrupts the CLI, restart never relaunches it', async (t) => {
+  const { start, tasks, store, root } = fixture(t)
+  const first = start('Hang')
+  await sleep(120)
+  tasks.update(first.id, { action: 'stop' })
+  assert.equal(first.status, 'stopped')
+  const next = start('Hang', { autopilot: { until: Date.now() + 450 } })
+  await waitTask(next, 'stopped')
+  assert.match(next.messages.at(-1)!.text, /Time limit/)
+  assert.equal(store.state.runs.length, 0)
+  const last = start('Hang')
+  await sleep(60)
+  await tasks.shutdown()
+  const fresh = new Store(root)
+  const bridge = new Tasks(fresh, {})
+  assert.equal(fresh.state.tasks!.find((t) => t.id === last.id)!.status, 'failed')
+  bridge.shutdown()
+})
+test('unsafe outputs and CLI failures produce no review or checkout edits', async (t) => {
+  const { start, store, repo, head } = fixture(t)
+  const before = head()
+  for (const value of ['Escape', 'Symlink', 'Delete', 'Hidden', 'Broken', 'Fail']) {
+    const task = start(value)
+    await waitTask(task, 'failed')
+    assert.doesNotMatch(JSON.stringify(task), /secret diagnostics/)
+  }
+  assert.equal(git(repo, 'status', '--porcelain'), '')
+  assert.equal(store.state.runs.length, 0)
+  assert.equal(head(), before)
 })
 
-test('scheduled objectives reject unrelated repositories, duplicate delivery and changed permissions', async (t) => {
-  const { store, p, root, prompts } = fixture()
-  t.after(() => rmSync(root, { recursive: true, force: true }))
-  const settings = {
-    id: crypto.randomUUID(),
-    mode: 'objective',
-    connection: 'External agent',
-    goal: fix.goal,
-    projects: [{ id: p.id, version: p.version ?? p.id }],
-    when: 'available',
-    zone: 'UTC',
-    at: '',
+test('a verification error before the agent finishes handing off never strands the task', async (t) => {
+  const { start, store, head, tasks } = fixture(t)
+  const base = head()
+  const task = start('Huge')
+  await waitTask(task, 'failed')
+  assert.equal(store.state.runs[0].status, 'failed')
+  assert.match(task.messages.at(-1)!.text, /oversized/)
+  assert.equal(task.pending, undefined)
+  tasks.update(task.id, { action: 'reply', text: 'Smaller' })
+  await waitTask(task, 'review')
+  assert.equal(head(), base)
+})
+test('cancelled revision verification preserves its original review for a retry', async (t) => {
+  const { start, tasks, store, review, branch } = fixture(t)
+  const original = await review(branch())
+  // Simulate both verification slots being occupied so cancellation is deterministic.
+  store.active.set('one', new AbortController())
+  store.active.set('two', new AbortController())
+  const task = start('Adjust menu', { review: original.id })
+  await waitTask(task, 'verifying')
+  assert.equal(store.run(task.pending!).status, 'queued')
+  tasks.update(task.id, { action: 'stop' })
+  store.active.clear()
+  assert.equal(task.status, 'stopped')
+  assert.equal(original.status, 'review')
+  assert.equal(task.review, original.id)
+  tasks.update(task.id, { action: 'retry' })
+  await waitTask(task, 'review')
+  assert.equal(store.run(task.review!).parent, original.id)
+})
+test('a linked task changes only its selected writable repository', async (t) => {
+  const { p, repository, store, start, head } = fixture(t)
+  const target = connect(repository('secondary'))
+  target.runner = { kind: 'cli', command: [] }
+  p.linked = [target]
+  const before = head()
+  target.readOnly = true
+  assert.throws(() => start('Denied', { repository: target.id }), /writable repository/)
+  target.readOnly = false
+  const task = start('Improve secondary', { repository: target.id })
+  await waitTask(task, 'review')
+  const review = store.run(task.review!)
+  assert.equal(review.repositories![0].candidate, undefined)
+  assert.equal(review.repositories![1].candidate, review.candidate)
+  store.decide(review.id, { action: 'approve' })
+  assert.equal(head(target.path), review.candidate)
+  assert.equal(head(), before)
+})
+test('an Autopilot question pauses until its answer and a rejection interrupts in-flight work', async (t) => {
+  const { tasks, start, store } = fixture(t)
+  const asked = start('Ask first', { autopilot: { limit: 1 } })
+  await waitTask(asked, 'question')
+  tasks.update(asked.id, { action: 'reply', text: 'Blue' })
+  await waitTask(asked, 'review')
+  assert.equal(
+    store.autopilot({ action: 'status', id: asked.autopilot }).reason,
+    'Change limit reached',
+  )
+  const ongoing = start('Follow', { autopilot: { continuous: true } })
+  const until = Date.now() + 20000
+  while (!ongoing.review || ongoing.status !== 'working') {
+    assert(Date.now() < until)
+    await sleep(20)
   }
-  const create = (extra: object = {}) =>
-    store.autonomy.control({ action: 'create', settings: { ...settings, ...extra } })
-  assert.throws(() => create({ repositories: ['invalid'] }), /writable repository/)
-  assert.throws(() => create({ screenshot: crypto.randomUUID() }))
-  assert.throws(() => create({ goal: ' ' }))
-  create()
-  create()
-  assert.equal(store.autonomy.data.plans.length, 1)
-  p.version = crypto.randomUUID()
-  await store.autonomy.tick()
-  assert.match(store.autonomy.data.sessions[0].reason, /permissions changed/)
-  assert.equal(prompts.length, 0)
+  store.decide(ongoing.review, { action: 'reject', reason: 'Enough' })
+  assert.equal(ongoing.status, 'stopped')
+  assert.equal(ongoing.messages.at(-1)!.text, 'Change rejected')
+})
+
+test('a concurrent branch update cannot silently become the base of an agent change', async (t) => {
+  const { start, repo, head, store } = fixture(t)
+  const task = start('Add a heading')
+  // Starting takes a synchronous pin, then awaits the asynchronous snapshot.
+  writeFileSync(join(repo, 'index.html'), '<h1>Another developer</h1>')
+  const moved = commit(repo, 'Other release')
+  await waitTask(task, 'failed')
+  assert.match(task.messages.at(-1)!.text, /changed while the agent was working/)
+  assert.equal(head(), moved)
   assert.equal(store.state.runs.length, 0)
 })
 
-test('hosted daily objectives start directly at the requested goal and wait for approval', async (t) => {
-  const h = await harness()
-  t.after(h.close)
-  const p = await h.api('projects', { path: 'test/trails' })
-  const before = h.head()
-  const goal = 'Give the hike list a light green background.'
-  await h.api('autonomy', {
-    action: 'create',
-    settings: {
-      id: crypto.randomUUID(),
-      mode: 'objective',
-      goal,
-      connection: 'Cloud agent',
-      projects: [{ id: p.id, version: p.version ?? p.id }],
-      when: 'daily',
-      at: '2099-01-01T10:00',
-      zone: 'UTC',
-    },
-  })
-  assert.equal(h.jobs.length, 0)
-  const { state, save } = await read(h.db)
-  state.autonomy!.plans[0].next = Date.now() - 100
-  await save()
-  await h.wake()
-  assert.equal(h.jobs.length, 1)
-  const prompts: string[] = []
-  const builder: Builder = async (p, r, base) => {
-    assert.equal(r.goal, goal)
-    return {
-      'index.html':
-        git(p.path, 'show', base + ':index.html') + '<style>ul{background:#cfc}</style>',
-    }
-  }
-  builder.ask = async (prompt) => {
-    prompts.push(prompt)
-    return JSON.stringify(
-      prompt.includes('Before implementation')
-        ? [{ label: 'Hike list is light green', interactive: false }]
-        : [{ test: 1, visible: 'ul' }],
-    )
-  }
-  await h.work(h.jobs[0], builder)
-  const result = await h.state()
-  const [run] = result.runs
-  assert.equal(run?.status, 'review', run?.error ?? result.autonomy!.sessions[0].reason)
-  assert.equal(run.goal, goal)
-  assert.doesNotMatch(prompts.join(' '), /Discover/)
-  assert.ok(result.autonomy!.plans[0].next! > Date.now())
-  assert.equal(h.head(), before)
+test('retrying after a lost response cannot start a second turn or duplicate a reply', async (t) => {
+  const { start, tasks, store } = fixture(t)
+  const requestId = crypto.randomUUID()
+  const task = start('Ask first', { requestId })
+  assert.equal(start('Ask first', { requestId }), task)
+  await waitTask(task, 'question')
+  const reply = { action: 'reply', text: 'Blue', requestId: crypto.randomUUID() }
+  tasks.update(task.id, reply)
+  tasks.update(task.id, reply)
+  await waitTask(task, 'review')
+  assert.equal(start('Ask first', { requestId }), task)
+  assert.equal(tasks.update(task.id, reply), task)
+  assert.equal(task.messages.filter((m) => m.role === 'user').length, 2)
+  assert.equal(store.state.runs.length, 1)
+  assert.equal(task.status, 'review')
+})
+
+test('a later terminal revision joins the same conversation without relaunching the CLI', async (t) => {
+  const { start, review, branch, store } = fixture(t)
+  const task = start('First version')
+  await waitTask(task, 'review')
+  const first = store.run(task.review!)
+  const second = await review(branch('external', 'Terminal revision'), first.id)
+  assert.equal(first.status, 'revised')
+  assert.equal(task.review, second.id)
+  assert.equal(task.messages.at(-1)?.review, second.id)
+  assert.equal(second.task, task.id)
+  assert.equal(task.status, 'review')
+  assert.equal(store.state.runs.length, 2)
 })

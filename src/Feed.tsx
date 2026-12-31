@@ -50,7 +50,9 @@ export function Feed({ children }: { children: ReactNode[] }) {
         return
       if (
         e.target instanceof Element &&
-        e.target.closest('input, textarea, select, video, [contenteditable], pre, .details')
+        e.target.closest(
+          'input, textarea, select, video, [contenteditable], pre, .details, .diff-files',
+        )
       )
         return
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -68,10 +70,10 @@ export function Feed({ children }: { children: ReactNode[] }) {
       </div>
       {count > 1 && (
         <div className="post-navigation">
-          <button aria-label="Previous post" disabled={index === 0} onClick={() => move(-1)}>
+          <button aria-label="Previous review" disabled={index === 0} onClick={() => move(-1)}>
             <ChevronUp />
           </button>
-          <button aria-label="Next post" disabled={index >= count - 1} onClick={() => move(1)}>
+          <button aria-label="Next review" disabled={index >= count - 1} onClick={() => move(1)}>
             <ChevronDown />
           </button>
         </div>

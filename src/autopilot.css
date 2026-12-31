@@ -1,0 +1,242 @@
+button.pilot-launch {
+  display: flex;
+  flex: none;
+  margin: -10px 4px 20px;
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  font-size: 14px;
+}
+@media (max-width: 960px) {
+  button.pilot-launch {
+    display: none;
+  }
+}
+button.pilot-option,
+button.pilot-summary,
+.pilot-history button {
+  justify-content: flex-start;
+  text-align: left;
+  min-width: 0;
+  white-space: normal;
+  gap: 12px;
+}
+button.pilot-option {
+  padding: 14px;
+  border: 1px solid var(--line);
+}
+.pilot-option span,
+.pilot-summary span,
+.pilot-history div {
+  min-width: 0;
+  flex: 1;
+}
+.pilot-option small,
+.pilot-summary small,
+.pilot-history small {
+  display: block;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 450;
+  margin-top: 2px;
+}
+/* Leave the stop control visible as the feed snaps between reviews. */
+.feed:has(> .pilot-bars) {
+  --pilot-size: 66px;
+  --extra-tabs: 0px;
+  --pilot-margin: var(--top);
+}
+.pilot-bars {
+  position: sticky;
+  top: calc(var(--top) + var(--extra-tabs));
+  z-index: 2;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(min(100%, 310px), 1fr);
+  gap: 10px;
+  height: var(--pilot-size);
+  background: var(--bg);
+  overflow-x: auto;
+  padding-block: 4px;
+}
+.feed:has(> .pilot-bars) .review {
+  height: calc(100dvh - var(--top) - var(--bottom) - var(--extra-tabs) - var(--pilot-size));
+  scroll-margin-top: calc(var(--pilot-margin) + var(--extra-tabs) + var(--pilot-size));
+}
+@media (max-width: 960px) {
+  .feed:has(> .pilot-bars) {
+    --pilot-margin: 0px;
+  }
+}
+@media (max-width: 539px) {
+  .feed:has(> .pilot-bars) {
+    --extra-tabs: 44px;
+  }
+}
+@media (max-height: 620px) {
+  .feed:has(> .pilot-bars) {
+    --pilot-size: 46px;
+  }
+  button.pilot-summary small {
+    display: none;
+  }
+}
+.pilot-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  background: var(--soft);
+  padding: 0 12px 0 6px;
+  border-radius: 12px;
+}
+button.pilot-summary {
+  flex: 1;
+  padding: 6px 10px;
+}
+.pilot-summary strong {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+button.pilot-summary:hover {
+  background: var(--hover);
+}
+.pilot-summary > svg:first-child {
+  color: var(--accent);
+}
+.pilot-summary small {
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.pilot-step a {
+  position: relative;
+  z-index: 1;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.pilot-suggestions ol {
+  list-style: decimal;
+  padding-left: 22px;
+  margin-top: 8px;
+}
+.pilot-suggestions b {
+  color: var(--green);
+}
+.pilot-limits,
+.pilot-prompt,
+.pilot-status {
+  display: grid;
+  min-width: 0;
+  gap: 10px;
+  grid-template-columns: 100%;
+}
+.pilot-limits label {
+  font-size: 13px;
+  font-weight: 600;
+  gap: 6px;
+}
+.pilot-limits input:not([type='checkbox']),
+.pilot-limits select {
+  border-radius: 7px;
+  min-width: 0;
+  width: 100%;
+  border: 1px solid var(--input);
+  background: var(--field);
+  height: 40px;
+  font-size: 14px;
+  font-weight: 500;
+  padding: 6px 10px;
+}
+.pilot-limits label.pilot-continuous {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+  cursor: pointer;
+}
+.pilot-fields {
+  display: grid;
+  grid-template-columns: 1fr 1.3fr;
+  gap: 12px;
+}
+.pilot-limits p,
+.pilot-prompt p,
+.pilot-prompt summary {
+  font-size: 13px;
+}
+.pilot-prompt,
+.pilot-status {
+  padding: 15px;
+  background: var(--soft);
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+  gap: 6px;
+}
+.pilot-prompt summary {
+  cursor: pointer;
+  font-weight: 550;
+}
+.pilot-prompt details p {
+  white-space: pre-line;
+  margin-top: 12px;
+  user-select: all;
+}
+.pilot-status progress {
+  width: 100%;
+  height: 6px;
+  appearance: none;
+  border: 0;
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--hover);
+  accent-color: var(--green);
+}
+.pilot-status progress::-webkit-progress-bar {
+  background: var(--hover);
+}
+.pilot-status progress::-webkit-progress-value {
+  background: var(--green);
+}
+.pilot-history {
+  display: grid;
+  grid-template-columns: 100%;
+  max-height: 34vh;
+  overflow: auto;
+  gap: 2px;
+}
+.pilot-history button {
+  padding: 9px 8px;
+  overflow-wrap: anywhere;
+}
+.pilot-history span {
+  background: var(--soft);
+  border-radius: 50%;
+  padding: 5px;
+  text-align: center;
+  min-width: 30px;
+}
+@media (max-width: 440px) {
+  .pilot-summary > svg:first-child {
+    display: none;
+  }
+  button.pilot-summary {
+    gap: 4px;
+  }
+  .pilot-fields {
+    gap: 8px;
+  }
+  .pilot-limits select {
+    padding-inline: 6px;
+  }
+}
+@media (max-width: 360px) {
+  .pilot-summary strong {
+    font-size: 13px;
+  }
+  button.pilot-summary > svg {
+    display: none;
+  }
+}

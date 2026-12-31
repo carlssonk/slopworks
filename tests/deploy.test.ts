@@ -8,8 +8,6 @@ import { read } from '../cloud/database.ts'
 import { checkSignedOut, redact, release, type Steps } from '../cloud/deploy.ts'
 import { activityQuery, fence, holdQuery, releaseQuery } from '../cloud/hold.ts'
 import { executeJob } from '../cloud/runner.ts'
-import { examples } from '../server/examples.ts'
-import { blob } from '../server/git.ts'
 import { deployment, harness } from './cloud-harness.ts'
 
 type Harness = Awaited<ReturnType<typeof harness>>
@@ -20,10 +18,12 @@ const until = (minutes: number) => Date.now() + minutes * 60000
 const start = async (h: Harness, goal = 'Change the title') => {
   const { projects } = await h.state()
   const project = projects[0]?.id ?? (await h.api('projects', { path: 'test/trails' })).id
-  return (await h.api('runs', { project, goal })) as { id: string }
+  const head = 'feature-' + crypto.randomUUID()
+  h.change(head, '<style>body{color:red}</style><!--' + head + '-->')
+  return (await h.api('reviews', { project, goal, head })) as { id: string }
 }
 
-test('a deployment lets running tasks finish, holds new ones and resumes from the new Worker', async (t) => {
+test('a deployment lets running checks finish, holds new ones and resumes from the new Worker', async (t) => {
   const h = await harness()
   t.after(h.close)
   const first = await start(h)
@@ -75,12 +75,12 @@ test('a deployment lets running tasks finish, holds new ones and resumes from th
   assert.equal(deployed, 1)
   assert.equal(h.jobs.length, 2)
   assert.equal((await h.state()).updating, undefined)
-  assert.equal((await h.state()).runs.find((r) => r.id === second)?.status, 'building')
+  assert.equal((await h.state()).runs.find((r) => r.id === second)?.status, 'verifying')
   assert.ok(log.includes('Waiting for 1 running job.'))
-  assert.equal(log.at(-1), 'The new version is running. New tasks have resumed.')
+  assert.equal(log.at(-1), 'The new version is running. New jobs have resumed.')
 })
 
-test('a task that read the state before the pause cannot start after it', async (t) => {
+test('a submission that read the state before the pause cannot start after it', async (t) => {
   const h = await harness()
   t.after(h.close)
   const stale = await read(h.db)
@@ -119,7 +119,7 @@ test('the pause has one owner, survives other writes and expires by itself', asy
   assert.equal(h.jobs.length, 1)
 })
 
-test('a failed, slow, stopped or unconfirmed deployment resumes tasks', async (t) => {
+test('a failed, slow, stopped or unconfirmed deployment resumes checks', async (t) => {
   const h = await harness()
   t.after(h.close)
   const run = query(h)
@@ -152,7 +152,7 @@ test('a failed, slow, stopped or unconfirmed deployment resumes tasks', async (t
     /stopped/,
   )
   assert.equal(await holder(), null)
-  assert.equal((await h.state()).runs[0].status, 'building')
+  assert.equal((await h.state()).runs[0].status, 'verifying')
 })
 
 // Forward to the real Worker, optionally failing the liveness checks.
@@ -183,13 +183,17 @@ async function proxy(h: Harness, fail: (count: number) => boolean) {
     close: () => server.close(),
   }
 }
-async function build(
-  h: Harness,
-  url: string,
-  patience: number | undefined,
-  work: (signal: AbortSignal) => Promise<unknown>,
-) {
+async function build(h: Harness, url: string, patience: number | undefined, delay: number) {
   const { job, role } = h.jobs.at(-1)!
+  // Keep the real verifier alive long enough to exercise its liveness checks.
+  const current = await read(h.db)
+  const project = current.state.projects[0]
+  project.runner = {
+    kind: 'browser',
+    steps: [],
+    setup: ['node', '-e', 'setTimeout(()=>{},' + delay + ')'],
+  }
+  await current.save()
   return executeJob({
     url,
     jobId: job,
@@ -198,11 +202,6 @@ async function build(
     remote: h.remote,
     remoteFor: h.remoteFor,
     patience,
-    async builder(p, _run, base, signal) {
-      await work(signal)
-      const { file, addition } = examples.browser
-      return { [file]: blob(p.path, base, file).toString() + addition }
-    },
   })
 }
 
@@ -212,7 +211,7 @@ test('a running job survives brief connection failures', async (t) => {
   await start(h)
   const p = await proxy(h, (count) => count <= 3)
   t.after(p.close)
-  await build(h, p.url, undefined, (signal) => sleep(6000, undefined, { signal }))
+  await build(h, p.url, undefined, 6000)
   assert.ok(p.checks() > 3)
   assert.equal((await h.state()).runs[0].status, 'review')
 })
@@ -223,24 +222,21 @@ test('a running job still stops at once when cancelled, or when the Worker stays
   const run = await start(h)
   const p = await proxy(h, () => false)
   t.after(p.close)
-  let cancelled = 0
-  await assert.rejects(
-    build(h, p.url, undefined, async (signal) => {
-      await h.api('runs/' + run.id, { action: 'cancel' })
-      cancelled = Date.now()
-      await sleep(30000, undefined, { signal })
-    }),
-    /stopped or timed out/,
-  )
+  const result = assert.rejects(build(h, p.url, undefined, 30000), /stopped or timed out/)
+  const deadline = Date.now() + 10000
+  while (!(await read(h.db)).state.jobs[0]?.claimed) {
+    assert.ok(Date.now() < deadline)
+    await sleep(50)
+  }
+  await h.api('runs/' + run.id, { action: 'cancel' })
+  const cancelled = Date.now()
+  await result
   assert.ok(Date.now() - cancelled < 8000)
   await start(h)
   const away = await proxy(h, () => true)
   t.after(away.close)
   const begun = Date.now()
-  await assert.rejects(
-    build(h, away.url, 1500, (signal) => sleep(30000, undefined, { signal })),
-    /stopped or timed out/,
-  )
+  await assert.rejects(build(h, away.url, 1500, 30000), /stopped or timed out/)
   assert.ok(Date.now() - begun < 15000)
 })
 

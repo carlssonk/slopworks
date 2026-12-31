@@ -32,7 +32,7 @@ test('supplemental comparisons require matched commits, paired files and safe pa
   assert.deepEqual(readScenes(dir, run), [scene])
   assert.deepEqual(readScenes(dir, { ...run, base: 'other' }), [])
   assert.deepEqual(readScenes(dir, { ...run, candidate: 'other' }), [])
-  const app = api({ dir, evidence: () => run } as unknown as Store, 4317)
+  const app = api({ dir, run: () => run } as unknown as Store, 4317)
   const get = (file: string) =>
     app.request('/api/media/review/' + file, {
       headers: { Host: 'localhost:4317', Range: 'bytes=1-3' },

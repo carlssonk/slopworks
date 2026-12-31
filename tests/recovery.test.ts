@@ -1,16 +1,15 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
+import { createServer } from 'node:net'
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { chromium } from 'playwright'
 import { read } from '../cloud/database.ts'
-import { pollJob } from '../cloud/jobs.ts'
 import { harness } from './cloud-harness.ts'
 
-test('runner recovers from a hard stop, excludes a second process and cleans up on hangup', async (t) => {
+test('local server recovers from a hard stop, excludes a second process and cleans up on hangup', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'slopworks-lock-'))
   const pid = join(dir, 'runner.pid')
   writeFileSync(
@@ -48,11 +47,70 @@ test('runner recovers from a hard stop, excludes a second process and cleans up 
   assert.ok(existsSync(pid))
   const second = await start()
   const competitor = spawnSync(process.execPath, args, { env, timeout: 10000 })
-  assert.match(competitor.stderr.toString(), /already has a runner/)
+  assert.equal(competitor.status, 1)
+  assert.match(competitor.stderr.toString(), /Slopworks is already using/)
+  assert.doesNotMatch(competitor.stderr.toString(), /at lockRunner/)
   assert.equal(readFileSync(pid, 'utf8'), String(second.pid))
   second.kill('SIGHUP')
   await once(second, 'exit')
   assert.ok(!existsSync(pid))
+})
+
+test('a duplicate dev launch reuses only the server that owns the requested data directory', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'slopworks-reuse-'))
+  const other = mkdtempSync(join(tmpdir(), 'slopworks-legacy-'))
+  t.after(() => {
+    for (const root of [dir, other]) rmSync(root, { recursive: true, force: true })
+  })
+  const listener = createServer().listen(0, '127.0.0.1')
+  await once(listener, 'listening')
+  const address = listener.address()
+  assert.ok(address && typeof address !== 'string')
+  listener.close()
+  await once(listener, 'close')
+  const env = { ...process.env, SLOPWORKS_DATA: dir, PORT: String(address.port) }
+  const args = ['--import', 'tsx', 'server/main.ts']
+  writeFileSync(
+    join(dir, 'state.json'),
+    JSON.stringify({ projects: [{ id: 'p' }], runs: [], timeout: 5 }),
+  )
+  const server = spawn(process.execPath, args, { env })
+  t.after(async () => {
+    if (server.exitCode === null && server.signalCode === null) {
+      server.kill('SIGTERM')
+      await once(server, 'exit')
+    }
+  })
+  await Promise.race([
+    once(server.stdout, 'data'),
+    once(server, 'exit').then(() => {
+      throw Error('Server exited before listening.')
+    }),
+  ])
+  const pid = join(dir, 'runner.pid')
+  const duplicate = spawnSync(process.execPath, [...args, '--dev'], {
+    env,
+    encoding: 'utf8',
+    timeout: 10000,
+  })
+  assert.equal(duplicate.status, 0, duplicate.stderr)
+  assert.ok(duplicate.stdout.includes('already running at http://127.0.0.1:' + address.port))
+  assert.doesNotMatch(duplicate.stdout, /building client/)
+  assert.equal(readFileSync(pid, 'utf8'), String(server.pid))
+
+  // An older Slopworks process may have just a PID file and no SQLite lock.
+  const legacy = join(other, 'runner.pid')
+  writeFileSync(legacy, String(process.pid))
+  const different = spawnSync(process.execPath, [...args, '--dev'], {
+    env: { ...env, SLOPWORKS_DATA: other },
+    encoding: 'utf8',
+    timeout: 10000,
+  })
+  assert.equal(different.status, 1)
+  assert.match(different.stderr, /Slopworks is already using/)
+  assert.ok(different.stderr.includes('PID ' + process.pid))
+  assert.equal(readFileSync(legacy, 'utf8'), String(process.pid))
+  assert.ok(!existsSync(join(other, 'state.json')))
 })
 
 test('version compaction rejects stale writes even after intervening versions disappear', async (t) => {
@@ -67,67 +125,4 @@ test('version compaction rejects stale writes even after intervening versions di
   assert.equal(await h.db.prepare('SELECT count(*) AS n FROM versions').first('n'), 1)
   await assert.rejects(stale.save, /Review changed/)
   assert.equal((await read(h.db)).state.timeout, 13)
-})
-
-test('lost submission responses deduplicate and failed refreshes close the accepted task', async (t) => {
-  const h = await harness()
-  t.after(h.close)
-  await h.api('projects', { path: 'test/trails' })
-  const browser = await chromium.launch()
-  t.after(() => browser.close())
-  const page = await browser.newPage()
-  page.setDefaultTimeout(12000)
-  let attempts = 0
-  let refreshes = 0
-  await page.route(h.url + '/**', async (route) => {
-    const req = route.request()
-    if (attempts === 2 && req.url().endsWith('/api/state')) {
-      refreshes++
-      return route.fulfill({ status: 503, body: 'Unavailable' })
-    }
-    const response = await route.fetch({
-      headers: { ...req.headers(), 'cf-access-jwt-assertion': h.jwt },
-    })
-    if (req.url().endsWith('/api/runs') && ++attempts === 1) return route.abort()
-    await route.fulfill({ response })
-  })
-  const click = (name: string) => page.getByRole('button', { name, exact: true }).click()
-  await page.goto(h.url)
-  await click('New task')
-  await page.locator('textarea:visible').first().fill('Update the title')
-  await click('Start task')
-  await page.getByText('Failed to fetch', { exact: false }).first().waitFor()
-  await click('Start task')
-  await page.getByText(/feed will refresh when reconnected/).waitFor()
-  assert.ok(refreshes)
-  assert.equal(await page.getByRole('button', { name: 'Start task' }).count(), 0)
-  assert.equal((await h.state()).runs.length, 1)
-  assert.equal(h.jobs.length, 1)
-})
-
-test('fast polls require a claimed, authorized, unexpired job and defer ready edits', async (t) => {
-  const h = await harness()
-  t.after(h.close)
-  const { id: project } = await h.api('projects', { path: 'test/trails' })
-  await h.api('runs', { project, goal: 'Change the title' })
-  const id = h.jobs[0].job
-  assert.equal(await pollJob(h.db, id, 'active', 'build'), undefined)
-  await h.db
-    .prepare(
-      "UPDATE records SET value=json_set(value,'$.claimed',json('true'),'$.handoff','waiting') WHERE key='job'",
-    )
-    .run()
-  assert.equal(await pollJob(h.db, id, 'active', 'build'), 200)
-  assert.equal(await pollJob(h.db, id, 'edits', 'build'), 204)
-  assert.equal(await pollJob(h.db, id, 'active', 'publish'), 409)
-  await h.db
-    .prepare(
-      "UPDATE records SET value=json_set(value,'$.handoff','ready','$.response','saved') WHERE key='job'",
-    )
-    .run()
-  assert.equal(await pollJob(h.db, id, 'edits', 'build'), undefined)
-  await h.db
-    .prepare("UPDATE records SET value=json_set(value,'$.deadline',0) WHERE key='job'")
-    .run()
-  assert.equal(await pollJob(h.db, id, 'active', 'build'), undefined)
 })

@@ -1,14 +1,19 @@
 import { serve } from '@hono/node-server'
 import { resolve, join } from 'node:path'
 import { mkdirSync, existsSync } from 'node:fs'
-import { example } from './examples.ts'
-import { commandBuilder } from './builder.ts'
-import { lockRunner } from './runner-lock.ts'
+import { example, sample } from './examples.ts'
+
+import { lockRunner, RunnerBusy } from './runner-lock.ts'
+import { Phone } from './phone.ts'
+import { readPhoneSite } from './phone-site.ts'
+import { Tasks } from './tasks.ts'
 import { Store } from './store.ts'
 import { api } from './api.ts'
 
 const demo = process.argv.includes('--demo')
+const dev = process.argv.includes('--dev')
 const port = Number(process.env.PORT ?? (demo ? 4318 : 4317))
+const url = 'http://127.0.0.1:' + port
 const previous = existsSync('.frame-local/state.json') && !existsSync('.slopworks-local/state.json')
 const dir = demo
   ? resolve('.slopworks-demo')
@@ -18,15 +23,52 @@ const dir = demo
         (previous ? '.frame-local' : '.slopworks-local'),
     )
 mkdirSync(dir, { recursive: true, mode: 0o700 })
-lockRunner(dir)
-const command = process.env.SLOPWORKS_BUILDER
-const store = command
-  ? new Store(dir, commandBuilder(command, process.env.SLOPWORKS_BUILDER_KEY))
-  : new Store(dir)
-delete process.env.SLOPWORKS_BUILDER_KEY
+try {
+  lockRunner(dir)
+} catch (error) {
+  if (!(error instanceof RunnerBusy)) throw error
+  // Only reuse a server if the requested port and the data directory agree.
+  if (dev && error.pid && port > 0) {
+    const active = await fetch(url + '/api/health', {
+      redirect: 'error',
+      signal: AbortSignal.timeout(1500),
+    })
+      .then(async (response) => response.ok && (await response.json()).pid === error.pid)
+      .catch(() => false)
+    if (active) {
+      console.log('Slopworks is already running at ' + url + ' (PID ' + error.pid + ').')
+      console.log('To reload code changes, stop that server and run pnpm dev again.')
+      process.exit(0)
+    }
+  }
+  console.error(error.message)
+  process.exit(1)
+}
+// A duplicate launch must not replace the running server's client bundle.
+if (dev) {
+  const { build } = await import('vite')
+  await build()
+}
+const store = new Store(dir)
+const phone = demo ? undefined : new Phone(dir, { site: readPhoneSite() })
+const tasks = demo
+  ? undefined
+  : new Tasks(store, undefined, (alert) => {
+      void phone?.notify(alert).catch(() => {})
+    })
+if (phone?.enabled) {
+  try {
+    await phone.start(api(store, port, { phone, tasks, remote: true }).fetch)
+  } catch {
+    console.warn('Phone access unavailable. Check the proxy and port in Settings.')
+  }
+}
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const)
-  process.once(signal, () => {
+  process.once(signal, async () => {
+    phone?.shutdown()
+    const stopped = tasks?.shutdown()
     for (const controller of store.active.values()) controller.abort('Runner stopped.')
+    await stopped
     process.exit(0)
   })
 if (demo) {
@@ -35,13 +77,7 @@ if (demo) {
     console.log('Recording ' + kind + ' example…')
     await example(store, kind)
   }
-} else await store.sample()
-const wake = () =>
-  void store.autonomy
-    .tick()
-    .catch((error) => console.warn('Autonomy scheduling failed.', error.message))
-wake()
-setInterval(wake, 5000).unref()
-serve({ fetch: api(store, port).fetch, port, hostname: '127.0.0.1' }, () =>
-  console.log('Slopworks → http://127.0.0.1:' + port),
+} else await sample(store)
+serve({ fetch: api(store, port, { phone, tasks }).fetch, port, hostname: '127.0.0.1' }, () =>
+  console.log('Slopworks → ' + url),
 )

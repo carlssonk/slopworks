@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { ArrowUp, GitBranch, Plus, Settings2, Trash2 } from 'lucide-react'
 import { repoNames, type Project, type State } from './model'
-import { ProjectEditor, args, command, ProjectDirection, lines } from './ProjectEditor'
+import { ProjectEditor, args, command } from './ProjectEditor'
 import { Modal } from './shared'
 import { Button } from './components/ui/button'
 import { Input } from './components/ui/input'
@@ -24,16 +24,9 @@ export function Repositories({
   const [details, showDetails] = useState(settings)
   const [d, draft] = useState({
     name: p.name,
-    goals: p.wildcard?.goals.join('\n') ?? '',
-    principles: p.wildcard?.principles.join('\n') ?? '',
-    instructions: p.instructions ?? '',
   })
   const [version, setVersion] = useState(p.version ?? p.id)
-  const dirty =
-    d.name !== p.name ||
-    d.goals !== (p.wildcard?.goals.join('\n') ?? '') ||
-    d.principles !== (p.wildcard?.principles.join('\n') ?? '') ||
-    d.instructions !== (p.instructions ?? '')
+  const dirty = d.name !== p.name
   const [editing, edit] = useState<string>()
   const [removing, remove] = useState<string>()
   const [error, setError] = useState('')
@@ -69,9 +62,6 @@ export function Repositories({
               {
                 action: 'details',
                 name: d.name,
-                goals: lines(d.goals),
-                principles: lines(d.principles),
-                instructions: d.instructions,
               },
               close,
             )
@@ -87,7 +77,6 @@ export function Repositories({
                 onChange={(e) => draft({ ...d, name: e.target.value })}
               />
             </label>
-            <ProjectDirection d={d} patch={(change) => draft({ ...d, ...change })} />
             <Button variant="outline" disabled={dirty} onClick={() => showDetails(false)}>
               Manage repositories · {repos.length}
             </Button>
@@ -122,17 +111,15 @@ export function Repositories({
       <div className="repo-manager">
         <div className="between wrap">
           <strong>{p.name}</strong>
-          <Button size="sm" disabled={busy || p.repository} onClick={() => edit('new')}>
+          <Button size="sm" disabled={busy} onClick={() => edit('new')}>
             <Plus />
             Add repository
           </Button>
         </div>
         <p>
-          {p.repository
-            ? 'Switch to selected file permissions before adding another repository.'
-            : repos.length > 1
-              ? 'Slopworks checks all branches first and publishes approved changes in the order shown.'
-              : 'Add a repository to share tasks, guidance and reviews across your codebases.'}
+          {repos.length > 1
+            ? 'Releases proceed in the order shown.'
+            : 'Review and release related changes across repositories together.'}
         </p>
         {repos.map((repo, i) => (
           <div key={repo.id} className="repo-item">
@@ -160,7 +147,7 @@ export function Repositories({
                 )}
                 <button
                   className="icon"
-                  disabled={busy || p.repository}
+                  disabled={busy}
                   aria-label={'Edit ' + repo.key}
                   onClick={() => edit(repo.id)}
                 >

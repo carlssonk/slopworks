@@ -8,12 +8,12 @@ import { tmpdir } from 'node:os'
 import type { DurableObjectState } from '@cloudflare/workers-types'
 import { harness } from './cloud-harness.ts'
 import { git } from '../server/git.ts'
-import { checkBaseline, verify } from '../server/verify.ts'
+import { rehearseProject, verify } from '../server/verify.ts'
 import { read } from '../cloud/database.ts'
 import { application } from '../cloud/app.ts'
 import { JobSandbox } from '../cloud/sandbox.ts'
 import { packageDownload } from '../cloud/registry.ts'
-import { digest } from '../cloud/personal.ts'
+import { digest } from '../cloud/jobs.ts'
 import { webHost } from '../cloud/web-host.ts'
 import { contract } from '../server/contract.ts'
 import type { Project } from '../src/model.ts'
@@ -78,7 +78,8 @@ test('cloud verifier records a plain site and a separately installed and built s
   const scratch = mkdtempSync(join(tmpdir(), 'slop-runtime-'))
   t.after(() => rmSync(scratch, { recursive: true, force: true }))
   const { id: project } = await h.api('projects', { path: 'test/trails' })
-  await h.api('runs', { project, goal: 'Change style', criteria: '' })
+  h.change()
+  await h.api('reviews', { project, head: 'feature', goal: 'Change style', criteria: '' })
   const { state, save } = await read(h.db)
   const p = state.projects[0]
   if (p.runner?.kind !== 'browser') throw new Error('Expected browser app')
@@ -94,7 +95,7 @@ test('cloud verifier records a plain site and a separately installed and built s
   const secret = crypto.randomUUID()
   job.digest = await digest(secret)
   job.claimed = true
-  run.status = 'building'
+  run.status = 'verifying'
   await save()
   assert.ok(
     !contract.safeParse({
@@ -111,6 +112,8 @@ test('cloud verifier records a plain site and a separately installed and built s
     authenticate: async () => 'sandbox',
     source: {
       backend: 'Sandbox',
+      branches: async () => [],
+      resolve: async () => h.head(),
       repositories: async () => [],
       inspect: async () => {
         throw new Error()
@@ -189,7 +192,7 @@ test('cloud verifier records a plain site and a separately installed and built s
       { DB: h.db, MEDIA: h.media, SANDBOX },
     )
   }
-  assert.equal((await send('runtime-start', 'POST', {}, 'wrong')).status, 409)
+  assert.equal((await send('runtime-start', 'POST', {}, 'wrong')).status, 400)
   assert.equal((await send('runtime-init', 'PUT', Buffer.from('x'))).status, 400)
   const call = async (step: string, method?: string, body?: object | Buffer) => {
     const res = await send(step, method, body)
@@ -199,7 +202,7 @@ test('cloud verifier records a plain site and a separately installed and built s
   const local: Project = { ...p, path: h.repo }
   const signal = new AbortController().signal
   const host = webHost(local, call, signal)
-  await checkBaseline(local, run.base, signal, host)
+  await rehearseProject(local, run.base, signal, { host })
   assert.equal(guests.size, 0)
   const next = await read(h.db)
   next.state.runs[0].status = 'verifying'
@@ -254,7 +257,7 @@ test('cloud verifier records a plain site and a separately installed and built s
     { cwd: h.repo, env: { PATH: process.env.PATH, HOME: scratch } },
   )
   run.candidate = commit()
-  const checks = await verify(local, run, scratch, signal, undefined, host)
+  const checks = await verify(local, run, scratch, signal, host)
   assert.match(checks.join(' '), /Before · Project checks passed · App server ready/)
   assert.match(
     checks.join(' '),

@@ -1,16 +1,20 @@
 export async function request(path: string, body?: object, signal?: AbortSignal) {
   const response = await fetch(
-    '/api/' + path,
+    './api/' + path,
     body
       ? {
           method: 'POST',
+          redirect: 'error',
           signal,
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(body),
         }
-      : { signal },
+      : { signal, redirect: 'error' },
   )
-  if (!response.ok) throw new Error((await response.json()).error ?? 'Request failed.')
+  if (!response.ok) {
+    const data = await response.json().catch(() => null)
+    throw Error(data?.error ?? 'Request failed. Check your connection to Slopworks.')
+  }
   return response.json()
 }
 
@@ -35,7 +39,7 @@ export async function inspectRequest(
   }
   const leave = () => {
     navigator.sendBeacon(
-      '/api/' + session,
+      './api/' + session,
       new Blob([JSON.stringify({ cancel: true })], { type: 'application/json' }),
     )
   }

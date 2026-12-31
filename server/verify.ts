@@ -7,7 +7,6 @@ import {
   createReport,
   finishReport,
   recorder,
-  proposedCheck,
   commandEvidence,
   type RecordResult,
 } from './evidence.ts'
@@ -20,16 +19,16 @@ import {
   type WebHost,
   type WebApp,
 } from './providers/browser.ts'
-import { DemoError, demonstrate, inspectPage, type Transitions } from './providers/demo.ts'
+import { demonstrate, type Transitions } from './providers/demo.ts'
 import { isolateClipboard } from './providers/clipboard.ts'
-import { PlanError, planDemo, type Feature, type Acceptance, type Ask } from './feature.ts'
-import { previewSheet } from './providers/visual.ts'
+import type { Feature, Acceptance } from './feature.ts'
+
 import { terminal } from './providers/cli.ts'
 import { ownerFeature } from './proof.ts'
 
 type Side = 'before' | 'after'
 // The old importer generated body-only scenarios for arbitrary apps.
-export function runtimeProfile(p: Project): Project {
+function runtimeProfile(p: Project): Project {
   const r = p.runner
   if (
     r?.kind === 'browser' &&
@@ -41,7 +40,7 @@ export function runtimeProfile(p: Project): Project {
     return { ...p, visible: [], runner: { ...r, steps: [] } }
   return p
 }
-export function withNavigation(p: Project, requirements?: Acceptance): Project {
+function withNavigation(p: Project, requirements?: Acceptance): Project {
   const nav = requirements?.[0]?.navigation
   const base = runtimeProfile(p)
   if (!nav?.length || base.runner?.kind !== 'browser') return base
@@ -54,13 +53,9 @@ function logCommands(record: RecordResult) {
 function codeOnly(p: Project) {
   return p.runner?.kind === 'cli' && !p.runner.command.length
 }
-// Seconds before the end of each recording. Measuring from the end
-// avoids guessing how long the page took to load before the demo.
-export type DemoTimings = Map<View, number[]>
 type Capture = {
   record?: RecordResult
   report?: Verification
-  timings?: DemoTimings
   browser: Browser
   project: Project
   side: Side
@@ -72,9 +67,7 @@ type Capture = {
   filmed: boolean
   defect?: boolean
   quiet?: boolean
-  preview?: Map<string, Buffer>
-  observations?: string[]
-  controls?: Project['controls']
+
   feature?: Feature
   baseline?: Buffer
   replay?: Transitions
@@ -232,41 +225,7 @@ async function capture(c: Capture, group: View[]) {
         await page
           .locator('slopworks-pointer,slopworks-click')
           .evaluateAll((nodes) => nodes.forEach((n) => n.remove()))
-      if (c.observations) {
-        if (c.controls && runner?.kind !== 'cli') {
-          // Use only visible control labels and stable source identifiers. Never
-          // rank on input values, hidden fields, arbitrary data or log messages.
-          const controls = await page
-            .locator(
-              'button:visible, input:visible, select:visible, a:visible, textarea:visible, [role="button"]:visible',
-            )
-            .evaluateAll((nodes) =>
-              nodes.slice(0, 70).flatMap((el) => {
-                const label = (
-                  el.getAttribute('aria-label') ||
-                  el.getAttribute('placeholder') ||
-                  el.querySelector('label')?.textContent ||
-                  (el as HTMLInputElement).labels?.[0]?.textContent ||
-                  (el.matches('button,a,[role="button"]') ? el.textContent : '') ||
-                  ''
-                )
-                  .trim()
-                  .slice(0, 100)
-                const identifiers = ['id', 'data-testid', 'name']
-                  .map((k) => el.getAttribute(k) ?? '')
-                  .filter((id) => /^[A-Za-z][\w-]{2,63}$/.test(id))
-                return label && identifiers.length ? [{ label, identifiers }] : []
-              }),
-            )
-          c.controls.push(...controls)
-        }
-        const rendered =
-          runner?.kind === 'cli'
-            ? frames.get(view)!.toString().slice(0, 6000)
-            : await inspectPage(page)
-        c.observations.push(view + ' after project checks: ' + rendered)
-      }
-      if (c.quiet && !c.preview) continue
+      if (c.quiet) continue
       const screenshot = () =>
         page.screenshot({
           path: c.replay || c.quiet ? undefined : join(c.dir, view + '-' + side + '.png'),
@@ -286,7 +245,7 @@ async function capture(c: Capture, group: View[]) {
         })
         continue
       }
-      if (c.preview) c.preview.set(view, image)
+
       if (c.replay && !c.baseline?.equals(image)) {
         // Allow one more paint, without repeating any actions or accepting
         // a different starting view as evidence of a behavior change.
@@ -319,54 +278,23 @@ async function capture(c: Capture, group: View[]) {
           await dialog.dismiss().catch(() => {})
         }
       })
-      try {
-        const comparison = c.replay
-          ? { replay: c.replay }
-          : c.defect || (frames.has(group[0]) && c.baseline?.equals(frames.get(group[0])!))
-            ? { record: transitions }
-            : undefined
-        demo = await demonstrate(page, c.feature, signal, comparison, group[0], () => {
-          beforeAction = exceptions.length
-        })
-        if (demo.difference && c.defect && proof?.kind === 'browser') {
-          const first = proof.cases[0]
-          if (demo.difference.step !== (first.field ? 3 : 2))
-            throw Error('Defect not reproduced. Only a neighboring example failed on Before.')
-          if (
-            first.preserve &&
-            (await page.locator(first.preserve).filter({ visible: true }).count()) !== 1
-          )
-            throw Error('Expected the preserved element on Before after the first example.')
-        }
-        const { actions } = demo
-        if (c.timings && actions.length) {
-          const end = performance.now()
-          const first = actions[0],
-            last = actions.at(-1)!
-          // Successive gestures share a boundary. Sample inside the last
-          // gesture so the two middle frames do not repeat that instant.
-          const times =
-            actions.length === 1
-              ? [first.before, (first.before + first.after) / 2, first.after, end - 180]
-              : [
-                  first.before,
-                  first.after,
-                  last.before + Math.min(290, (last.after - last.before) / 2),
-                  last.after + 180,
-                ]
-          c.timings.set(
-            group[0],
-            times.map((t) => (end - t) / 1000),
-          )
-        } else c.timings?.delete(group[0])
-      } catch (e) {
-        if (e instanceof DemoError && e.planFailure) {
-          throw new DemoError(
-            e.message + '\nObserved UI: ' + (await inspectPage(page)).slice(0, 1600),
-            true,
-          )
-        }
-        throw e
+      const comparison = c.replay
+        ? { replay: c.replay }
+        : c.defect || (frames.has(group[0]) && c.baseline?.equals(frames.get(group[0])!))
+          ? { record: transitions }
+          : undefined
+      demo = await demonstrate(page, c.feature, signal, comparison, group[0], () => {
+        beforeAction = exceptions.length
+      })
+      if (demo.difference && c.defect && proof?.kind === 'browser') {
+        const first = proof.cases[0]
+        if (demo.difference.step !== (first.field ? 3 : 2))
+          throw Error('Defect not reproduced. Only a neighboring example failed on Before.')
+        if (
+          first.preserve &&
+          (await page.locator(first.preserve).filter({ visible: true }).count()) !== 1
+        )
+          throw Error('Expected the preserved element on Before after the first example.')
       }
     } else if (runner && !c.quiet) {
       // Keep motion visible after reaching a manual scene on either commit.
@@ -432,40 +360,6 @@ async function capture(c: Capture, group: View[]) {
   }
 }
 
-// Inspect the rendered candidate without filming model latency or failed attempts.
-async function observe(
-  browser: Browser,
-  p: Project,
-  run: Run,
-  root: string | WebApp,
-  signal: AbortSignal,
-) {
-  const rendered: string[] = []
-  for (const view of ['desktop', 'mobile'] as const) {
-    const context = await browser.newContext({
-      viewport: views[view],
-      serviceWorkers: 'block',
-      reducedMotion: 'reduce',
-    })
-    context.setDefaultTimeout(5000)
-    try {
-      const assets = await serveSnapshot(context, p, run.candidate!, root)
-      const page = await context.newPage()
-      try {
-        await openPage(page, typeof root === 'object' ? root.entry : p.entry)
-        assets()
-        await runScenario(p, new Map([[view, page]]), 'after', run.criteria, signal)
-      } finally {
-        signal.throwIfAborted()
-        assets()
-      }
-      rendered.push(view + ' after regression steps: ' + (await inspectPage(page)))
-    } finally {
-      await context.close()
-    }
-  }
-  return rendered.join('\n')
-}
 async function savedChecks(c: Capture, group: View[]) {
   for (const saved of c.project.regressions ?? []) {
     if (!saved.feature?.requirements.some((r) => !r.view || r.view === group[0])) continue
@@ -494,12 +388,12 @@ async function savedChecks(c: Capture, group: View[]) {
   }
 }
 
-// Exercise the pinned commit without saving media or starting a proposal.
+// Exercise the pinned commit without saving media or creating a review.
 export async function rehearseProject(
   p: Project,
   sha: string,
   signal: AbortSignal,
-  mode: 'checks' | 'preview' | 'observe' = 'checks',
+
   options?: { proof?: Run['proof']; host?: WebHost; observe?: boolean; report?: Verification },
 ) {
   signal.throwIfAborted()
@@ -520,9 +414,6 @@ export async function rehearseProject(
   const close = () => void browser.close().catch(() => {})
   signal.addEventListener('abort', close, { once: true })
   const names = viewsFor(p.runner?.kind)
-  const frames = mode === 'preview' ? new Map<string, Buffer>() : undefined
-  const observations: string[] | undefined = mode === 'observe' || options?.observe ? [] : undefined
-  const controls: Project['controls'] = []
   try {
     let built = false
     const run = async (root?: string | WebApp, vite = false) => {
@@ -537,23 +428,21 @@ export async function rehearseProject(
           proof: options?.proof,
           record,
           quiet: true,
-          preview: frames,
-          observations,
-          controls,
+
           side: 'before',
           criteria: '',
           dir: '',
           filmed: false,
         }
         await capture(c, group)
-        if (mode === 'checks') await savedChecks(c, group)
+        await savedChecks(c, group)
       }
     }
     if (p.runner && p.runner.kind !== 'cli' && p.runner.web) {
       await appHost(p, signal, options?.host)(sha, run, record && logCommands(record))
     } else if (p.runner) await inSnapshot(p, sha, signal, run, record && logCommands(record))
     else await run()
-    const image = frames ? await previewSheet(browser, frames) : undefined
+
     signal.throwIfAborted()
     const checks = [
       p.runner?.setup && 'Setup',
@@ -561,77 +450,41 @@ export async function rehearseProject(
       p.runner?.check && 'Project checks',
       ...names,
     ].filter(Boolean)
-    return { checks, image, observation: observations?.join('\n'), controls }
+    return { checks }
   } finally {
     signal.removeEventListener('abort', close)
     await browser.close()
   }
 }
-// Test the exact pinned revision before any implementation work. Only share
-// runtime observations when the owner has opted in for this particular build.
-export async function checkBaseline(
-  p: Project,
-  sha: string,
-  signal: AbortSignal,
-  host?: WebHost,
-  proof?: Run['proof'],
-  observe = false,
-  report: Verification = { observations: [], tests: [], media: 'none' },
-) {
-  try {
-    const result = await rehearseProject(p, sha, signal, 'checks', { host, proof, observe, report })
-    return observe ? { ...p, observation: result.observation, controls: result.controls } : p
-  } catch (error) {
-    signal.throwIfAborted()
-    const prefix = 'Baseline check failed before implementation. '
-    throw Error(prefix + (error as Error).message)
-  }
-}
-
-export function baselineProof(run: Run) {
+function baselineProof(run: Run) {
   const startup = (run.requirements ?? run.feature?.requirements)?.[0]?.startup
   return run.proof ?? (startup ? { kind: 'startup' as const, ...startup } : undefined)
 }
 
-// Runtime output can contain data outside the source selection. Send it only
-// after separate permission, and never cache it across commits or runs.
-export async function observedProject(
-  p: Project,
-  sha: string,
-  signal: AbortSignal,
-  host?: WebHost,
-) {
-  if (!p.shareRuntime) return p
-  const { observation, controls } = await rehearseProject(p, sha, signal, 'observe', { host })
-  return { ...p, observation, controls }
-}
-export type Planning = { requirements: Acceptance; ask: Ask }
 export async function verify(
   p: Project,
   run: Run,
   dir: string,
   signal: AbortSignal,
-  planning?: Planning,
   host?: WebHost,
-  timings?: DemoTimings,
 ) {
   signal.throwIfAborted()
-  if (!run.candidate || run.base === run.candidate) throw Error('No new changes were produced.')
-  const requirements = planning?.requirements ?? run.requirements ?? run.feature?.requirements
+  if (!run.candidate || run.base === run.candidate)
+    throw Error('The selected revisions are identical.')
+  const requirements = run.requirements ?? run.feature?.requirements
   const report: Verification = createReport(p, run)
   run.verification = report
   const original = runtimeProfile(p)
   p = withNavigation(p, requirements)
   if (requirements?.[0]?.manual) {
     if (run.rerecord || run.defect || run.proof || run.feature)
-      throw new PlanError('This task requires an executable demo.')
+      throw Error('This check needs a runnable example.')
     report.manual = requirements[0].label
-    planning = undefined
   }
   report.navigation = requirements?.[0]?.navigation?.map((step) =>
     JSON.stringify(step).slice(0, 760),
   )
-  await proposedCheck(p, run, signal, report)
+
   if (codeOnly(p)) {
     if (run.criteria || run.proof || run.feature || p.regressions?.length)
       throw Error('A required assertion needs a runnable example.')
@@ -733,101 +586,58 @@ export async function verify(
               group,
             )
         }
-        let rendered = ''
-        let replanned = !!run.feature
-        if (side === 'after' && planning && root && !run.feature) {
-          rendered = await observe(browser, p, run, root, signal)
-          try {
-            run.feature = await planDemo(planning.ask, p, run, planning.requirements, rendered)
-          } catch (e) {
-            if (!(e instanceof Error && e.message.startsWith('Verifier returned'))) throw e
-            replanned = true
-            run.feature = await planDemo(
-              planning.ask,
-              p,
-              run,
-              planning.requirements,
-              rendered,
-              undefined,
-              e.message,
-            )
-          }
-        }
-        // If the plan targets the wrong element or proves no effect, correct it once and recapture
-        // both viewports from scratch with the same plan.
-        for (;;) {
-          try {
-            for (const group of groups) {
-              const view = group[0]
-              if (replay && !transitions.has(view)) continue
-              const {
-                frames,
-                transitions: observed,
-                difference,
-                crash,
-              } = await capture(
-                {
-                  browser,
-                  timings: replay ? undefined : timings,
-                  report,
-                  record: replay ? undefined : recorder(report, side),
-                  defect: run.defect,
-                  baseline:
-                    (!changed || run.defect) && runner?.kind === 'browser'
-                      ? baseline.get(view)
-                      : undefined,
-                  replay: replay ? transitions.get(view) : undefined,
-                  filmed: !!planning || !!run.feature,
-                  feature: run.feature,
-                  proof,
-                  project: p,
-                  side,
-                  sha,
-                  dir,
-                  criteria: side === 'after' ? run.criteria : '',
-                  signal,
-                  root,
-                },
-                group,
-              )
-              if (replay) {
-                if (!difference) {
-                  for (const version of ['before', 'after'] as const)
-                    recorder(report, version)('Slopworks', view + ' · Interaction replay', {
-                      status: 'observed',
-                      value: 'Matched',
-                    })
-                }
-                if (difference) {
-                  const { step, label } = difference
-                  differences.push(
-                    `Behavior change on ${view} · Demo step ${step} failed on Before and passed on After · ${label}${crash ? ' · Before exception: ' + crash : ''}`,
-                  )
-                }
-                continue
-              }
-              if (observed.size) transitions.set(view, observed)
-              for (const [view, frame] of frames) {
-                if (side === 'before') baseline.set(view, frame)
-                else if (!baseline.get(view)?.equals(frame)) changed = true
-              }
+        for (const group of groups) {
+          const view = group[0]
+          if (replay && !transitions.has(view)) continue
+          const {
+            frames,
+            transitions: observed,
+            difference,
+            crash,
+          } = await capture(
+            {
+              browser,
+              report,
+              record: replay ? undefined : recorder(report, side),
+              defect: run.defect,
+              baseline:
+                (!changed || run.defect) && runner?.kind === 'browser'
+                  ? baseline.get(view)
+                  : undefined,
+              replay: replay ? transitions.get(view) : undefined,
+              filmed: !!run.feature,
+              feature: run.feature,
+              proof,
+              project: p,
+              side,
+              sha,
+              dir,
+              criteria: side === 'after' ? run.criteria : '',
+              signal,
+              root,
+            },
+            group,
+          )
+          if (replay) {
+            if (!difference) {
+              for (const version of ['before', 'after'] as const)
+                recorder(report, version)('Slopworks', view + ' · Interaction replay', {
+                  status: 'observed',
+                  value: 'Matched',
+                })
             }
-            break
-          } catch (e) {
-            if (replay || !planning || replanned || !(e instanceof DemoError && e.planFailure))
-              throw e
-            replanned = true
-            changed = false
-            transitions.clear()
-            run.feature = await planDemo(
-              planning.ask,
-              p,
-              run,
-              planning.requirements,
-              rendered,
-              run.feature,
-              e.message,
-            )
+            if (difference) {
+              const { step, label } = difference
+              differences.push(
+                `Behavior change on ${view} · Demo step ${step} failed on Before and passed on After · ${label}${crash ? ' · Before exception: ' + crash : ''}`,
+              )
+            }
+            continue
+          }
+          if (observed.size) transitions.set(view, observed)
+          for (const [view, frame] of frames) {
+            if (side === 'before') baseline.set(view, frame)
+            else if (!baseline.get(view)?.equals(frame)) changed = true
           }
         }
       }
@@ -860,13 +670,12 @@ export async function verify(
           })
           break
         }
-        if (error instanceof DemoError || error instanceof PlanError) throw error
         throw new Error(side + ' verification failed. ' + (error as Error).message)
       }
     }
     if (run.defect && !differences.length)
       throw Error(
-        'Defect not reproduced. No failing interaction on Before was shown to pass on After. Describe the failing action and expected result, or specify the visual change you want.',
+        'Defect not reproduced. No failing interaction on Before was shown to pass on After.',
       )
     const specific =
       proof?.kind === 'cli'

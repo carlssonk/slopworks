@@ -1,14 +1,13 @@
-import { SentPrompts } from './Prompts'
-import { Discussion } from './AnswerCard'
+import { prerequisite } from './autopilot'
+import { Handoff } from './Handoff'
+import { GitPullRequestArrow } from 'lucide-react'
+import { busy, agentNames, type Agent } from './model'
+import { checksFailed, visibilityOnly } from './verification'
+import { InspectView } from './InspectView'
+import { Diff } from './Diff'
 import { ScenePair } from './ScenePair'
-import { blocksDecision } from './model'
 import { VerificationSummary } from './VerificationSummary'
 import { hasMedia, hasVideo, concerns, finding } from './verification'
-import { effortSummary, visibilityOnly } from './effort'
-import { OpinionPanel, useSecondOpinion } from './SecondOpinion'
-import { useReviewTime } from './reviewTime'
-import { AppliedPreferences } from './Preferences'
-import { VisualBadge, VisualDetails } from './VisualReview'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { request } from './request'
@@ -36,8 +35,6 @@ import {
 } from 'lucide-react'
 import {
   views,
-  autonomyTitle,
-  taskKind,
   viewsFor,
   type View,
   type State,
@@ -46,22 +43,22 @@ import {
   type Project,
   type Region,
 } from './model'
-import { Modal, ProjectIcon, labels, ago, IdeaGuidance } from './shared'
+import { Modal, ProjectIcon, labels, ago } from './shared'
 import { Recording } from './Recording'
 import { RegionPreview } from './RegionPreview'
 import { RevisionPicker } from './RevisionPicker'
 export function Review({
   initial,
   state,
-  preview,
-  agent,
+  revise,
+  conversation,
   history,
   project,
   locked,
   act,
 }: {
-  preview?: boolean
-  agent: string
+  revise: (run: Run) => void
+  conversation: (id: string) => void
   state: State
   initial: Run
   history: Run[]
@@ -74,46 +71,42 @@ export function Review({
     region?: Region,
     moment?: Moment,
     saveCheck?: boolean,
-    reviewMs?: number,
+    agent?: Agent,
   ) => Promise<boolean>
 }) {
   const [revision, setRevision] = useState(initial.id)
   const root = history.find((item) => item.id === revision) ?? initial
   const run = root
-  const opinion = useSecondOpinion(run, state)
   const manual = visibilityOnly(run.feature)
   const media = hasMedia(run)
   const video = hasVideo(run)
   const issues = run.verification ? concerns(run.verification) : []
   const regressions = issues.filter((r) => finding(r) === 'New failure').length
+  const failed = issues.filter((row) => row.after?.status === 'failed').length
   const warning = regressions
     ? regressions + ' new failure' + (regressions === 1 ? '' : 's')
-    : issues.length
-      ? issues.length + ' to review'
-      : ''
+    : failed
+      ? failed + ' failed'
+      : issues.length
+        ? issues.length + ' to review'
+        : ''
   const selectors = new Set(
     run.feature?.steps.flatMap((step) =>
       'visible' in step && manual.has(step.test - 1) ? [step.visible] : [],
     ),
   )
-  const effort = effortSummary(run)
-  const session = run.autonomy
-    ? state.autonomy?.sessions.find((s) => s.id === run.autonomy)
-    : undefined
-  const plan = session && state.autonomy?.plans.find((p) => p.id === session.plan)
-  const idea = session?.findings
-    .find((f) => f.project === run.project)
-    ?.ideas.find((i) => i.run === run.id)
   const article = useRef<HTMLElement>(null)
   const latest = history[0]
   const historical = latest.id !== root.id
   const actionable = !historical && root.status === 'review'
+  const waiting = prerequisite(run, state.runs)
+  const staleSettings = run.imported && run.profileVersion !== (project.version ?? project.id)
   const siblings = state.runs.filter(
-    (r) => r.id !== root.id && r.project === root.project && r.status === 'review',
-  )
-  const reviewTime = useReviewTime(
-    article,
-    !preview && initial.status === 'review' ? initial.id : undefined,
+    (r) =>
+      r.id !== root.id &&
+      r.project === root.project &&
+      r.status === 'review' &&
+      (!run.autopilot || run.autopilot.id !== r.autopilot?.id),
   )
   const scenes = state.scenes?.[run.id]
   const [selection, setSelection] = useState<string>()
@@ -142,23 +135,39 @@ export function Review({
   const [panel, setPanel] = useState('')
   const changes = run.repositories?.filter((r) => r.candidate)
   const surface = changes?.find((r) => r.id === run.previewRepo)
+  const source = surface?.source ?? run.source
+  const sourceLabel = source === run.candidate ? source?.slice(0, 8) : (source ?? run.provider)
   const partial = changes?.some((r) => r.published)
   const evidence = panel === 'checks' || panel === 'diff'
+  const [fullDiff, setFullDiff] = useState(false)
   const [expanded, setExpanded] = useState(false)
   const [reason, setReason] = useState('')
   const [region, setRegion] = useState<Region>()
-  const blocked = (action: string) =>
-    locked || state.runs.some((r) => r.project === run.project && blocksDecision(r, action))
+  const task = state.tasks?.find((t) => t.id === run.task)
+  const remote = state.access === 'phone'
+  const [recipient, setRecipient] = useState<Agent | ''>()
+  const agent = recipient ?? (task?.review === run.id ? task.agent : state.agents?.[0])
+  const inProgress = task?.status === 'working' && task.review === run.id && !task.autopilot
+
+  const blocked = () =>
+    locked ||
+    inProgress ||
+    state.runs.some(
+      (r) =>
+        busy(r) &&
+        (r.parent === run.id || (r.project === run.project && r.status === 'publishing')),
+    )
   const redirect = panel === 'redirect'
   function closeDecision() {
     setPanel('')
     setReason('')
+    setRecipient(undefined)
     setRegion(undefined)
     setMoment(undefined)
   }
   const feedback = panel === 'redirect' || panel === 'reject'
   const [branch, setBranch] = useState<{ head?: string; error?: string; changed?: string[] }>({})
-  const checkHead = actionable && (panel === 'approve' || redirect)
+  const checkHead = actionable && panel === 'approve'
   useEffect(() => {
     setBranch({})
     if (!checkHead) return
@@ -188,9 +197,14 @@ export function Review({
           : run.diff?.split('\n').some((line) => /^\+\+\+ b\/.+\.html$/.test(line))
             ? 'Markup changed'
             : 'CSS only'
-  const toggle = (s: string) => setPanel(panel === s ? '' : s)
+  const toggle = (s: string) => {
+    setExpanded(false)
+    setPanel(!expanded && panel === s ? '' : s)
+  }
   function viewRevision(id: string) {
     setRevision(id)
+    if (!viewsFor(history.find((h) => h.id === id)?.recording?.kind).includes(device))
+      setDevice(viewsFor(history.find((h) => h.id === id)?.recording?.kind)[0])
     elapsed.current = 0
     const nextScenes = state.scenes?.[id]
     if (scene || nextScenes?.length) {
@@ -212,39 +226,48 @@ export function Review({
   const description = (
     <>
       <h2>{run.goal}</h2>
-      {actionable &&
-        run.profileVersion &&
-        run.profileVersion !== (project.version ?? project.id) && (
-          <p>
-            Project settings changed since this task started. Approval checks current file
-            permissions.
-          </p>
-        )}
-      {root.refreshIssue && <p role="alert">Update blocked · {root.refreshIssue}</p>}
-      {root.refreshPending && <p>Waiting to check the latest approved version.</p>}
+      {run.autopilot && (
+        <p className="pilot-step">
+          Autopilot · Change {run.autopilot.step}
+          {waiting && (
+            <>
+              {' '}
+              ·{' '}
+              <a onClick={() => setPanel('')} href={'#' + run.autopilot.previous}>
+                {waiting}
+              </a>
+            </>
+          )}
+          {run.autopilot.suggestions && !waiting && (
+            <> · Recommended · {run.autopilot.suggestions[0]}</>
+          )}
+        </p>
+      )}
+      {actionable && staleSettings && (
+        <p>Project settings changed. Import a new revision before releasing.</p>
+      )}
       {run.refresh && (
         <p>
           Reverified against {run.branch} · {run.base.slice(0, 8)}
         </p>
       )}
       {run.rerecord && <p>New recording · Same commit</p>}
-      {run.visualRepair && (
+      {run.changeRequest && (
         <p>
-          Visual repair · {run.visualRepair.view} · {run.visualRepair.kind}
+          <b>Requested changes</b> {run.changeRequest.text}
         </p>
       )}
-      {run.feedback && !run.rerecord && !run.visualRepair && (
+      {run.feedback && (
         <p>
           {run.moment && (
             <b>
-              {run.moment.device} · {run.moment.seconds.toFixed(2)}s
+              {run.moment.device} · {run.moment.seconds.toFixed(2)}s ·{' '}
             </b>
           )}
           {run.region && <Scan className="mr-1 inline-block" aria-label="Marked screenshot" />}
-          <b>v{run.revision} request</b> <span>{run.feedback}</span>
+          <b>Feedback on v{run.revision - 1}</b> <span>{run.feedback}</span>
         </p>
       )}
-      <Discussion run={run} />
       {run.reason && (
         <p>
           <b>Reason</b> {run.reason}
@@ -252,10 +275,106 @@ export function Review({
       )}
     </>
   )
+  const passed =
+    run.verification?.observations.filter((row) => row.after?.status === 'passed').length ?? 0
+  const limited =
+    !media || !!run.verification?.manual || !!manual.size || (!scene && !run.feature && !video)
+  const coverage = !media
+    ? 'No visual comparison'
+    : run.verification?.manual
+      ? 'Manual review needed'
+      : manual.size
+        ? 'Check by eye'
+        : scene
+          ? 'Matched scene · ' + scene.label
+          : run.feature
+            ? 'Feature demo in After'
+            : video
+              ? 'Inspect recording'
+              : 'Interactions untested'
+  const diff = changes ? (
+    <div className="linked-diffs">
+      {changes.map((r, i) => (
+        <details key={r.id} open={i === 0 || undefined}>
+          <summary>
+            {r.key} · {r.branch} · {r.candidate?.slice(0, 8)}
+          </summary>
+          <Diff text={r.diff} />
+        </details>
+      ))}
+    </div>
+  ) : (
+    <Diff text={run.diff} />
+  )
+  const actions = (
+    <div className="actions">
+      {actionable && (
+        <>
+          <button
+            className="approve"
+            disabled={blocked() || !!waiting}
+            title={waiting}
+            onClick={() => (staleSettings ? revise(run) : toggle('approve'))}
+          >
+            <span className="action-icon">
+              {staleSettings ? <GitPullRequestArrow /> : <Check />}
+            </span>
+            <span className="action-label">{staleSettings ? 'Recheck' : 'Approve'}</span>
+          </button>
+          <button
+            disabled={blocked() || partial}
+            onClick={() => {
+              setCue(mode === 'After' ? elapsed.current : 0)
+              if (run.changeRequest && (remote || state.agents?.length)) {
+                const note = run.changeRequest
+                setReason(note.text)
+                setRegion(note.region)
+                setMoment(note.moment)
+                setCue(note.moment?.seconds ?? 0)
+                if (note.region || note.moment) {
+                  setSelection('')
+                  setDevice((note.region ?? note.moment)!.device)
+                  setPlayback(!!note.moment)
+                }
+              } else if (run.changeRequest) {
+                toggle('handoff')
+                return
+              }
+              toggle('redirect')
+            }}
+          >
+            <span className="action-icon">
+              <MessageCircle />
+            </span>
+            <span className="action-label">Feedback</span>
+          </button>
+
+          <button
+            className="reject"
+            disabled={blocked() || partial}
+            onClick={() => toggle('reject')}
+          >
+            <span className="action-icon">
+              <X />
+            </span>
+            <span className="action-label">Reject</span>
+          </button>
+        </>
+      )}
+      <button aria-expanded={panel === 'diff'} onClick={() => toggle('diff')}>
+        <span className="action-icon">
+          <CodeXml />
+        </span>
+        <span className="action-label">View diff</span>
+      </button>
+    </div>
+  )
   const controls = !media ? (
     <div className="controls row">
       <strong>Code changes</strong>
-      <span>Diff · v{run.revision}</span>
+      <button className="plain" onClick={() => setFullDiff(true)}>
+        <Maximize2 /> Expand diff
+      </button>
     </div>
   ) : (
     <div className="controls row" data-stills={(video && !playback) || undefined}>
@@ -267,6 +386,9 @@ export function Review({
             onClick={() => {
               if (evidence && !expanded) setPanel('')
               if (mode !== m) elapsed.current = 0
+              if (m === 'Compare' && !expanded && window.matchMedia('(max-width: 740px)').matches) {
+                setExpanded(true)
+              }
               setMode(m)
             }}
           >
@@ -367,9 +489,7 @@ export function Review({
     </div>
   )
   const comparison = !media ? (
-    <pre tabIndex={0} className="code-comparison">
-      {run.diff}
-    </pre>
+    <div className="code-comparison">{diff}</div>
   ) : (
     <div className={'stage ' + orientation}>
       {!scene && (device === 'mobile' || !expanded) && (
@@ -378,7 +498,7 @@ export function Review({
           alt=""
           draggable={false}
           src={
-            '/api/media/' +
+            './api/media/' +
             run.id +
             '/' +
             device +
@@ -419,7 +539,7 @@ export function Review({
               key={run.id + device + side}
               alt={side + ' · ' + device + ' · v' + run.revision + ' · ' + run.goal}
               draggable={false}
-              src={'/api/media/' + run.id + '/' + device + '-' + side + '.png'}
+              src={'./api/media/' + run.id + '/' + device + '-' + side + '.png'}
               style={{
                 clipPath:
                   i === 0
@@ -433,6 +553,12 @@ export function Review({
         )}
         {mode === 'Compare' && (
           <>
+            <span className="compare-label left-1" hidden={split < 25}>
+              Before
+            </span>
+            <span className="compare-label right-1" hidden={split > 75}>
+              After
+            </span>
             <span className="wire" style={{ left: split + '%' }}>
               <span>
                 <ChevronsLeftRight />
@@ -458,7 +584,7 @@ export function Review({
       tabIndex={-1}
       aria-label={run.goal}
       onKeyDown={(e) => {
-        if (e.key === 'Escape' && !expanded && evidence) setPanel('')
+        if (e.key === 'Escape' && !expanded && !fullDiff && evidence) setPanel('')
       }}
     >
       <div className="post">
@@ -466,7 +592,10 @@ export function Review({
           {controls}
           <div className="media">
             <div className="capture" inert={evidence}>
-              {!(scene && expanded) && !(playback && (expanded || evidence || panel)) && comparison}
+              {(media || !evidence) &&
+                !(scene && expanded) &&
+                !(playback && (expanded || evidence || panel)) &&
+                comparison}
             </div>
             {evidence && (
               <div className="evidence" key={run.id}>
@@ -474,6 +603,15 @@ export function Review({
                   <strong>
                     {panel === 'checks' ? 'Checks' : 'Diff'} · v{run.revision}
                   </strong>
+                  {panel === 'diff' && (
+                    <button
+                      className="icon ml-auto"
+                      aria-label="Expand diff"
+                      onClick={() => setFullDiff(true)}
+                    >
+                      <Maximize2 />
+                    </button>
+                  )}
                   <button className="icon" aria-label="Close panel" onClick={() => setPanel('')}>
                     <X />
                   </button>
@@ -482,16 +620,6 @@ export function Review({
                 {panel === 'checks' && (
                   <section className="details" tabIndex={0}>
                     <VerificationSummary run={run} />
-                    {run.sceneModule && (
-                      <details>
-                        <summary>Agent-proposed scene</summary>
-                        <p>
-                          This script sets up the view for human review. It is separate from the
-                          proposed changes and independent checks.
-                        </p>
-                        <pre className="whitespace-pre-wrap wrap-anywhere">{run.sceneModule}</pre>
-                      </details>
-                    )}
                     {!!scenes?.length && (
                       <p>
                         {scene?.id === 'capture'
@@ -502,11 +630,11 @@ export function Review({
                     )}
                     {run.goal.length > 135 && (
                       <details>
-                        <summary>Full prompt</summary>
+                        <summary>Full description</summary>
                         <p className="whitespace-pre-wrap wrap-anywhere">{run.goal}</p>
                       </details>
                     )}
-                    {run.proof && (
+                    {run.proof && run.proof.kind !== 'browser' && (
                       <details>
                         <summary>Owner check · {run.proof.kind}</summary>
                         <pre className="whitespace-pre-wrap wrap-anywhere">
@@ -541,109 +669,9 @@ export function Review({
                         </ul>
                       </div>
                     )}
-                    {effort && (
-                      <p>
-                        <b>Auto effort</b> · {effort}
-                      </p>
-                    )}
-                    {!preview && state.pendingOpinions && (
-                      <OpinionPanel
-                        run={run}
-                        opinion={opinion}
-                        actionable={actionable}
-                        locked={blocked('redirect')}
-                        revise={(text) => {
-                          setCue(mode === 'After' ? elapsed.current : 0)
-                          setReason(text)
-                          setPanel('redirect')
-                        }}
-                      />
-                    )}
-                    {run.screenshots && (
-                      <p>The builder received the original desktop and mobile screenshots.</p>
-                    )}
-                    {run.investigated && (
-                      <p>One read-only investigation requested by the builder.</p>
-                    )}
-                    {run.challenge && (
-                      <div className="quote">
-                        <strong>Independent challenge · {run.challenge.verdict}</strong>
-                        {run.screenshots && run.challenge.verdict !== 'unavailable' && (
-                          <p>
-                            Compared verified before and after screenshots on desktop and mobile.
-                          </p>
-                        )}
-                        <p>{run.challenge.finding}</p>
-                        <p>{run.challenge.check}</p>
-                      </div>
-                    )}
-                    {!!run.dependsOn?.length && (
-                      <details>
-                        <summary>
-                          Based on {run.base.slice(0, 8)} · {run.dependsOn.length} prior approvals
-                        </summary>
-                        {run.dependsOn.map((id) => (
-                          <p key={id}>{state.runs.find((r) => r.id === id)?.goal ?? id}</p>
-                        ))}
-                      </details>
-                    )}
-                    {run.idea && (
-                      <div className="quote">
-                        <strong>From Ideas · source rechecked</strong>
-                        <p>
-                          {run.idea.file} · {run.idea.quote}
-                        </p>
-                        <p>
-                          Found on {run.idea.base.slice(0, 8)} · verified on {run.base.slice(0, 8)}
-                        </p>
-                      </div>
-                    )}
-                    {idea && (
-                      <div className="grid gap-2 text-sm wrap-anywhere">
-                        <strong>
-                          {taskKind(plan?.mode)} ·{' '}
-                          {plan?.mode === 'wildcard' ? 'Source evidence' : autonomyTitle(plan)}
-                        </strong>
-                        <IdeaGuidance idea={idea} />
-                        <p>{idea.evidence}</p>
-                        {plan?.mode === 'wildcard' && (
-                          <code>
-                            {idea.file} · {idea.quote}
-                          </code>
-                        )}
-                        <p>
-                          {plan?.mode === 'wildcard' && <strong>Expected benefit · </strong>}
-                          {idea.benefit}
-                        </p>
-                        <p>Expected · {idea.test}</p>
-                      </div>
-                    )}
-                    {run.visual && (
-                      <>
-                        <VisualDetails run={run} />
-                      </>
-                    )}
-                    <AppliedPreferences rules={run.preferences} />
-                    {!!run.memory?.length && (
-                      <details>
-                        <summary>Project memory used · {run.memory.length}</summary>
-                        <ul className="list-disc pl-5 text-sm">
-                          {run.memory.map((text) => (
-                            <li key={text}>{text}</li>
-                          ))}
-                        </ul>
-                      </details>
-                    )}
                     {run.builderReport && (
                       <details>
-                        <summary>
-                          {run.layers
-                            ? 'Agent’s closing message'
-                            : run.native
-                              ? 'Agent test notes'
-                              : 'Claude’s test notes'}{' '}
-                          · self-reported
-                        </summary>
+                        <summary>Original agent notes · self-reported</summary>
                         <p className="break-words whitespace-pre-wrap">
                           {run.builderReport.observation}
                         </p>
@@ -656,9 +684,6 @@ export function Review({
                         )}
                       </details>
                     )}
-                    {!state.cloud && !preview && run.provider !== 'Sample' && (
-                      <SentPrompts key={run.id} run={run.id} />
-                    )}
                     {run.feature && (
                       <>
                         <strong>Demo goals · After</strong>
@@ -670,7 +695,6 @@ export function Review({
                             </div>
                           ),
                         )}
-                        {run.repaired && <p>Demo completed after one repair.</p>}
                         <details>
                           <summary>Demo steps</summary>
                           <ol className="list-decimal pl-5">
@@ -687,43 +711,8 @@ export function Review({
                         </details>
                       </>
                     )}
-                    {!run.feature &&
-                      actionable &&
-                      !run.repositories &&
-                      !preview &&
-                      run.recording?.kind === 'browser' && (
-                        <>
-                          <Button
-                            variant="outline"
-                            type="button"
-                            disabled={blocked('redirect')}
-                            onClick={async () => {
-                              if (
-                                await act(
-                                  run,
-                                  'rerecord',
-                                  undefined,
-                                  undefined,
-                                  undefined,
-                                  undefined,
-                                  reviewTime.read(),
-                                )
-                              )
-                                reviewTime.reset()
-                            }}
-                          >
-                            <Film />
-                            Record feature demo
-                          </Button>
-                          <p>
-                            Uses {agent} to verify this commit in a new revision. No code changes.
-                            {run.verification?.manual &&
-                              ' Browser demos can check controls and text, but cannot verify the appearance of a canvas.'}
-                          </p>
-                        </>
-                      )}
                     <details>
-                      <summary>Run details</summary>
+                      <summary>Review details</summary>
                       {run.checks?.map((c, i) => (
                         <div key={i}>{c}</div>
                       ))}
@@ -733,68 +722,11 @@ export function Review({
                     </code>
                   </section>
                 )}
-                {panel === 'diff' &&
-                  (changes ? (
-                    <div className="linked-diffs">
-                      {changes.map((r, i) => (
-                        <details key={r.id} open={i === 0 || undefined}>
-                          <summary>
-                            {r.key} · {r.branch} · {r.candidate?.slice(0, 8)}
-                          </summary>
-                          <pre tabIndex={0}>{r.diff}</pre>
-                        </details>
-                      ))}
-                    </div>
-                  ) : (
-                    <pre tabIndex={0}>{run.diff}</pre>
-                  ))}
+                {panel === 'diff' && !fullDiff && diff}
               </div>
             )}
           </div>
-          <div className="actions">
-            {actionable && (
-              <>
-                <button
-                  className="approve"
-                  disabled={blocked('approve')}
-                  onClick={() => toggle('approve')}
-                >
-                  <span className="action-icon">
-                    <Check />
-                  </span>
-                  <span className="action-label">Approve</span>
-                </button>
-                <button
-                  disabled={blocked('redirect') || partial}
-                  onClick={() => {
-                    setCue(mode === 'After' ? elapsed.current : 0)
-                    toggle('redirect')
-                  }}
-                >
-                  <span className="action-icon">
-                    <MessageCircle />
-                  </span>
-                  <span className="action-label">Redirect</span>
-                </button>
-                <button
-                  className="reject"
-                  disabled={blocked('reject') || partial}
-                  onClick={() => toggle('reject')}
-                >
-                  <span className="action-icon">
-                    <X />
-                  </span>
-                  <span className="action-label">Reject</span>
-                </button>
-              </>
-            )}
-            <button aria-expanded={panel === 'diff'} onClick={() => toggle('diff')}>
-              <span className="action-icon">
-                <CodeXml />
-              </span>
-              <span className="action-label">View diff</span>
-            </button>
-          </div>
+          {actions}
         </div>
         <div className="between meta">
           <div className="row identity">
@@ -808,21 +740,7 @@ export function Review({
                 </span>
               )}
               <p>
-                {run.autonomy ? (
-                  <button
-                    type="button"
-                    className="plain source-summary"
-                    aria-expanded={panel === 'checks'}
-                    onClick={() => toggle('checks')}
-                  >
-                    {taskKind(plan?.mode)} · {run.provider}
-                  </button>
-                ) : run.provider === 'Sample' ? (
-                  'Sample project'
-                ) : (
-                  run.provider
-                )}{' '}
-                · {ago(run.time)}{' '}
+                {run.provider === 'Sample' ? 'Sample project' : sourceLabel} · {ago(run.time)}{' '}
                 <span className="branch">
                   {' '}
                   · <GitBranch />
@@ -831,7 +749,30 @@ export function Review({
               </p>
             </div>
           </div>
-          {picker || <span className="version">v{run.revision}</span>}
+          <div className="revision-tools">
+            {picker || <span className="version">v{run.revision}</span>}
+            {task && (
+              <button
+                className="plain"
+                aria-label="Open conversation"
+                title="Open conversation"
+                onClick={() => conversation(task.id)}
+              >
+                <MessageCircle /> <span>Task</span>
+              </button>
+            )}
+            {!task && !remote && actionable && !staleSettings && !partial && (
+              <button
+                className="plain"
+                aria-label="Update"
+                title="Import a new revision"
+                disabled={blocked()}
+                onClick={() => revise(run)}
+              >
+                <GitPullRequestArrow size={16} /> <span>Update</span>
+              </button>
+            )}
+          </div>
         </div>
         <div className="caption">
           {description}
@@ -850,6 +791,35 @@ export function Review({
               {project.name} · {surface?.branch ?? run.branch} · v{run.revision}
             </p>
             {description}
+            {run.autopilot?.suggestions && (
+              <div className="pilot-suggestions">
+                <strong>Agent recommendations</strong>
+                <ol>
+                  {run.autopilot.suggestions.map((task, i) => (
+                    <li key={task}>
+                      {task}
+                      {i === 0 && <b> · Selected</b>}
+                    </li>
+                  ))}
+                </ol>
+              </div>
+            )}
+            <div className="grid gap-2 wrap-anywhere">
+              {(run.repositories ?? [run]).map((row) => (
+                <div key={row.id}>
+                  <strong>{'key' in row ? row.key : project.name}</strong>
+                  <p>
+                    {row.branch} · <code>{row.base}</code>
+                  </p>
+                  {row.candidate && (
+                    <p>
+                      {row.source === row.candidate || !row.source ? 'Proposed commit' : row.source}{' '}
+                      · <code>{row.candidate}</code>
+                    </p>
+                  )}
+                </div>
+              ))}
+            </div>
             {run.historyNote && <p className="quote">{run.historyNote}</p>}
             {run.moment && run.parent && (
               <Recording id={run.parent} device={run.moment.device} start={run.moment.seconds} />
@@ -864,13 +834,36 @@ export function Review({
             )}
           </Modal>
         )}
+        {fullDiff && (
+          <Modal large title={'Diff · v' + run.revision} close={() => setFullDiff(false)}>
+            {diff}
+          </Modal>
+        )}
         {expanded && (
           <Modal title={project.name} large close={() => setExpanded(false)}>
             <div className="flex flex-wrap items-center justify-center gap-3">
               {picker}
               {controls}
             </div>
-            {comparison}
+            <InspectView
+              key={orientation + String(playback)}
+              zoomable={!scene && !playback}
+              actions={actions}
+              slider={
+                mode === 'Compare' && (
+                  <input
+                    type="range"
+                    min="0"
+                    max="100"
+                    aria-label="Comparison position"
+                    value={split}
+                    onChange={(e) => setSplit(Number(e.target.value))}
+                  />
+                )
+              }
+            >
+              {comparison}
+            </InspectView>
           </Modal>
         )}
         <div className="proof between">
@@ -879,12 +872,16 @@ export function Review({
             aria-expanded={panel === 'checks'}
             onClick={() => toggle('checks')}
           >
-            <span className={'row functional-label ' + (warning ? 'attention' : '')}>
+            <span
+              className={
+                'row functional-label ' + (failed ? 'attention' : warning ? 'caution' : '')
+              }
+            >
               <ClipboardList />
               Review evidence{warning && ' · ' + warning}
             </span>
             <span className="divider" />
-            <span className={run.visual ? 'row visual-context' : 'row'}>
+            <span className="row">
               <ShieldCheck />
               {run.verification?.manual
                 ? 'Manual review'
@@ -896,14 +893,6 @@ export function Review({
                       ? 'Code'
                       : 'Diff only'}
             </span>
-            {run.visual && (
-              <>
-                <span className="divider" />
-                <span className="visual-result">
-                  <VisualBadge review={run.visual} />
-                </span>
-              </>
-            )}
             <ChevronDown />
           </button>
           {historical ? (
@@ -917,19 +906,19 @@ export function Review({
           ) : !actionable ? (
             <strong className="decision">{labels[root.status]}</strong>
           ) : (
-            <p className="limit">
-              {!media
-                ? 'No visual comparison.'
-                : scene
-                  ? 'Matched scene · ' + scene.label
-                  : run.verification?.manual
-                    ? 'App capture only · Check the requested change manually.'
-                    : run.feature
-                      ? 'Feature demo in After.'
-                      : run.recording
-                        ? 'Review the captured behavior.'
-                        : 'Screenshots only. Interactions untested.'}
-            </p>
+            <div className="coverage">
+              {passed > 0 && (
+                <span className="green">
+                  {passed} {passed === 1 ? 'check' : 'checks'} passed
+                </span>
+              )}
+              {!run.verification ? (
+                <span>Checks unavailable</span>
+              ) : (
+                !run.verification.observations.length && <span>No automated checks</span>
+              )}
+              <span className={limited ? 'caution' : ''}>{coverage}</span>
+            </div>
           )}
         </div>
       </div>
@@ -944,7 +933,7 @@ export function Review({
                   ? 'Change already applied'
                   : feedback
                     ? panel === 'redirect'
-                      ? 'Request a revision'
+                      ? 'Request changes'
                       : 'Reject this change'
                     : 'Approve change?'
           }
@@ -954,26 +943,31 @@ export function Review({
             className={redirect && !checking && needsFeedback ? 'redirect-form' : undefined}
             onSubmit={async (e) => {
               e.preventDefault()
-              if (checking || blocked(moved ? 'refresh' : panel)) return
+
+              if (checking || blocked()) return
+              if (moved) {
+                closeDecision()
+                revise(run)
+                return
+              }
               const accepted = await act(
                 run,
-                moved ? 'refresh' : published ? 'approve' : panel,
+                redirect ? 'feedback' : panel,
                 needsFeedback ? reason : undefined,
                 redirect && needsFeedback ? region : undefined,
                 redirect && needsFeedback ? moment : undefined,
                 new FormData(e.currentTarget).has('saveCheck') || undefined,
-                reviewTime.read(),
+                redirect && agent ? agent : undefined,
               )
-              if (accepted) reviewTime.reset()
-              closeDecision()
+              if (accepted) {
+                closeDecision()
+                if (redirect && !agent && !remote) setPanel('handoff')
+              }
             }}
           >
             {!checking && !moved && panel === 'approve' && !changes && siblings.length > 0 && (
               <>
-                <p>
-                  Slopworks will reapply other open changes and rerun their checks. Each change
-                  still needs your approval.
-                </p>
+                <p>Other open changes may need a rebase and a new review after release.</p>
               </>
             )}
             {checking ? (
@@ -995,12 +989,8 @@ export function Review({
                   )}
                 </p>
                 <p>
-                  Slopworks can reapply these edits to the latest commit and record a new comparison{' '}
-                  without calling the agent. If the edits conflict, this review stays open.
-                </p>
-                <p>
-                  You’ll review the result before anything is{' '}
-                  {project.github ? 'published' : 'merged'}.
+                  Rebase your branch outside Slopworks and submit the updated revision. This review
+                  stays open until the replacement is ready.
                 </p>
               </>
             ) : published ? (
@@ -1072,10 +1062,10 @@ export function Review({
                   </div>
                 )}
                 <label>
-                  {redirect ? 'What should change?' : 'Why are you passing on this?'}
+                  {redirect ? 'What should change?' : 'Reason for rejection (optional)'}
                   <Textarea
                     autoFocus={!redirect}
-                    required
+                    required={redirect}
                     value={reason}
                     maxLength={1200}
                     onChange={(e) => setReason(e.target.value)}
@@ -1086,23 +1076,29 @@ export function Review({
                     }
                   />
                 </label>
-                {redirect && (
+                {redirect && !!state.agents?.length && (
+                  <label className="feedback-agent">
+                    Recipient
+                    <select
+                      value={agent ?? ''}
+                      onChange={(e) => setRecipient(e.target.value as Agent | '')}
+                    >
+                      {state.agents
+                        .filter((a) => task?.review !== run.id || a === task.agent)
+                        .map((a) => (
+                          <option key={a} value={a}>
+                            {agentNames[a]}
+                          </option>
+                        ))}
+                      <option value="">Save feedback only</option>
+                    </select>
+                  </label>
+                )}
+                {redirect && !state.agents?.length && !remote && (
                   <p>
-                    {preview ? (
-                      'Runs a scripted edit on the sample repository.'
-                    ) : (
-                      <>
-                        {agent} receives{' '}
-                        {moment
-                          ? 'the attached frame, timestamp, '
-                          : region
-                            ? 'the full screenshot, selection, '
-                            : ''}
-                        feedback and{' '}
-                        {run.repository ? 'a runnable snapshot of this revision' : 'editable files'}
-                        . Provider charges may apply.
-                      </>
-                    )}
+                    {state.cloud
+                      ? 'Save feedback here, then copy it to your coding tool. You can import the next commit with Update.'
+                      : 'Copy the saved feedback to your coding tool. It includes the command to send back a revision.'}
                   </p>
                 )}
               </>
@@ -1112,13 +1108,16 @@ export function Review({
                   <div className="joint-review">
                     <p>
                       {project.github ? 'Publish to GitHub' : 'Merge locally'} in the order below.
-                      Each commit is applied separately. If a step fails, retry approval to finish
-                      the remaining repositories.
+                      Each repository is updated separately. If a step fails, retry approval to
+                      finish the remaining repositories.
                     </p>
                     {changes.map((r) => (
                       <div key={r.id}>
                         <strong>
                           {r.key} · {r.branch}
+                          {r.commitCount && r.commitCount > 1
+                            ? ' · ' + r.commitCount + ' commits'
+                            : ''}
                         </strong>
                         <code>
                           {r.published ? 'Applied · ' : ''}
@@ -1129,21 +1128,26 @@ export function Review({
                         )}
                       </div>
                     ))}
-                    {project.integration && !run.verification && (
-                      <p>Combined integration check passed</p>
-                    )}
                   </div>
                 ) : (
                   <p>
                     Fast-forward <b>{project.name}</b> on <b>{run.branch}</b> to the exact commit
                     shown here.{' '}
-                    {preview
-                      ? 'This pushes only to the disposable preview repository.'
-                      : project.github
-                        ? 'An isolated job will push this commit to GitHub. Repository automations may run.'
-                        : 'This changes files locally and does not push.'}
+                    {run.commitCount && run.commitCount > 1 && (
+                      <>
+                        <b>All {run.commitCount} commits</b> will land together. The diff shows
+                        their combined changes.{' '}
+                      </>
+                    )}
+                    {project.github
+                      ? 'An isolated job will push this commit to GitHub. Repository automations may run.'
+                      : 'This changes files locally and does not push.'}
                   </p>
                 )}
+                {limited && !run.verification?.manual && !manual.size && (
+                  <p className="caution">{coverage}</p>
+                )}
+                {!run.verification && <p>Check results unavailable.</p>}
                 {issues.length > 0 && (
                   <div role="alert" className="attention">
                     <strong>Review before approving</strong>
@@ -1169,24 +1173,7 @@ export function Review({
                     only a visibility check. Inspect the result in both views before approving.
                   </p>
                 )}
-                {opinion.pending && (
-                  <p role="alert">
-                    The second opinion is still in progress. Approving now will cancel it.
-                  </p>
-                )}
-                {opinion.saved?.verdict === 'concern' && (
-                  <p role="alert">
-                    <b>{opinion.saved.agent} · Concern</b> {opinion.saved.finding}{' '}
-                    {opinion.saved.check}
-                  </p>
-                )}
-                {run.challenge && run.challenge.verdict !== 'clear' && (
-                  <p role="alert">
-                    <b>Independent challenge · {run.challenge.verdict}</b> {run.challenge.finding}{' '}
-                    {run.challenge.check}
-                  </p>
-                )}
-                {!preview &&
+                {!checksFailed(run.verification) &&
                   !changes &&
                   (run.feature || run.proof) &&
                   (project.regressions?.length ?? 0) < 8 && (
@@ -1194,7 +1181,7 @@ export function Review({
                       <label>
                         <input type="checkbox" name="saveCheck" />
                         Save this {run.feature ? 'demo' : 'example'} as a regression check on future
-                        runs
+                        reviews
                       </label>
                     </div>
                   )}
@@ -1202,11 +1189,12 @@ export function Review({
                   <p>Check the diff for added and deleted files before publishing.</p>
                 )}
                 {!changes && (
-                  <code>
-                    {project.path}
-                    <br />
-                    {run.base.slice(0, 8)} → {run.candidate?.slice(0, 8)}
-                  </code>
+                  <div className="grid gap-2 wrap-anywhere">
+                    <code>{project.path}</code>
+                    <p>
+                      {run.branch} · {run.base.slice(0, 8)} → <code>{run.candidate}</code>
+                    </p>
+                  </div>
                 )}
               </>
             )}
@@ -1214,17 +1202,19 @@ export function Review({
               <Button variant="outline" type="button" onClick={closeDecision}>
                 Cancel
               </Button>
-              {!checking && (
+              {!checking && !(remote && moved) && (
                 <Button
                   type="submit"
-                  disabled={blocked(moved ? 'refresh' : panel) || (needsFeedback && !reason.trim())}
+                  disabled={blocked() || (needsFeedback && redirect && !reason.trim())}
                 >
                   {moved
-                    ? 'Update review'
+                    ? 'Import revision'
                     : published
                       ? 'Confirm approval'
                       : panel === 'redirect'
-                        ? 'Start revision'
+                        ? agent
+                          ? 'Send to ' + agentNames[agent]
+                          : 'Save feedback'
                         : panel === 'reject'
                           ? 'Reject change'
                           : changes
@@ -1235,16 +1225,39 @@ export function Review({
                                 : project.github
                                   ? 'Publish to GitHub'
                                   : 'Merge locally'
-                            : preview
-                              ? 'Publish to demo'
-                              : project.github
-                                ? 'Publish to GitHub'
-                                : 'Merge locally'}
+                            : project.github
+                              ? 'Publish to GitHub'
+                              : 'Merge locally'}
                 </Button>
               )}
             </div>
           </form>
         </Modal>
+      )}
+
+      {panel === 'handoff' && run.changeRequest && (
+        <Handoff
+          run={run}
+          cloud={!!state.cloud}
+          close={closeDecision}
+          revise={() => {
+            closeDecision()
+            revise(run)
+          }}
+          edit={() => {
+            const note = run.changeRequest!
+            setRegion(note.region)
+            setMoment(note.moment)
+            setReason(note.text)
+            setCue(note.moment?.seconds ?? 0)
+            if (note.region || note.moment) {
+              setSelection('')
+              setDevice((note.region ?? note.moment)!.device)
+              setPlayback(!!note.moment)
+            }
+            setPanel('redirect')
+          }}
+        />
       )}
     </article>
   )

@@ -24,24 +24,6 @@ export function VerificationSummary({ run }: { run: Run }) {
           <p>{report.manual}</p>
         </div>
       )}
-      {run.workspaceUsage && (
-        <div>
-          <strong>Agent workspace</strong>
-          <p>
-            {run.workspaceUsage.commands || run.workspaceUsage.previews ? (
-              <>
-                {run.workspaceUsage.commands} offline{' '}
-                {run.workspaceUsage.commands === 1 ? 'command' : 'commands'} ·{' '}
-                {run.workspaceUsage.previews} browser{' '}
-                {run.workspaceUsage.previews === 1 ? 'preview' : 'previews'}
-                {!!run.workspaceUsage.failures && ' · ' + run.workspaceUsage.failures + ' failed'}
-              </>
-            ) : (
-              'The agent submitted edits without using workspace tools.'
-            )}
-          </p>
-        </div>
-      )}
       {run.proposal && (
         <div>
           <strong>Agent claim</strong>

@@ -11,16 +11,9 @@ export type SandboxConfig = {
   SLOPWORKS_URL?: string
   ACCESS_CLIENT_ID?: string
   ACCESS_CLIENT_SECRET?: string
-  CODEX_API_KEY?: string
 }
 
-export function jobEnvironment(
-  env: SandboxConfig,
-  job: Job,
-  secret: string,
-  projectToken: string,
-  personal: boolean,
-) {
+export function jobEnvironment(env: SandboxConfig, job: Job, secret: string, projectToken: string) {
   const { SLOPWORKS_URL, ACCESS_CLIENT_ID, ACCESS_CLIENT_SECRET } = env
   if (
     !SLOPWORKS_URL ||
@@ -37,11 +30,6 @@ export function jobEnvironment(
     JOB_ROLE: job.role,
     RUNNER_SECRET: secret,
     PROJECT_TOKEN: projectToken,
-  }
-  if (job.role === 'build' && !personal) {
-    if (!env.CODEX_API_KEY)
-      throw new Error('Select a personal runner in Agents or configure a managed Codex API key.')
-    values.CODEX_API_KEY = env.CODEX_API_KEY
   }
   return values
 }

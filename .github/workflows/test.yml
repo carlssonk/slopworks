@@ -25,7 +25,7 @@ jobs:
           bwrap --unshare-all --ro-bind / / true
           pnpm exec playwright install --with-deps chromium
       - run: pnpm test
-  # Deploy each push to main once its tests pass. Running tasks finish first.
+  # Deploy each push to main once its tests pass. Running jobs finish first.
   deploy:
     needs: test
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -67,7 +67,7 @@ jobs:
           node-version: 24
       - if: steps.ready.outputs.deploy
         run: pnpm install --frozen-lockfile --ignore-scripts
-      - name: Pause new tasks, deploy and confirm
+      - name: Pause new jobs, deploy and confirm
         if: steps.ready.outputs.deploy
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

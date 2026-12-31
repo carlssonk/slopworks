@@ -1,13 +1,14 @@
 import type { Project, Run } from '../src/model.ts'
 import type { Observation, Result, Verification } from '../src/verification.ts'
-import { testing } from './project-map.ts'
+const testing =
+  /(?:^|\/)(?:__tests__|tests?|specs?|e2e)\/|(?:^|\/)(?:test_|spec_)|[._-](?:test|spec|tests)\./i
+
 import { git } from './git.ts'
-import { commandResult, inSnapshot } from './workspace.ts'
 
 export type RecordResult = (source: Observation['source'], label: string, value: Result) => void
 
 export function createReport(p: Project, run: Run): Verification {
-  // Use Git's paths, never the agent's description of its edits.
+  // Highlight changes to the tests themselves.
   const tests: string[] = []
   if (run.candidate && /^[a-f0-9]{40}$/.test(run.candidate)) {
     const changes = git(
@@ -73,48 +74,7 @@ export function commandEvidence(
   })
 }
 
-// An agent command cannot prepare or change the snapshot used for project
-// checks. It has no access to the runner's credentials or the working tree.
-export async function proposedCheck(
-  p: Project,
-  run: Run,
-  signal: AbortSignal,
-  report: Verification,
-) {
-  if (run.invalidProposal) {
-    recorder(report, 'after')('Agent', 'Optional agent check', {
-      status: 'skipped',
-      detail: 'The agent supplied an invalid verification proposal. No proposed command ran.',
-    })
-    return
-  }
-  const command = run.proposal?.command
-  if (!command || !p.agentChecks || run.repositories) return
-  for (const side of ['before', 'after'] as const) {
-    if (side === 'before' && !run.proposal?.compare) continue
-    const record = recorder(report, side)
-    await inSnapshot(
-      { ...p, runner: undefined },
-      side === 'before' ? run.base : run.candidate!,
-      signal,
-      async (root) => {
-        try {
-          const { code, output } = await commandResult(root, command, signal)
-          commandEvidence(command, code, output, record, 'Proposed check', 'Agent')
-        } catch (error) {
-          signal.throwIfAborted()
-          record('Agent', 'Proposed check · ' + commandLabel(command), {
-            status: 'unavailable',
-            detail: (error as Error).message,
-          })
-        }
-      },
-    )
-  }
-}
-
-// The detected command is only the entry file. When it fails the same way before
-// the change, it usually needs arguments, so it says nothing about the change.
+// Treat a detected CLI invocation that fails identically on both sides as an observation.
 function quietGuess(report: Verification, p: Project) {
   const { runner } = p
   if (runner?.kind !== 'cli' || runner.command.length !== 2 || runner.command[1] !== p.entry) return
@@ -128,8 +88,7 @@ function quietGuess(report: Verification, p: Project) {
   }
 }
 
-// Report the assertions actually executed, independently of the text the
-// planner used to describe the desired outcome.
+// Keep observed outcomes distinct from expected behavior.
 export function finishReport(
   report: Verification,
   p: Project,

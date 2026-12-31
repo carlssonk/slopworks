@@ -3,7 +3,20 @@ import { busy, type State, type Run } from '../src/model.ts'
 // Interpret records from previous releases only at the storage boundary.
 // A review keeps the ID used by its Git ref, bundle and recordings.
 type LegacyRun = Run & {
-  explore?: { options: Run[]; chosen?: string }
+  reviewer?: unknown
+  visual?: { status: string }
+  autonomy?: string
+  phase?: string
+  repairReason?: string
+  saved?: unknown
+  sessions?: { status: string }[]
+  refreshPending?: { approval: string }
+  retryOf?: string
+  afterApproval?: string
+  dependsOn?: string[]
+  handledSuggestions?: string[]
+
+  explore?: { options: LegacyRun[]; chosen?: string }
   direction?: string
   fromOption?: string
   comparison?: string
@@ -17,7 +30,7 @@ type LegacyRun = Run & {
   }
 }
 
-const interrupted = 'This job used a retired workflow. Start a new task.'
+const interrupted = 'This job used a retired workflow. Import the finished change for review.'
 function validReview(run: LegacyRun) {
   if (!run.candidate || !run.checks?.length) return false
   if (!run.studio) return true
@@ -34,17 +47,68 @@ function validReview(run: LegacyRun) {
         split.plan.parts.every((p) => p.state === 'ready' && p.sha)))
   )
 }
-export function restoreHistory(state: State, option?: (id: string) => Run | undefined) {
-  const legacy = state as State & { team?: unknown; reviewLimit?: number }
+export function restoreHistory(state: State, option?: (id: string) => LegacyRun | undefined) {
+  const legacy = state as State & {
+    team?: unknown
+    reviewLimit?: number
+    autonomy?: {
+      plans: { id: string; enabled?: boolean; pauseReason?: string }[]
+      sessions: {
+        plan: string
+        ended?: number
+        reason?: string
+        building?: string
+        discovery?: { id: string }
+        findings: { ideas: { run?: string }[] }[]
+      }[]
+    }
+    memory?: Record<string, { dismissed: string[]; rules: { sources: string[] }[] }>
+    preferences?: Record<string, { rules: { source?: string }[] }>
+  }
   const removed = new Set<string>()
   const archived: string[] = []
   const replacements = new Map<string, string>()
   const paused = new Set<string>()
-  let changed = !!legacy.team
-  delete legacy.reviewLimit
-  delete legacy.team
+  let changed = false
+  for (const key of [
+    'team',
+    'reviewLimit',
+    'agent',
+    'localAgent',
+    'localReviewer',
+    'reviewer',
+    'autoVisualRepair',
+    'parallel',
+    'target',
+  ]) {
+    if (key in legacy) {
+      Reflect.deleteProperty(legacy, key)
+      changed = true
+    }
+  }
 
-  function stop(run: Run) {
+  // Old projects released to the active checkout. Remember an unambiguous
+  // historical target so changing worktrees cannot silently retarget them.
+  for (const project of state.projects) {
+    for (const repo of [project, ...(project.linked ?? [])]) {
+      if (repo.github || repo.releaseBranch) continue
+      const id = repo === project ? (project.primaryId ?? project.id) : repo.id
+      const names = new Set<string>()
+      for (const run of state.runs) {
+        if (run.project !== project.id) continue
+        const branch =
+          run.repositories?.find((revision) => revision.id === id)?.branch ??
+          (!run.repositories && repo === project ? run.branch : undefined)
+        if (branch) names.add(branch)
+      }
+      if (names.size === 1) {
+        repo.releaseBranch = Array.from(names)[0]
+        changed = true
+      }
+    }
+  }
+
+  function stop(run: LegacyRun) {
     removed.add(run.id)
     run.status = 'failed'
     run.error = interrupted
@@ -56,22 +120,20 @@ export function restoreHistory(state: State, option?: (id: string) => Run | unde
       if (entry.status === 'generating' || entry.status === 'waiting') entry.status = 'stopped'
   }
 
-  for (const plan of state.autonomy?.plans ?? []) {
-    const old = plan as typeof plan & { team?: unknown; strategies?: string[] }
-    if (old.team || old.strategies) changed = true
-    if (old.strategies?.some((s) => s !== 'solo')) {
-      paused.add(plan.id)
-      if (plan.next && !plan.stopped) {
-        plan.enabled = false
-        plan.pauseReason =
-          'This schedule used a retired workflow. Resume to use the current builder and verification with its saved permissions.'
-      }
+  for (const plan of legacy.autonomy?.plans ?? []) {
+    paused.add(plan.id)
+    if (plan.enabled !== false) {
+      plan.enabled = false
+      plan.pauseReason = 'Agent schedules have been retired.'
+      changed = true
     }
-    delete old.strategies
-    delete old.team
   }
 
   state.runs = state.runs.flatMap((run: LegacyRun): Run[] => {
+    if (busy(run) && !run.imported && run.status !== 'publishing') {
+      changed = true
+      stop(run)
+    }
     delete run.recheck
     if (run.studio) {
       changed = true
@@ -124,7 +186,7 @@ export function restoreHistory(state: State, option?: (id: string) => Run | unde
           'refreshIssue',
           'error',
         ] as const)
-          if (run[field] !== undefined) Object.assign(o, { [field]: run[field] })
+          if (field in run) Object.assign(o, { [field]: Reflect.get(run, field) })
       }
       if (busy(run) || busy(o) || (o.status === 'review' && !validReview(o))) stop(o)
       else if (o.status === 'review' && run.status !== 'review')
@@ -145,14 +207,14 @@ export function restoreHistory(state: State, option?: (id: string) => Run | unde
     if (r.handledSuggestions) r.handledSuggestions = r.handledSuggestions.map(link)
   }
   if (replacements.size) {
-    for (const book of Object.values(state.memory ?? {})) {
+    for (const book of Object.values(legacy.memory ?? {})) {
       book.dismissed = book.dismissed.map(link)
       for (const rule of book.rules) rule.sources = rule.sources.map(link)
     }
-    for (const book of Object.values(state.preferences ?? {}))
+    for (const book of Object.values(legacy.preferences ?? {}))
       for (const rule of book.rules) if (rule.source) rule.source = link(rule.source)
   }
-  for (const s of state.autonomy?.sessions ?? []) {
+  for (const s of legacy.autonomy?.sessions ?? []) {
     if (!s.ended && (paused.has(s.plan) || (s.building && removed.has(s.building)))) {
       if (s.discovery) removed.add(s.discovery.id)
       if (s.building) {

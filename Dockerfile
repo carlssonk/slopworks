@@ -6,7 +6,6 @@ ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 RUN apt-get update && apt-get install -y --no-install-recommends git bubblewrap \
     && rm -rf /var/lib/apt/lists/*
 RUN --mount=type=cache,target=/root/.npm npm install --global pnpm@10.24.0
-RUN --mount=type=cache,target=/root/.npm npm install --global @openai/codex@0.180.0
 
 COPY package.json pnpm-lock.yaml ./
 RUN --mount=type=cache,target=/root/.local/share/pnpm/store \

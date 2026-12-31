@@ -11,3 +11,4 @@ dist
 .slopworks-cloud
 wrangler.production.jsonc
 wrangler.personal.jsonc
+wrangler.phone.local.json

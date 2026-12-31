@@ -2,23 +2,30 @@
   "name": "slopworks-local",
   "type": "module",
   "private": true,
+  "bin": {
+    "slopworks": "server/review-cli.ts"
+  },
   "license": "MIT",
   "packageManager": "pnpm@10.24.0",
   "engines": {
     "node": ">=24"
   },
   "scripts": {
-    "runner": "tsx runner/main.ts",
     "cloud:init": "tsx runner/init.ts",
-    "dev": "vite build && tsx server/main.ts",
+    "dev": "tsx server/main.ts --dev",
     "demo": "pnpm build && tsx server/main.ts --demo",
     "start": "tsx server/main.ts",
     "build": "tsc --noEmit && vite build",
-    "test": "pnpm build && pnpm cloud:bundle && tsx --test --test-concurrency=4 tests/*.test.ts",
+    "test": "pnpm build && pnpm cloud:bundle && pnpm phone:bundle && tsx --test --test-concurrency=4 tests/*.test.ts",
     "verify": "pnpm test",
     "cloud:bundle": "wrangler deploy --dry-run --outdir .slopworks-cloud/bundle",
     "cloud:deploy": "tsx cloud/deploy.ts",
-    "cloud:demo": "pnpm build && pnpm cloud:bundle && tsx tests/cloud-demo.ts"
+    "phone:init": "tsx runner/phone-init.ts",
+    "phone:bundle": "wrangler deploy --dry-run --config wrangler.phone.jsonc --outdir .slopworks-cloud/phone-bundle",
+    "phone:deploy": "pnpm build && wrangler deploy --config wrangler.phone.local.json",
+    "setup:phone": "node server/setup-phone.ts",
+    "setup:agents": "node server/setup-agents.ts",
+    "review": "node server/review-cli.ts"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^6.0.0",
@@ -29,17 +36,21 @@
     "jose": "^6.3.1",
     "lucide-react": "^1.96.0",
     "playwright": "1.66.1",
+    "qrcode": "^1.5.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "tailwind-merge": "^3.7.3",
+    "web-push": "^4.0.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261223.1",
     "@tailwindcss/vite": "^4.3.5",
     "@types/node": "^24.19.5",
+    "@types/qrcode": "^1.5.6",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
+    "@types/web-push": "^3.6.4",
     "@vitejs/plugin-react": "^5.2.0",
     "miniflare": "5.20261217.1",
     "prettier": "^3.10.3",

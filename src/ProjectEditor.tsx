@@ -4,8 +4,7 @@ import type { Contract, Inspection, Project, State } from './model'
 import { Button } from './components/ui/button'
 import { Input } from './components/ui/input'
 import { NativeSelect } from './components/ui/native-select'
-import { Textarea } from './components/ui/textarea'
-import { FindProjectFiles } from './ProjectContext'
+import { Scenario } from './Scenario'
 import { RepositoryPicker } from './RepositoryPicker'
 import { Modal } from './shared'
 import { inspectRequest, request } from './request'
@@ -60,14 +59,7 @@ function draft(p: Contract) {
     ...runtime(p),
     name: p.name,
     editable: p.editable,
-    contextFiles: p.contextFiles ?? [],
-    agentChecks: !!p.agentChecks,
-    shareRuntime: !!p.shareRuntime,
     repository: p.repository ?? false,
-    guidance: p.guidance ?? [],
-    instructions: p.instructions ?? '',
-    principles: p.wildcard?.principles.join('\n') ?? '',
-    goals: p.wildcard?.goals.join('\n') ?? '',
   }
 }
 type Draft = ReturnType<typeof draft>
@@ -93,87 +85,17 @@ function changeEntry(draft: Draft, before: Contract, after: Contract): Draft {
   }
 }
 
-export function lines(text: string) {
-  return text
-    .split('\n')
-    .map((s) => s.trim())
-    .filter(Boolean)
-}
-export type DirectionDraft = Pick<Draft, 'goals' | 'principles' | 'instructions'>
-export function ProjectDirection({
-  d,
-  patch,
-}: {
-  d: DirectionDraft
-  patch: (change: Partial<DirectionDraft>) => void
-}) {
-  return (
-    <details className="profile-group">
-      <summary>
-        <ChevronRight />
-        Goals and principles{' '}
-        <span>
-          {d.principles.trim() || d.goals.trim() || d.instructions.trim()
-            ? 'Configured'
-            : 'Optional'}
-        </span>
-      </summary>
-      <div>
-        <p>Shared across all tasks. Enter one goal or principle per line.</p>
-        <label>
-          Project goals
-          <Textarea
-            className="short"
-            maxLength={2000}
-            value={d.goals}
-            onChange={(e) => patch({ goals: e.target.value })}
-            placeholder="A new visitor can save their first item in three actions or fewer."
-          />
-        </label>
-        <label>
-          Design principles
-          <Textarea
-            className="short"
-            maxLength={2000}
-            value={d.principles}
-            onChange={(e) => patch({ principles: e.target.value })}
-            placeholder="Preserve what people typed when validation fails."
-          />
-        </label>
-        <label>
-          Project constraints
-          <Textarea
-            maxLength={4000}
-            value={d.instructions}
-            onChange={(e) => patch({ instructions: e.target.value })}
-            placeholder="Keep the site usable offline. Support screens as narrow as 320px."
-          />
-        </label>
-      </div>
-    </details>
-  )
-}
 function settings(d: Draft): Contract {
-  const { name, entry, editable, guidance, instructions, kind } = d
-  const principles = lines(d.principles),
-    goals = lines(d.goals)
-  if ([...principles, ...goals].some((line) => line.length > 400))
-    throw Error('Use up to 400 characters per design principle or goal.')
+  const { name, entry, editable, kind } = d
   const profile: Contract = {
-    ...(principles.length || goals.length ? { wildcard: { principles, goals } } : {}),
     name,
     entry,
     editable: d.repository ? [] : editable,
-    agentChecks: d.agentChecks || undefined,
-    shareRuntime: d.shareRuntime || undefined,
-    contextFiles: d.contextFiles.length ? d.contextFiles : undefined,
     ...(d.repository ? { repository: true } : {}),
-    guidance,
-    instructions,
     visible: kind === 'cli' ? [] : d.visible,
   }
   if (!name.trim() || (!d.repository && !editable.length))
-    throw new Error('Choose a name and at least one editable file.')
+    throw new Error('Choose a name and at least one file to allow.')
   if (kind !== 'cli' && !entry.endsWith('.html') && (kind === 'static' || !d.useServer))
     throw new Error('Choose a runnable HTML entry or configure an app server.')
   if (kind === 'static') {
@@ -219,7 +141,6 @@ function selected(files: string[], path: string) {
 }
 
 export function ProjectEditor({ state, project, owner, manage, disconnect, close, saved }: Props) {
-  const [taskLimit, setTaskLimit] = useState(project?.taskLimit ?? 2)
   const [readOnly, setReadOnly] = useState(!!project?.readOnly)
   const [initialVersion] = useState(owner?.version ?? owner?.id)
   const title = owner
@@ -236,7 +157,6 @@ export function ProjectEditor({ state, project, owner, manage, disconnect, close
   const [error, setError] = useState('')
   const [tested, setTested] = useState<{ draft: Draft; message: string }>()
   const [keep, setKeep] = useState(project?.regressions?.map((r) => r.source) ?? [])
-  const [previousFiles, setPreviousFiles] = useState<Pick<Draft, 'editable' | 'contextFiles'>>()
   const [filter, setFilter] = useState('')
   const controller = useRef(new AbortController())
   const previous = owner
@@ -270,7 +190,6 @@ export function ProjectEditor({ state, project, owner, manage, disconnect, close
         setForm(draft(saved ?? result.profile))
       }
       setTested(undefined)
-      setPreviousFiles(undefined)
       setFilter('')
       setScan(result)
     })
@@ -309,7 +228,7 @@ export function ProjectEditor({ state, project, owner, manage, disconnect, close
           <p>
             {state.cloud
               ? 'Slopworks reads the default branch.'
-              : 'Choose a trusted, clean local Git checkout.'}{' '}
+              : 'Choose a clean local Git checkout on the branch you want to release to.'}{' '}
             You can review detected settings before saving. Nothing is written to the repository.
           </p>
           {state.cloud && !project ? (
@@ -346,26 +265,13 @@ export function ProjectEditor({ state, project, owner, manage, disconnect, close
     (key) => JSON.stringify(d[key]) !== JSON.stringify(detected[key]),
   )
   const patch = (update: Partial<Draft>) => {
-    if (update.editable || update.contextFiles || update.kind) setPreviousFiles(undefined)
     setForm({ ...d, ...update })
+    setTested(undefined)
   }
   const eligible = new Set(scan.files.filter((f) => d.kind !== 'static' || /\.(css|html)$/.test(f)))
   const scanned = new Set(scan.files)
-  const edits = new Set(d.editable)
-  const eligibleCount = d.editable.filter((f) => eligible.has(f)).length
-  const allSelected =
-    eligible.size > 0 && edits.size === eligible.size && eligibleCount === eligible.size
-  function selectAll() {
-    setPreviousFiles({ editable: d.editable, contextFiles: d.contextFiles })
-    setFilter('')
-    setForm({
-      ...d,
-      editable: [...eligible],
-      contextFiles: d.contextFiles.filter((f) => !eligible.has(f)),
-    })
-  }
   const isBrowser = d.kind === 'game' || d.kind === 'browser'
-  const files = Array.from(new Set([...d.editable, ...d.contextFiles, ...scan.files])).filter((f) =>
+  const files = Array.from(new Set([...d.editable, ...eligible])).filter((f) =>
     f.toLowerCase().includes(filter.toLowerCase()),
   )
   return (
@@ -382,7 +288,6 @@ export function ProjectEditor({ state, project, owner, manage, disconnect, close
               profile,
               base,
               ...(project ? { keep } : {}),
-              ...(project && !owner ? { taskLimit } : {}),
             }
             const next = owner
               ? await request('projects/' + owner.id + '/repositories', {
@@ -403,7 +308,7 @@ export function ProjectEditor({ state, project, owner, manage, disconnect, close
         <fieldset disabled={!!busy}>
           <div className="between wrap">
             <p className="min-w-0 break-all text-sm">
-              {scan.path} · {scan.base.slice(0, 7)}
+              {scan.path} · {scan.github?.branch ?? scan.releaseBranch} · {scan.base.slice(0, 7)}
             </p>
             {!project && (
               <Button
@@ -420,26 +325,6 @@ export function ProjectEditor({ state, project, owner, manage, disconnect, close
               </Button>
             )}
           </div>
-          {project && !owner && (
-            <label>
-              Parallel tasks
-              <NativeSelect
-                aria-label="Parallel tasks"
-                value={taskLimit}
-                onChange={(e) => setTaskLimit(Number(e.target.value))}
-              >
-                {[1, 2, 3, 4, 5].map((n) => (
-                  <option key={n} value={n}>
-                    {n}
-                  </option>
-                ))}
-              </NativeSelect>
-              <span className="profile-note">
-                Runner capacity also applies. Queued and running tasks keep their original build
-                settings.
-              </span>
-            </label>
-          )}
           {previous && (
             <p className="profile-note">
               Reconnecting with your saved settings. Review them against the latest scan.
@@ -479,20 +364,19 @@ export function ProjectEditor({ state, project, owner, manage, disconnect, close
               repositories for all sources.
             </p>
           ) : null}
-          {!state.preview && (
-            <p>
-              Connect only trusted projects. Native agents can run commands without approval during
-              planning, discovery and builds. They can access the runner’s files and network.
-            </p>
-          )}
+
+          <p>
+            Only review trusted code. Setup and verification can run project commands on both
+            revisions before approval.
+          </p>
           <details className="profile-group">
             <summary>
               <ChevronRight />
-              Files and permissions{' '}
+              Release scope{' '}
               <span>
                 {d.repository
                   ? 'Repository'
-                  : d.editable.length + (readOnly ? ' readable' : ' editable')}
+                  : d.editable.length + (readOnly ? ' readable' : ' allowed')}
               </span>
             </summary>
             <div>
@@ -510,232 +394,50 @@ export function ProjectEditor({ state, project, owner, manage, disconnect, close
                   commands before saving.
                 </p>
               )}
-              {!state.preview && !owner && !project?.linked?.length && (
+
+              {!readOnly && (
                 <>
                   <div className="profile-files">
                     <label>
                       <input
                         type="checkbox"
                         checked={d.repository}
-                        onChange={(e) =>
-                          patch({
-                            repository: e.target.checked,
-                            editable: d.editable.length ? d.editable : scan.profile.editable,
-                          })
-                        }
+                        onChange={(e) => patch({ repository: e.target.checked })}
                       />
-                      Full repository access required
+                      Allow eligible text files across the repository
                     </label>
                   </div>
                   <p>
-                    Require a builder that can work in a full Git checkout. Native builders already
-                    receive the whole repository.
+                    {d.repository
+                      ? 'Allows additions, edits and deletions. Hidden files, credentials, CI files and agent instructions are excluded.'
+                      : 'Only edits to the selected files can be released.'}
                   </p>
-                </>
-              )}
-              {!d.repository && (
-                <div className="grid gap-2">
-                  <div className="between wrap">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      className="h-auto min-h-9 whitespace-normal"
-                      disabled={!eligible.size || allSelected}
-                      onClick={selectAll}
-                    >
-                      {readOnly
-                        ? 'Allow read access to all files'
-                        : 'Allow read & write to all files'}
-                    </Button>
-                    {previousFiles ? (
-                      <Button variant="ghost" size="sm" onClick={() => patch(previousFiles)}>
-                        Undo
-                      </Button>
-                    ) : (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        aria-label="Clear selection"
-                        disabled={!edits.size}
-                        onClick={() => patch({ editable: [] })}
-                      >
-                        Clear
-                      </Button>
-                    )}
-                  </div>
-                  <p aria-live="polite">
-                    {eligibleCount} of {eligible.size} eligible{' '}
-                    {d.kind === 'static' ? 'HTML and CSS ' : 'source '}files selected.
-                    {filter &&
-                      !allSelected &&
-                      ' Selecting all includes files hidden by this filter.'}
-                    {d.contextFiles.some((f) => eligible.has(f)) &&
-                      ' Selecting all makes eligible read-only sources editable.'}
-                    {allSelected && ' Review the list for secrets before saving.'}
-                    {!!d.guidance.length &&
-                      ' File-based adapters receive guidance as read-only context.'}
-                  </p>
-                </div>
-              )}
-              {!state.preview && !d.repository && (
-                <FindProjectFiles
-                  hosted={!!state.cloud}
-                  key={JSON.stringify([base, d.entry, d.kind])}
-                  path={scan.path}
-                  base={base}
-                  entry={d.entry}
-                  staticSite={d.kind === 'static'}
-                  readOnly={d.contextFiles}
-                  apply={(editable, contextFiles) => {
-                    setFilter('')
-                    patch({ editable, contextFiles })
-                  }}
-                />
-              )}
-              {!d.repository && (
-                <>
-                  <p>
-                    These selections guide planning and limit file-based adapters. Native builders
-                    can read and change the entire repository.
-                  </p>
-                  {scan.files.length > 10 && (
-                    <Input
-                      placeholder="Filter files"
-                      aria-label="Filter files"
-                      value={filter}
-                      onChange={(e) => setFilter(e.target.value)}
-                    />
-                  )}
-                  <div className="profile-files">
-                    {files.map((f) => (
-                      <label key={f}>
-                        <input
-                          type="checkbox"
-                          checked={edits.has(f)}
-                          disabled={!edits.has(f) && !eligible.has(f)}
-                          onChange={() =>
-                            patch({
-                              editable: selected(d.editable, f),
-                              contextFiles: d.contextFiles.filter((file) => file !== f),
-                            })
-                          }
-                        />
-                        {f}
-                        {!scanned.has(f)
-                          ? ' (missing)'
-                          : !eligible.has(f) && ' (unavailable for static sites)'}
-                      </label>
-                    ))}
-                  </div>
-                </>
-              )}
-              {!state.preview && !d.repository && (
-                <details>
-                  <summary>Read-only sources · {d.contextFiles.length} selected</summary>
-                  <p>
-                    Share excerpts of dependencies and tests with the builder and prompt assistant.
-                    Up to 64 files, ranked by relevance. Exclude secrets.
-                  </p>
-                  <div className="profile-files">
-                    {files
-                      .filter((f) => !edits.has(f))
-                      .map((f) => (
-                        <label key={f}>
-                          <input
-                            type="checkbox"
-                            checked={d.contextFiles.includes(f)}
-                            disabled={d.contextFiles.length >= 64 && !d.contextFiles.includes(f)}
-                            onChange={() => patch({ contextFiles: selected(d.contextFiles, f) })}
-                          />
-                          {f}
-                          {!scanned.has(f) && ' (missing)'}
-                        </label>
-                      ))}
-                    {!files.some((f) => !edits.has(f)) && <p>No other files in this selection.</p>}
-                  </div>
-                </details>
-              )}
-              {!state.preview && (
-                <>
-                  {!owner && !project?.linked?.length && (
+                  {!d.repository && (
                     <>
+                      <Input
+                        aria-label="Filter files"
+                        placeholder="Filter files"
+                        value={filter}
+                        onChange={(e) => setFilter(e.target.value)}
+                      />
                       <div className="profile-files">
-                        <label>
-                          <input
-                            type="checkbox"
-                            checked={d.agentChecks}
-                            onChange={(e) => patch({ agentChecks: e.target.checked })}
-                          />
-                          Allow one agent-proposed offline command
-                        </label>
+                        {files.map((file) => (
+                          <label key={file}>
+                            <input
+                              type="checkbox"
+                              checked={d.editable.includes(file)}
+                              onChange={() => patch({ editable: selected(d.editable, file) })}
+                            />
+                            {file}
+                          </label>
+                        ))}
                       </div>
-                      <p>
-                        Run it independently in separate copies of the tracked files, without
-                        network access or credentials. The review shows the command, exit code and
-                        output excerpt.
-                      </p>
                     </>
                   )}
-                  <div className="profile-files">
-                    <label>
-                      <input
-                        type="checkbox"
-                        checked={d.shareRuntime}
-                        onChange={(e) => patch({ shareRuntime: e.target.checked })}
-                      />
-                      Show the running app to the agent
-                    </label>
-                  </div>
-                  <p>
-                    Run project commands and the saved scenario before each refinement and standard
-                    build. Share rendered text and controls or terminal output, which can include
-                    data outside the selected files. Use synthetic data.
-                  </p>
-                </>
-              )}
-              {!!(scan.guides.length || d.guidance.length) && (
-                <>
-                  <strong>Read-only guidance</strong>
-                  <div className="profile-files">
-                    {Array.from(new Set([...scan.guides, ...d.guidance])).map((f) => (
-                      <label key={f}>
-                        <input
-                          type="checkbox"
-                          checked={d.guidance.includes(f)}
-                          onChange={() => patch({ guidance: selected(d.guidance, f) })}
-                        />
-                        {f}
-                      </label>
-                    ))}
-                  </div>
                 </>
               )}
             </div>
           </details>
-          <p className="profile-hint">
-            {d.repository
-              ? 'Repository workspace required'
-              : allSelected
-                ? readOnly
-                  ? 'All eligible files · Read only'
-                  : 'All eligible files · Read & write'
-                : edits.size > 12
-                  ? edits.size + ' editable files'
-                  : d.editable.join(', ') || 'No editable files'}
-            {d.guidance.length ? ' · Read-only ' + d.guidance.join(', ') : ''}
-          </p>
-          {owner ? (
-            <label>
-              Repository instructions
-              <Textarea
-                maxLength={4000}
-                value={d.instructions}
-                onChange={(e) => patch({ instructions: e.target.value })}
-              />
-            </label>
-          ) : (
-            <ProjectDirection d={d} patch={patch} />
-          )}
           <p className="row gap-2 text-sm">
             <ListChecks size={17} aria-hidden />
             <span>
@@ -743,10 +445,7 @@ export function ProjectEditor({ state, project, owner, manage, disconnect, close
             </span>
           </p>
           {d.kind === 'browser' && !d.steps.length && (
-            <p>
-              Captures start on the entry page. Describe how to reach a specific screen in your
-              task.
-            </p>
+            <p>Captures start on the entry page. Add steps below to replay an interaction.</p>
           )}
           {d.kind !== 'game' && d.entry.endsWith('.html') && (
             <div className="profile-files">
@@ -883,6 +582,14 @@ export function ProjectEditor({ state, project, owner, manage, disconnect, close
               </div>
             </details>
           )}
+
+          {isBrowser && (
+            <Scenario
+              steps={d.steps}
+              game={d.kind === 'game'}
+              change={(steps) => patch({ steps })}
+            />
+          )}
           {!!project?.regressions?.length && (
             <div className="profile-files">
               <strong>Saved regression checks</strong>
@@ -902,32 +609,30 @@ export function ProjectEditor({ state, project, owner, manage, disconnect, close
               ))}
             </div>
           )}
-          {!state.preview && (
-            <div className="grid gap-2">
-              <Button
-                variant="outline"
-                onClick={() =>
-                  void work('Testing setup', async () => {
-                    setTested(undefined)
-                    const result = await inspectRequest(
-                      'projects/test',
-                      { path, profile: settings(d), base, keep },
-                      controller.current.signal,
-                      !!state.cloud,
-                    )
-                    setTested({
-                      draft: d,
-                      message: 'Passed on ' + base.slice(0, 8) + ' · ' + result.checks.join(' · '),
-                    })
+          <div className="grid gap-2">
+            <Button
+              variant="outline"
+              onClick={() =>
+                void work('Testing setup', async () => {
+                  setTested(undefined)
+                  const result = await inspectRequest(
+                    'projects/test',
+                    { path, profile: settings(d), base, keep },
+                    controller.current.signal,
+                    !!state.cloud,
+                  )
+                  setTested({
+                    draft: d,
+                    message: 'Passed on ' + base.slice(0, 8) + ' · ' + result.checks.join(' · '),
                   })
-                }
-              >
-                Test setup
-              </Button>
-              <p>Tests the original commit in isolation. No model calls or repository changes.</p>
-              {tested?.draft === d && <p role="status">{tested.message}</p>}
-            </div>
-          )}
+                })
+              }
+            >
+              Test setup
+            </Button>
+            <p>Tests the original commit in isolation. The checkout stays unchanged.</p>
+            {tested?.draft === d && <p role="status">{tested.message}</p>}
+          </div>
           {(project || previous) && customized && (
             <Button
               variant="ghost"

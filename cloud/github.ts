@@ -1,26 +1,21 @@
-import { routine, type RoutineConfig } from './routine.ts'
 import { jobEnvironment, type SandboxConfig } from './sandbox.ts'
 import { installedRepositories, installationToken, type AppConfig } from './installation.ts'
-import { discover, inspectFiles, inventory, type Scan } from '../server/profile.ts'
+import { discover, inspectFiles, type Scan } from '../server/profile.ts'
 import type { Project } from '../src/model.ts'
 import { repositoryName as valid, type Job } from './protocol.ts'
 
 export interface Source {
-  managedPlanning?: boolean | 'files'
-  routineId?: string
-  files?(project: Project, base: string, paths: string[]): Promise<Record<string, string>>
-  routine?: ReturnType<typeof routine>
+  resolve(project: Project, ref: string): Promise<string>
+  branches(project: Project): Promise<string[]>
   backend?: 'Sandbox' | 'Actions'
   githubApp?: boolean
   repositories(): Promise<string[]>
   inspect(repo: string, chosen?: string): Promise<Scan>
   head(project: Project): Promise<string>
-  dispatch(job: Job, repo: string, personal: boolean, secret?: string): Promise<void>
+  dispatch(job: Job, repo: string, secret?: string): Promise<void>
 }
 export type GitHubConfig = SandboxConfig &
-  AppConfig &
-  RoutineConfig & {
-    MANAGED_PLANNING?: string
+  AppConfig & {
     PROJECTS?: string
     CONTROL_REPO: string
     READ_TOKEN: string
@@ -68,63 +63,37 @@ export function github(env: GitHubConfig): Source {
   }
   async function revision(repo: string, branch: string) {
     allowed(repo)
-    const result = (await (
-      await request(repo, '/commits/' + encodeURIComponent(branch))
-    ).json()) as { sha: string }
-    if (!/^[a-f0-9]{40}$/.test(result.sha)) throw new Error('Invalid branch revision.')
-    return result.sha
+    const ref = 'heads/' + branch.split('/').map(encodeURIComponent).join('/')
+    const result = (await (await request(repo, '/git/ref/' + ref)).json()) as {
+      ref: string
+      object: { type: string; sha: string }
+    }
+    if (
+      result.ref !== 'refs/heads/' + branch ||
+      result.object.type !== 'commit' ||
+      !/^[a-f0-9]{40}$/.test(result.object.sha)
+    )
+      throw Error('Invalid branch revision.')
+    return result.object.sha
   }
   return {
     githubApp: app,
-    routineId: env.CLAUDE_ROUTINE_ID,
-    async files(project, base, paths) {
-      const repo = project.path
-      allowed(repo)
-      if (!/^[a-f0-9]{40}$/.test(base)) throw Error('File outside the selected project scope.')
-      const { tree, truncated } = (await (
-        await request(repo, '/git/trees/' + base + '?recursive=1')
-      ).json()) as { tree: { path: string; mode: string; size: number }[]; truncated: boolean }
-      if (truncated) throw Error('Repository tree is too large to inspect safely.')
-      const entries = new Map(tree.map((entry) => [entry.path, entry]))
-      const permitted = new Set(
-        project.repository
-          ? inventory(tree.filter((entry) => /^100(644|755)$/.test(entry.mode))).files
-          : project.editable,
-      )
-      if (
-        paths.some(
-          (path) =>
-            !permitted.has(path) ||
-            !/^100(644|755)$/.test(entries.get(path)?.mode ?? '') ||
-            (entries.get(path)?.size ?? Infinity) > 200000,
-        )
-      )
-        throw Error('File outside the selected project scope.')
-      const list = await Promise.all(
-        paths.map(async (path) => {
-          const file = (await (
-            await request(
-              repo,
-              '/contents/' + path.split('/').map(encodeURIComponent).join('/') + '?ref=' + base,
-            )
-          ).json()) as { encoding: string; content: string }
-          if (file.encoding !== 'base64' || file.content.length > 300000)
-            throw Error('Cannot read the approved file.')
-          const text = new TextDecoder('utf-8', { fatal: true }).decode(
-            Uint8Array.from(atob(file.content), (c) => c.charCodeAt(0)),
-          )
-          if (text.includes('\0')) throw Error('Expected text source.')
-          return [path, text]
-        }),
-      )
-      return Object.fromEntries(list)
+    async resolve(project, ref) {
+      if (!/^[a-f0-9]{40}$/.test(ref)) return revision(project.path, ref)
+      allowed(project.path)
+      const commit = (await (await request(project.path, '/commits/' + ref)).json()) as {
+        sha: string
+      }
+      if (commit.sha !== ref) throw Error('Invalid commit revision.')
+      return ref
     },
-    managedPlanning: env.SANDBOX
-      ? !!env.CODEX_API_KEY
-      : env.MANAGED_PLANNING === 'files'
-        ? 'files'
-        : env.MANAGED_PLANNING === '1',
-    routine: routine(env),
+    async branches(project) {
+      allowed(project.path)
+      const list = (await (await request(project.path, '/branches?per_page=100')).json()) as {
+        name: string
+      }[]
+      return list.map((row) => row.name).filter((name) => name !== project.github!.branch)
+    },
     backend: env.SANDBOX ? 'Sandbox' : 'Actions',
     async repositories() {
       const paths = app ? await installedRepositories(env) : [...allowedProjects]
@@ -165,7 +134,7 @@ export function github(env: GitHubConfig): Source {
     head(project) {
       return revision(project.path, project.github!.branch)
     },
-    async dispatch(job, repo, personal, secret) {
+    async dispatch(job, repo, secret) {
       allowed(repo)
       for (const row of job.repositories ?? []) allowed(row.path)
       if (env.SANDBOX) {
@@ -181,7 +150,7 @@ export function github(env: GitHubConfig): Source {
             ]),
           ),
         )
-        const values = jobEnvironment(env, job, secret, tokens[repo], personal)
+        const values = jobEnvironment(env, job, secret, tokens[repo])
         if (job.repositories) values.PROJECT_TOKENS = JSON.stringify(tokens)
         const res = await env.SANDBOX.getByName(job.id).fetch('https://internal/start', {
           method: 'POST',
