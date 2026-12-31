@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {
   writeFileSync,
   statSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -86,6 +87,17 @@ test('streamed snapshots preserve binary, empty and executable files and handle 
   await assert.rejects(pending, { name: 'AbortError' })
   assert.throws(() => checkSnapshotCapacity([{ size: Number.MAX_SAFE_INTEGER }]), /free disk space/)
   assert.throws(() => checkSnapshotCapacity(Array(5001).fill({ size: 0 })), /5,000 files/)
+})
+
+test('demo setup refuses an existing directory before copying files or initializing Git', async (t) => {
+  const dir = temporary(t)
+  const root = join(dir, 'cli')
+  mkdirSync(root)
+  const file = join(root, 'report.mjs')
+  writeFileSync(file, 'Existing content')
+  await assert.rejects(example(new Store(dir), 'cli'), { code: 'EEXIST' })
+  assert.equal(readFileSync(file, 'utf8'), 'Existing content')
+  assert.equal(existsSync(join(root, '.git')), false)
 })
 
 test('CLI checks and output are captured from pinned copies, failures preserve the review', async (t) => {

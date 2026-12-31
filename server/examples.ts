@@ -91,8 +91,9 @@ export async function sample(store: Store) {
 export async function example(store: Store, kind: keyof typeof examples) {
   const { goal, file, addition, criteria } = examples[kind]
   const root = join(store.dir, kind)
+  // Reserve a fresh directory before copying files or initializing Git.
   mkdirSync(root)
-  cpSync(join('examples', kind), root, { recursive: true, errorOnExist: true, force: false })
+  cpSync(join('examples', kind), root, { recursive: true })
   initialize(root)
   const { profile, base } = inspect(realpathSync(root))
   profile.repository = false
