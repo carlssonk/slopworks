@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import {
+  projectVersion,
   busy,
   repoNames,
   repositories,
@@ -9,8 +10,8 @@ import {
   type Repository,
   type State,
 } from '../src/model.ts'
-import { argv, connection } from './contract.ts'
-import { connected } from './projects.ts'
+import { argv, setup } from './contract.ts'
+import { connected, ensureAvailable } from './projects.ts'
 import { keepRegressions } from './proof.ts'
 const change = { version: z.string().min(1) }
 const id = z.string().min(1)
@@ -20,44 +21,28 @@ export const membership = z.discriminatedUnion('action', [
     action: z.literal('details'),
     name: z.string().trim().min(1).max(64),
   }),
-  connection.required().extend({
+  setup.extend({
     ...change,
     action: z.literal('save'),
     id: id.optional(),
     readOnly: z.boolean(),
-    keep: z.array(z.uuid()).max(8).optional(),
   }),
   z.strictObject({ ...change, action: z.literal('remove'), id }),
   z.strictObject({ ...change, action: z.literal('access'), id, readOnly: z.boolean() }),
   z.strictObject({ ...change, action: z.literal('integration'), command: argv.optional() }),
   z.strictObject({ ...change, action: z.literal('order'), ids: z.array(id).min(1) }),
 ])
-function availablePath(state: State, path: string) {
-  if (
-    state.projects.some(
-      (p) =>
-        !p.disconnected &&
-        repositories(p).some((r) =>
-          r.github ? r.path.toLowerCase() === path.toLowerCase() : r.path === path,
-        ),
-    )
-  )
-    throw Error('Repository already connected. Disconnect it first.')
-}
+export type Membership = z.input<typeof membership>
+
 export function modify(
   state: State,
   project: string,
   input: z.infer<typeof membership>,
-  occupied: boolean,
   fresh?: Project,
 ) {
   const p = connected(state, project)
-  if ((p.version ?? p.id) !== input.version)
-    throw Error('Project settings changed. Reopen settings.')
-  if (
-    occupied ||
-    state.runs.some((r) => r.project === project && (busy(r) || r.status === 'review'))
-  )
+  if (projectVersion(p) !== input.version) throw Error('Project settings changed. Reopen settings.')
+  if (state.runs.some((r) => r.project === project && (busy(r) || r.status === 'review')))
     throw Error('Finish the project’s runs and pending reviews first.')
   if (input.action === 'details') {
     const next = {
@@ -84,7 +69,7 @@ export function modify(
   } else if (input.action === 'save') {
     if (!fresh) throw Error('Missing repository.')
     if (input.id && (!previous || previous.path !== fresh.path)) throw Error('Unknown repository.')
-    if (!input.id) availablePath(state, fresh.path)
+    if (!input.id) ensureAvailable(state, fresh)
     const repo: Repository = {
       ...fresh,
       id: previous?.id ?? fresh.id,
@@ -130,26 +115,22 @@ function checkReleaseBranch(p: Repository, updated: Repository) {
   if (branch && branch !== (updated.github?.branch ?? updated.releaseBranch))
     throw Error('Release branch changed. Return to ' + branch + ' before updating settings.')
 }
-export function retainLinks(p: Project, updated: Project) {
+export function replaceSettings(state: State, p: Project, updated: Project, keep?: string[]) {
+  if (state.runs.some((r) => r.project === p.id && busy(r)))
+    throw Error('Wait for verification to finish.')
   checkReleaseBranch(p, updated)
   if (p.linked?.length)
     throw Error('Edit the project and each repository separately in project settings.')
-  return Object.assign(updated, {
+  Object.assign(updated, {
     guidance: p.guidance,
     linked: p.linked,
     primaryId: p.primaryId,
     readOnly: p.readOnly,
     integration: p.integration,
   })
-}
-export function selectedRepos(p: Project, ids?: string[]) {
-  const all = repoNames(p)
-  const chosen = all.filter((r) => !ids || ids.includes(r.id))
-  if ((ids && chosen.length !== ids.length) || !chosen.some((r) => !r.readOnly))
-    throw Error('Choose at least one writable repository in this project.')
-  if (p.integration && chosen.length !== all.length)
-    throw Error('The project integration check needs every repository.')
-  return chosen
+  keepRegressions(updated, p, keep)
+  state.projects[state.projects.indexOf(p)] = updated
+  return updated
 }
 export function pin(
   r: ReturnType<typeof repoNames>[number],
@@ -158,14 +139,18 @@ export function pin(
   return { id: r.id, key: r.key, readOnly: !!r.readOnly, ...head }
 }
 export function pinned(p: Project, run: Run) {
-  if (!run.repositories?.length || run.profileVersion !== (p.version ?? p.id))
+  const pins = run.repositories
+  if (!pins?.length || run.profileVersion !== projectVersion(p))
     throw Error('Repository settings changed. Import the change again.')
-  const chosen = selectedRepos(
-    p,
-    run.repositories.map((r) => r.id),
-  )
+  const repos = repoNames(p)
+  const ids = new Set(pins.map((rev) => rev.id))
+  const chosen = repos.filter((repo) => ids.has(repo.id))
+  if (chosen.length !== pins.length || !chosen.some((repo) => !repo.readOnly))
+    throw Error('Choose at least one writable repository in this project.')
+  if (p.integration && chosen.length !== repos.length)
+    throw Error('The project integration check needs every repository.')
   return chosen.map((repo, i) => {
-    const rev = run.repositories![i]
+    const rev = pins[i]
     if (
       repo.id !== rev.id ||
       repo.key !== rev.key ||
@@ -183,10 +168,11 @@ export function combinedDiff(pins: Revision[]) {
     .join('\n\n')
 }
 export function branchStatus(run: Run, heads: Revision[]) {
+  if (!run.repositories) throw Error('Missing repository revisions.')
   const changed: string[] = []
   let applied = 0,
     pending = 0
-  for (const [i, rev] of run.repositories!.entries()) {
+  for (const [i, rev] of run.repositories.entries()) {
     const head = heads[i]
     if (!head || head.id !== rev.id || head.branch !== rev.branch)
       throw Error('Switch ' + rev.key + ' back to ' + rev.branch + '.')

@@ -126,7 +126,7 @@ export function github(env: GitHubConfig): Source {
           const text = new TextDecoder().decode(
             Uint8Array.from(atob(file.content), (c) => c.charCodeAt(0)),
           )
-          return [path, text.slice(0, 32000)]
+          return [path, text.slice(0, 32000)] as const
         }),
       )
       return discover(repo, sha, entries, Object.fromEntries(excerpts), { branch }, chosen)
@@ -142,12 +142,15 @@ export function github(env: GitHubConfig): Source {
         const grants = job.repositories ?? [{ path: repo, write: job.role === 'publish' }]
         const tokens = Object.fromEntries(
           await Promise.all(
-            grants.map(async ({ path, write }) => [
-              path,
-              job.role === 'publish' && write
-                ? await installationToken(env, path, true)
-                : await reader(path),
-            ]),
+            grants.map(
+              async ({ path, write }) =>
+                [
+                  path,
+                  job.role === 'publish' && write
+                    ? await installationToken(env, path, true)
+                    : await reader(path),
+                ] as const,
+            ),
           ),
         )
         const values = jobEnvironment(env, job, secret, tokens[repo])

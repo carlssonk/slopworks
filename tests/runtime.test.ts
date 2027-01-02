@@ -5,13 +5,11 @@ import { fork, execFileSync, type ChildProcess } from 'node:child_process'
 import { mkdirSync, mkdtempSync, writeFileSync, rmSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import type { DurableObjectState } from '@cloudflare/workers-types'
-import { harness } from './cloud-harness.ts'
+import { sandboxJob, harness } from './cloud-harness.ts'
 import { git } from '../server/git.ts'
 import { rehearseProject, verify } from '../server/verify.ts'
 import { read } from '../cloud/database.ts'
 import { application } from '../cloud/app.ts'
-import { JobSandbox } from '../cloud/sandbox.ts'
 import { packageDownload } from '../cloud/registry.ts'
 import { digest } from '../cloud/jobs.ts'
 import { webHost } from '../cloud/web-host.ts'
@@ -36,28 +34,32 @@ test('package proxy allows only public npm tarball reads', () => {
 test('runtime starts with no job credentials, no general egress and an alarm', async () => {
   const events: string[] = []
   const handler = {}
-  const sandbox = new JobSandbox({
+  const sandbox = sandboxJob({
     exports: { PublicPackages: handler },
-    storage: { setAlarm: () => events.push('alarm') },
+    storage: {
+      setAlarm: async () => {
+        events.push('alarm')
+      },
+    },
     container: {
+      running: false,
       images: { job: 'image' },
-      interceptOutboundHttps: (domain: string, binding: object) => {
+      async interceptOutboundHttps(domain, binding) {
         assert.equal(binding, handler)
         events.push(domain)
       },
-      start: (args: {
-        env: Record<string, string>
-        entrypoint: string[]
-        enableInternet: boolean
-      }) => {
+      start(args) {
+        assert.ok(args?.env)
         assert.equal(args.enableInternet, false)
         assert.deepEqual(Object.keys(args.env).sort(), ['NODE_EXTRA_CA_CERTS', 'RUNTIME_CONFIG'])
         assert.deepEqual(args.entrypoint, ['node', 'cloud/runtime.ts'])
         events.push('started')
       },
-      setInactivityTimeout: () => events.push('timeout'),
+      setInactivityTimeout: async () => {
+        events.push('timeout')
+      },
     },
-  } as unknown as DurableObjectState)
+  })
   const response = await sandbox.fetch(
     new Request('https://internal/runtime/start', {
       method: 'POST',
@@ -202,7 +204,7 @@ test('cloud verifier records a plain site and a separately installed and built s
   const local: Project = { ...p, path: h.repo }
   const signal = new AbortController().signal
   const host = webHost(local, call, signal)
-  await rehearseProject(local, run.base, signal, { host })
+  await rehearseProject(local, run.base, signal, host)
   assert.equal(guests.size, 0)
   const next = await read(h.db)
   next.state.runs[0].status = 'verifying'

@@ -1,6 +1,6 @@
 # Upgrading to review and release
 
-The old general chat, paired agent runner, discovery, automatic repair, schedules, model settings and usage dashboards have been retired. The optional [phone workflow](phone.md) uses the existing owner email sign-in or a paired device. It relays a task to an installed CLI and keeps the conversation with its reviews. Existing jobs and schedules stay retired. Run `pnpm setup:agents` to let authors send commits directly to the local review feed with [`slopworks push`](guide.md#submit-from-the-terminal). For manual submission choose **Agent setup → Import manually** locally or **Import change** on a hosted instance.
+The old general chat, paired agent runner, discovery, automatic repair, schedules, model settings and usage dashboards have been retired. The optional [phone workflow](phone.md) uses the existing owner email sign-in or a paired device. It relays a task to an installed CLI and keeps the conversation with its reviews. Existing jobs and schedules stay retired. Run `pnpm setup:agents` to let authors send commits directly to the local review feed with [`slopworks push`](guide.md#submit-from-the-terminal). For manual submission choose **Settings → Agent permissions → Import manually** when chat is available locally, or **Import change** otherwise.
 
 ## Before switching
 

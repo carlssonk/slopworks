@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 import type { State } from './model'
 
+type Feed =
+  | { status: 'loading' | 'pairing' | 'required' | 'expired'; state?: never }
+  | { status: 'offline' | 'disconnected'; state?: State }
+  | { status: 'ready'; state: State }
+
 export function useFeed() {
-  const [state, setState] = useState<State>()
-  const [pairing, setPairing] = useState(false)
-  const [offline, setOffline] = useState(false)
-  const [access, setAccess] = useState<'required' | 'offline' | 'expired'>()
+  const [{ state, status }, setFeed] = useState<Feed>({ status: 'loading' })
   const version = useRef(0)
   const tag = useRef<string | null>(null)
   const pending = useRef(0)
@@ -27,40 +29,33 @@ export function useFeed() {
           (response.type === 'opaqueredirect' || [401, 403].includes(response.status)))
       ) {
         tag.current = null
-        setState(undefined)
-        setAccess(login === 'required' ? 'required' : 'expired')
-        return
+        return setFeed({ status: login === 'required' ? 'required' : 'expired' })
       }
-      if (login === 'offline') {
-        setAccess('offline')
-        setOffline(true)
-        return
-      }
+      if (login === 'offline') return setFeed((f) => ({ status: 'offline', state: f.state }))
       if (response.status === 401 && response.headers.has('X-Slopworks-Pair')) {
-        setState(undefined)
-        setPairing(true)
+        tag.current = null
+        return setFeed({ status: 'pairing' })
+      }
+      if (response.status === 304) {
+        setFeed((f) => (f.state && f.status !== 'ready' ? { status: 'ready', state: f.state } : f))
         return
       }
-      if (response.status !== 304) {
-        if (!response.ok) throw Error('Unable to load reviews.')
-        const value = await response.json()
-        if (id !== version.current) return
-        tag.current = response.headers.get('etag')
-        setState(value)
-      }
-      setAccess(undefined)
-      setOffline(false)
+      if (!response.ok) throw Error('Unable to load reviews.')
+      const state = (await response.json()) as State
+      if (id !== version.current) return
+      tag.current = response.headers.get('etag')
+      setFeed({ status: 'ready', state })
     } catch (error) {
-      if (id === version.current) setOffline(true)
+      if (id === version.current) setFeed((f) => ({ status: 'disconnected', state: f.state }))
       throw error
     } finally {
       pending.current--
     }
   }
 
-  const signedOut = access === 'expired' || access === 'required'
+  const signedOut = status === 'pairing' || status === 'required' || status === 'expired'
   useEffect(() => {
-    if (pairing || signedOut) return
+    if (signedOut) return
     // A slow mobile connection must get to finish one poll before another
     // starts. Explicit refreshes after a user action still take priority.
     const poll = () => {
@@ -68,15 +63,15 @@ export function useFeed() {
     }
     poll()
     const interval = setInterval(poll, 2300)
-    document.addEventListener('visibilitychange', poll)
-    window.addEventListener('online', poll)
-    window.addEventListener('pageshow', poll)
+    const controller = new AbortController()
+    const { signal } = controller
+    document.addEventListener('visibilitychange', poll, { signal })
+    window.addEventListener('online', poll, { signal })
+    window.addEventListener('pageshow', poll, { signal })
     return () => {
       clearInterval(interval)
-      document.removeEventListener('visibilitychange', poll)
-      window.removeEventListener('online', poll)
-      window.removeEventListener('pageshow', poll)
+      controller.abort()
     }
-  }, [pairing, signedOut])
-  return { state, refresh, pairing, offline, access }
+  }, [signedOut])
+  return { state, refresh, status }
 }

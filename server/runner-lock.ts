@@ -21,6 +21,7 @@ function readPid(file: string) {
     return Number.isSafeInteger(pid) && pid > 0 ? pid : undefined
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    return undefined
   }
 }
 

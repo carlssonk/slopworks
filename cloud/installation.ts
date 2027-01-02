@@ -1,3 +1,4 @@
+import { z } from 'zod'
 import { importPKCS8, SignJWT } from 'jose'
 
 export interface AppConfig {
@@ -18,7 +19,13 @@ async function appJwt(env: AppConfig) {
     .sign(key)
 }
 
-async function request(token: string, path: string, body?: object) {
+const installation = z.object({ id: z.number(), suspended_at: z.string().nullish() })
+const pageOfRepos = z.object({
+  repositories: z.array(z.object({ full_name: z.string() })),
+  total_count: z.number(),
+})
+
+async function request<T>(token: string, path: string, schema: z.ZodType<T>, body?: object) {
   const res = await fetch('https://api.github.com/' + path, {
     method: body ? 'POST' : 'GET',
     headers: {
@@ -35,13 +42,18 @@ async function request(token: string, path: string, body?: object) {
     throw new Error(
       'Check the GitHub App installation and repository permissions (' + res.status + ').',
     )
-  return res.json()
+  return schema.parse(await res.json())
 }
 
 async function issue(jwt: string, id: number, scope: object) {
   if (!Number.isSafeInteger(id) || id < 1) throw new Error('Invalid GitHub App installation.')
-  const { token } = await request(jwt, 'app/installations/' + id + '/access_tokens', scope)
-  if (typeof token !== 'string' || !token) throw new Error('Missing GitHub App token.')
+  const { token } = await request(
+    jwt,
+    'app/installations/' + id + '/access_tokens',
+    z.object({ token: z.string() }),
+    scope,
+  )
+  if (!token) throw new Error('Missing GitHub App token.')
   return token
 }
 
@@ -51,20 +63,19 @@ export async function installedRepositories(env: AppConfig) {
   const jwt = await appJwt(env)
   const names = new Set<string>()
   for (let page = 1; ; page++) {
-    const installations: { id: number; suspended_at?: string | null }[] = await request(
+    const installations = await request(
       jwt,
       'app/installations?per_page=100&page=' + page,
+      z.array(installation),
     )
     for (const installation of installations) {
       if (installation.suspended_at) continue
       const token = await issue(jwt, installation.id, { permissions: { metadata: 'read' } })
       for (let n = 1; ; n++) {
-        const {
-          repositories,
-          total_count,
-        }: { repositories: { full_name: string }[]; total_count: number } = await request(
+        const { repositories, total_count } = await request(
           token,
           'installation/repositories?per_page=100&page=' + n,
+          pageOfRepos,
         )
         for (const repo of repositories) names.add(repo.full_name)
         if (!repositories.length || n * 100 >= total_count) break
@@ -79,7 +90,7 @@ export async function installedRepositories(env: AppConfig) {
 // an authorization check and previously connected repositories can be revoked.
 export async function installationToken(env: AppConfig, repo: string, write: boolean) {
   const jwt = await appJwt(env)
-  const { id, suspended_at } = await request(jwt, 'repos/' + repo + '/installation')
+  const { id, suspended_at } = await request(jwt, 'repos/' + repo + '/installation', installation)
   if (suspended_at) throw new Error('GitHub App installation suspended.')
   return issue(jwt, id, {
     repositories: [repo.split('/')[1]],

@@ -33,7 +33,10 @@ try {
       redirect: 'error',
       signal: AbortSignal.timeout(1500),
     })
-      .then(async (response) => response.ok && (await response.json()).pid === error.pid)
+      .then(
+        async (response) =>
+          response.ok && ((await response.json()) as { pid?: number }).pid === error.pid,
+      )
       .catch(() => false)
     if (active) {
       console.log('Slopworks is already running at ' + url + ' (PID ' + error.pid + ').')

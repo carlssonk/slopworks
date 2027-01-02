@@ -1,58 +1,42 @@
 # Slopworks
 
-Send a task to Claude Code or Codex from your phone, or submit a commit from any tool. Compare it with the release branch, ask for changes and approve the exact version you reviewed.
+Review a proposed change before it lands. Slopworks compares a Git commit with its release branch and puts screenshots, recordings, command results and the diff in one place.
 
-![Slopworks comparing a proposed change to the Fjord landing page](docs/review.jpg)
+**Maintenance status** — This project is no longer maintained. The source is available under the [MIT license](LICENSE).
 
-Slopworks captures matching screenshots and recordings, compares command results and shows the Git diff. Approval fast-forwards a clean local checkout or publishes the exact reviewed commit to GitHub. A changed base requires a new review.
+![Slopworks showing the Lofoten sample review beside a new chat](docs/review.jpg)
 
-## Try it locally
+## Try the sample
 
 Use Node.js 24, pnpm 10 and Git on macOS or Linux.
 
 ```sh
 pnpm install --frozen-lockfile
 pnpm exec playwright install chromium
-pnpm setup:agents
 pnpm dev
 ```
 
-Open [Slopworks](http://127.0.0.1:4317) to try the sample review. No AI account required.
+Open [Slopworks](http://127.0.0.1:4317). The first run creates a sample project called **Fjord**. Switch between **Before** and **After** to see the landing page redesign, then open **View diff** to inspect the CSS. No AI account is required.
 
-`pnpm setup:agents` installs the local command, shared skill and reversible automatic handoff instructions for Codex and Claude Code. Use `pnpm setup:agents --manual` for just the command and skill. The sample works without either.
+## Review your own changes
 
-If Slopworks is already running on the same port with the same data directory, `pnpm dev` prints its URL and exits successfully. To pick up code changes, stop the original server and run `pnpm dev` again.
+**Use trusted repositories and commits only.** Verification can run setup commands, tests and other project code before approval. Temporary working copies do not isolate that code from your machine.
 
-## Work from your phone
+1. Connect a clean Git checkout in **Projects** and confirm the release branch.
+2. [Submit a commit](docs/guide.md#submit-a-change) from any tool, or install and sign in to Codex or Claude Code before starting Slopworks and choose **New chat**.
+3. Check the evidence. Use **Feedback** to mark a screenshot or video frame and **Attach to chat** to discuss it with the agent.
+4. Approve the reviewed commit to fast-forward the local checkout or publish it to GitHub. If the release branch moves, review the updated change first.
 
-Open **/mac/** on your Slopworks site and sign in with the owner email. Enter the code from your inbox. Use **+** to send a task to Codex or Claude Code, answer questions, mark a screenshot and approve the result. You can do this from anywhere the phone is online.
+On desktop, drag the divider to resize the panes or double-click to reset them. On a phone, switch between **Chat** and **Review**.
 
-[Connect your Mac once](docs/phone.md#one-time-setup). It runs the coding tools and keeps your local projects, so leave it awake with Slopworks running. Access starts off. The [phone guide](docs/phone.md) also covers temporary QR access, Home Screen notifications and revoking a session.
+## Optional workflows
 
-On the Mac, open **Agent setup**, select a trusted project and choose **Enable Terminal**. New tasks on the phone default to [Terminal mode](docs/phone.md#terminal-mode), with Git history, command execution, networking, configured tools and resumable sessions. Choose **Limited** for file edits only. Both modes leave release to you.
+- [Phone access](docs/phone.md) lets you review changes and send tasks to your Mac. Access is off by default. Keep the Mac awake while using it.
+- [Autopilot](docs/guide.md#run-autopilot) lets an agent propose and build follow-ups within limits you set. Each change gets a separate review.
+- [Hosted reviews](cloud/README.md) use Cloudflare and GitHub to verify and publish commits.
 
-## Receive a change from an agent
+## Development
 
-1. In **Projects → Connect project**, choose a clean Git checkout on your release branch. Check the suggested verification settings. Do this once per project.
-2. After setup, open a fresh Codex or Claude Code session and describe the change. The installed instructions tell the agent to work separately, test, commit and return a review link. **Agent setup → Copy instructions** works with other tools and existing sessions.
-3. Open the link or the review feed. Compare the evidence, inspect the diff and give feedback, reject or approve. Local approval leaves pushing and deployment to you.
+Run `pnpm verify` for lint, type checking, the browser build, both Worker dry runs and the [test suite](docs/milestone-validation.md). Restart `pnpm dev` after editing the source. If an instance is already running on the same port and data directory, the command prints its URL and exits.
 
-The agent runs one command from its worktree on the same machine.
-
-```sh
-slopworks push --wait
-```
-
-This submits the current clean commit for review. It leaves the Git remote and release branch alone. The optional setup command links the CLI and one shared skill for Codex and Claude Code. See the [guide](docs/guide.md#submit-a-change) for revisions, JSON output, manual submission, hosted projects and uninstall instructions.
-
-## Autopilot
-
-Ask your coding agent to keep going after the first change.
-
-> Use Slopworks Autopilot to add search to the menu. Recommend and build the best follow-ups for that feature. Stop after five changes or one hour, whichever comes first.
-
-The agent submits each change separately. Review and approve the changes in order. Choose **New task → Autopilot** to run from the Mac, or **Agent setup → Autopilot** to copy instructions into an existing agent session. Keep Slopworks running. See [running Autopilot](docs/guide.md#run-autopilot) for deadlines, continuous mode and resuming a session.
-
-**Use only trusted repositories and commits.** Verification can execute project code, including setup and test commands, before approval. A temporary copy keeps verification separate from the checkout. It does not isolate malicious code from the machine.
-
-[Guide](docs/guide.md) · [Review protocol](docs/review-engine.md) · [Hosted setup](cloud/README.md) · [Product principle](PLAN.md) · [MIT license](LICENSE)
+[User guide](docs/guide.md) · [Review protocol](docs/review-engine.md) · [Upgrade notes](docs/handoff.md)

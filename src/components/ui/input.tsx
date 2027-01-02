@@ -1,16 +1,9 @@
-import type * as React from 'react'
+import type { ComponentProps } from 'react'
 import { cn } from '@/lib/utils'
 import { fieldStyles } from './field'
 
-function Input({ className, type, ...props }: React.ComponentProps<'input'>) {
+export function Input({ className, ...props }: ComponentProps<'input'>) {
   return (
-    <input
-      type={type}
-      data-slot="input"
-      className={cn(fieldStyles, 'h-11 sm:h-9', className)}
-      {...props}
-    />
+    <input data-slot="input" className={cn(fieldStyles, 'h-11 sm:h-9', className)} {...props} />
   )
 }
-
-export { Input }

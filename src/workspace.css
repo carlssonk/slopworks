@@ -1,0 +1,475 @@
+.workspace-bar {
+  grid-column: 1/-1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 20px;
+  padding-inline: 20px;
+  height: var(--top);
+  border-bottom: 1px solid var(--line);
+  background: var(--bg);
+  position: sticky;
+  top: 0;
+  z-index: 4;
+}
+.workspace-bar .brand {
+  margin: 0;
+  font-size: 20px;
+}
+.workspace-bar .brand svg {
+  width: 29px;
+  height: 29px;
+}
+.project-access,
+.chat-access {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.project-access .scope-switch {
+  margin: 0;
+  padding: 6px 9px;
+  min-height: 36px;
+  border-radius: 10px;
+  max-width: 220px;
+  flex-shrink: 1;
+  font-size: 13px;
+}
+.project-access .project-icon {
+  width: 21px;
+  height: 21px;
+}
+.project-access .dot {
+  flex: none;
+}
+.dot.offline {
+  background: var(--accent);
+  box-shadow: none;
+}
+.workspace-bar .feed-tabs {
+  gap: 20px;
+}
+.workspace-bar .feed-tabs button {
+  font-size: 14px;
+  height: var(--top);
+}
+.workspace-bar .feed-tabs button[aria-pressed='true']:after {
+  bottom: 0;
+}
+.workspace-bar .count {
+  margin: 0;
+  font-size: 11px;
+  line-height: 18px;
+  min-width: 18px;
+}
+.chat-access {
+  justify-content: flex-end;
+  gap: 7px;
+}
+.chat-access .create {
+  margin: 0;
+  font-size: 13px;
+  padding: 8px 10px;
+}
+.chat-access .pane-switch button {
+  padding: 6px 8px;
+}
+.chat-access .pane-switch {
+  margin-right: 5px;
+}
+button.chat-picker {
+  min-width: 0;
+  max-width: 215px;
+  padding: 8px;
+  font-size: 13px;
+}
+.chat-picker span:first-of-type {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.chat-picker svg:last-child {
+  width: 14px;
+  color: var(--muted);
+}
+.chat-access .icon svg {
+  height: 19px;
+  width: 19px;
+}
+button.start-chat {
+  border-radius: 10px;
+  padding: 8px;
+  background: var(--hot);
+  color: white;
+}
+button.start-chat:hover {
+  background: #d91b49;
+}
+.recent.scope-dropdown {
+  inset: calc(var(--top) - 4px) 60px auto auto;
+  width: 350px;
+  max-height: calc(100dvh - var(--top) - 16px);
+  padding: 0 6px;
+}
+.recent label,
+.recent .all-history {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 10px;
+  padding: 12px;
+  background: var(--panel);
+  position: sticky;
+  color: var(--muted);
+}
+.recent label {
+  top: 0;
+  border-bottom: 1px solid var(--line);
+}
+.recent input {
+  min-width: 0;
+  flex: 1;
+  background: none;
+  color: var(--text);
+  outline: none;
+}
+.recent label:focus-within {
+  color: var(--accent);
+}
+.recent .all-history {
+  bottom: 0;
+  justify-content: space-between;
+  font-size: 13px;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+}
+.recent .all-history:hover {
+  color: var(--text);
+}
+.recent p {
+  padding: 20px 10px;
+  text-align: center;
+}
+@media (min-width: 961px) and (max-width: 1120px) {
+  .workspace-bar {
+    gap: 12px;
+    padding-inline: 12px;
+  }
+  .workspace-bar .feed-tabs {
+    gap: 12px;
+  }
+  .chat-access {
+    gap: 3px;
+  }
+  .chat-access .pane-switch button {
+    padding: 6px;
+  }
+}
+.recent .task-list {
+  padding: 0;
+  gap: 2px;
+  background: none;
+  border: 0;
+  box-shadow: none;
+}
+.recent .task-list button {
+  padding: 9px;
+  gap: 8px;
+  font-size: 13px;
+}
+.recent .task-list button[aria-current] {
+  background: var(--soft);
+  color: var(--text);
+}
+.recent .task-list button[aria-current] svg {
+  color: var(--accent);
+}
+.recent .task-list strong,
+.recent .task-list small {
+  white-space: nowrap;
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.recent .task-list small {
+  margin: 2px 0 0;
+  font-size: 11px;
+}
+.recent .task-list button svg:last-child {
+  display: none;
+}
+main.feed.workspace {
+  width: 100%;
+  height: calc(100dvh - var(--bottom));
+  grid-template-rows: minmax(0, 1fr);
+}
+.workspace .task-home {
+  width: min(640px, calc(100% - 32px));
+  margin: auto;
+  padding-block: 28px;
+}
+.workspace .task-home h2 {
+  font-size: clamp(23px, 3vw, 34px);
+  letter-spacing: -0.04em;
+  text-align: center;
+  margin-bottom: 12px;
+}
+.conversation {
+  display: grid;
+  grid-template-rows: var(--top) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+  min-height: 0;
+}
+.chat-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border-bottom: 1px solid var(--line);
+  padding: 0 20px;
+  grid-column: 1/-1;
+}
+.chat-heading h1 {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 16px;
+  letter-spacing: -0.025em;
+}
+.pane-switch {
+  display: flex;
+  background: var(--soft);
+  padding: 3px;
+  border-radius: 11px;
+}
+.pane-switch button {
+  font-size: 13px;
+  color: var(--muted);
+  padding: 5px 10px;
+}
+.pane-switch button[aria-pressed='true'] {
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: 0 1px 3px #0001;
+}
+.conversation .task-thread {
+  padding: 18px clamp(14px, 1.6vw, 28px);
+  width: min(100%, 800px);
+  margin-inline: auto;
+  overflow: auto;
+}
+.conversation .task-log {
+  padding-block: 20px;
+  min-height: 90px;
+  gap: 20px;
+  border-bottom: 0;
+}
+.task-line {
+  overflow-wrap: anywhere;
+  flex-shrink: 0;
+}
+.task-line p {
+  font-size: 15px;
+  line-height: 1.6;
+}
+.task-line.system p {
+  font-size: 13px;
+}
+.task-thread .mark {
+  padding: 4px 10px;
+  background: var(--soft);
+  border-radius: 12px;
+}
+.chat-review {
+  min-width: 0;
+  padding: 0 16px;
+  overflow: auto;
+  scrollbar-width: none;
+}
+.chat-review::-webkit-scrollbar {
+  display: none;
+}
+.chat-review .review {
+  height: 100%;
+}
+.chat-review:not(.inbox) .revision-tools button[aria-label='Open conversation'] {
+  display: none;
+}
+.conversation.mode-chat .chat-review,
+.conversation.mode-review .composer-pane,
+.conversation.mode-review .task-thread,
+.chat-divider {
+  display: none;
+}
+@media (min-width: 961px) {
+  .conversation.mode-split {
+    --divider-width: 9px;
+    --pane-size: clamp(300px, var(--chat-width) - var(--divider-width) / 2, 100% - 460px);
+    grid-template-columns: minmax(0, 1fr) var(--divider-width) var(--pane-size);
+  }
+  .conversation {
+    position: relative;
+    overflow: clip;
+  }
+  .inbox:has(.post-navigation) > :is(.pilot-bars, .card) {
+    margin-right: var(--rail);
+  }
+  .inbox .post-navigation {
+    position: absolute;
+    top: 76px;
+    right: 24px;
+    background: transparent;
+  }
+  .mode-split .post-navigation {
+    right: calc(var(--pane-size) + var(--divider-width) + 13px);
+  }
+  .mode-split .chat-divider {
+    display: grid;
+    place-items: center;
+    touch-action: none;
+    cursor: col-resize;
+    background: linear-gradient(to right, transparent 4px, var(--line) 4px 5px, transparent 5px);
+  }
+  .chat-divider:after {
+    content: '';
+    height: 32px;
+    width: 4px;
+    border-radius: 3px;
+    background: var(--line);
+  }
+  .chat-divider:hover:after,
+  .chat-divider:focus-visible:after {
+    background: var(--accent);
+  }
+  .mode-split .chat-review {
+    --rail: 66px;
+    padding-inline: 10px;
+  }
+}
+/* Short previews share their action rail with the pinned navigation. */
+@media (min-width: 961px) and (min-height: 451px) {
+  @container viewer (height < 380px) {
+    .inbox:has(.post-navigation) .actions .action-label {
+      position: absolute;
+      clip-path: inset(50%);
+    }
+    .inbox:has(.post-navigation) .actions button .action-icon {
+      width: clamp(26px, (100cqh - 124px) / 4, 40px);
+      height: clamp(26px, (100cqh - 124px) / 4, 40px);
+    }
+  }
+}
+@media (max-width: 960px) {
+  .chatting aside {
+    height: var(--top);
+  }
+  .chatting:has(.task-thread) aside > :not(nav, .create) {
+    display: none;
+  }
+  .chatting:has(.task-thread) aside {
+    height: 0;
+    padding: 0;
+  }
+  .chatting:has(.composer-pane) main.feed.workspace {
+    height: calc(100dvh - var(--top) - var(--bottom));
+  }
+  .conversation:has(.composer-pane) {
+    grid-template-rows: minmax(0, 1fr);
+  }
+  .conversation:has(.composer-pane) .chat-heading {
+    display: none;
+  }
+  .chat-heading,
+  .chat-review {
+    padding-inline: 12px;
+  }
+  .conversation .task-thread {
+    gap: 8px;
+    padding: 10px 12px;
+  }
+  .conversation .task-log {
+    padding-block: 12px;
+  }
+}
+@media (max-width: 540px) {
+  .pane-switch button svg {
+    display: none;
+  }
+  .chat-heading h1 {
+    font-size: 14px;
+  }
+  .chat-heading {
+    gap: 6px;
+  }
+  .task-thread .mark {
+    padding-inline: 3px;
+    font-size: 12px;
+  }
+}
+
+.composer-pane {
+  display: flex;
+  min-width: 0;
+  overflow: auto;
+}
+.mode-split .task-home h2 {
+  font-size: clamp(20px, 2vw, 28px);
+}
+.mode-split .task-home {
+  container-type: inline-size;
+}
+@container (max-width:350px) {
+  .task-toolbar {
+    gap: 3px;
+  }
+  .task-toolbar select {
+    padding: 4px;
+    font-size: 13px;
+  }
+  button.auto-option {
+    font-size: 13px;
+    padding: 4px;
+  }
+  button.auto-option svg {
+    display: none;
+  }
+}
+.review-placeholder {
+  align-content: center;
+  height: 100%;
+}
+.inbox {
+  --top: 0px;
+  --pilot-size: 0px;
+  --extra-tabs: 0px;
+  scroll-snap-type: y mandatory;
+  scroll-padding-top: var(--pilot-size);
+  overscroll-behavior-y: contain;
+}
+.inbox:has(.pilot-bars) {
+  --pilot-size: 66px;
+}
+/* Each review occupies one page below any sticky agent progress bar. */
+.inbox .stream {
+  height: calc(100% - var(--pilot-size));
+}
+.inbox .stream .review {
+  scroll-margin-top: 0;
+  scroll-snap-align: center;
+  scroll-snap-stop: always;
+}
+.inbox > .card {
+  scroll-snap-align: start;
+}
+@media (min-width: 961px) {
+  .chat-review .review {
+    padding-block: 12px;
+  }
+  .chat-review .post {
+    justify-content: safe center;
+  }
+}
+.inbox .card {
+  margin-top: 12px;
+}

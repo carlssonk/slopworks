@@ -1,6 +1,8 @@
+import { errorMessage } from '../src/errors.ts'
 import { z } from 'zod'
 import { prerequisite } from '../src/autopilot.ts'
 import {
+  projectVersion,
   busy,
   repoNames,
   type Project,
@@ -13,12 +15,12 @@ import { concerns, finding, hasMedia, hasVideo } from '../src/verification.ts'
 import { connected } from './projects.ts'
 import { ownerProof, pinProof } from './proof.ts'
 import { pin, pendingPublication } from './links.ts'
-import type { decision } from './decision.ts'
+import type { Decision } from './decision.ts'
 
 export const sha = z.string().regex(/^[a-f0-9]{40}$/, 'Expected a full Git commit ID.')
 // No revspec expressions, command flags, arbitrary refs or paths. Resolve
 // names in an explicit namespace, and use only object IDs after intake.
-export const branchName = z
+const branchName = z
   .string()
   .trim()
   .min(1)
@@ -38,18 +40,24 @@ export const branchName = z
         ),
     'Enter a branch name or a full commit ID.',
   )
-export const submission = z.strictObject({
+const change = z.strictObject({
   project: z.string().min(1),
-  head: branchName.optional(),
-  base: branchName.optional(),
-  heads: z.record(z.string(), branchName).optional(),
   goal: z.string().trim().max(512).optional(),
   parent: z.uuid().optional(),
-  criteria: z.string().trim().max(120).optional(),
-  proof: ownerProof.nullish(),
 })
+export const submission = z.union([
+  change.extend({
+    head: branchName,
+    base: branchName.optional(),
+    criteria: z.string().trim().max(120).optional(),
+    proof: ownerProof.nullish(),
+  }),
+  change.extend({
+    heads: z.record(z.string(), branchName).refine((heads) => Object.keys(heads).length > 0),
+  }),
+])
 export type Submission = z.infer<typeof submission>
-export type Pin = { branch: string; base: string; candidate?: string; title?: string }
+type Pin = { branch: string; base: string; candidate?: string; title?: string }
 
 export function lookup(state: State, id: string) {
   const run = state.runs.find((r) => r.id === id)
@@ -57,35 +65,31 @@ export function lookup(state: State, id: string) {
   return run
 }
 
-export function sources(p: Project, input: Submission) {
-  if (!p.linked?.length) {
-    if (!input.head || input.heads) throw Error('Choose a branch or commit to review.')
-    return [{ repo: p, source: input.head }]
-  }
-  if (
-    input.head ||
-    input.base ||
-    input.criteria ||
-    input.proof ||
-    !input.heads ||
-    !Object.keys(input.heads).length
-  )
-    throw Error('Choose a source ref for each changed repository.')
-  const repos = repoNames(p)
-  for (const key of Object.keys(input.heads)) {
-    if (!repos.some((r) => r.id === key && !r.readOnly))
+export function prepareReview(state: State, input: Submission) {
+  const project = connected(state, input.project)
+  const repos = repoNames(project)
+  const linked = repos.length > 1
+  if (linked !== 'heads' in input)
+    throw Error(
+      linked
+        ? 'Choose a source ref for each changed repository.'
+        : 'Choose a branch or commit to review.',
+    )
+  const heads = 'heads' in input ? input.heads : { [repos[0].id]: input.head }
+  for (const id of Object.keys(heads)) {
+    if (!repos.some((r) => r.id === id && !r.readOnly))
       throw Error('Unknown or read-only repository.')
   }
-  return repos.map((repo) => ({ repo, source: input.heads![repo.id] }))
+  return { project, input, rows: repos.map((repo) => ({ repo, source: heads[repo.id] })) }
 }
 
-export function startReview(state: State, input: Submission, pins: Pin[]) {
-  const p = connected(state, input.project)
-  const rows = sources(p, input)
+export function startReview(state: State, request: ReturnType<typeof prepareReview>, pins: Pin[]) {
+  const { project: p, input, rows } = request
+  const single = 'head' in input ? input : undefined
   const parent = input.parent ? lookup(state, input.parent) : undefined
   const first = pins[0]
   if (rows.length !== pins.length || !first) throw Error('Missing repository revision.')
-  if (input.base && input.base !== first.branch && input.base !== first.base)
+  if (single?.base && single.base !== first.branch && single.base !== first.base)
     throw Error('The requested base does not match the release branch or its current commit.')
   const run: Run = {
     id: crypto.randomUUID(),
@@ -97,12 +101,12 @@ export function startReview(state: State, input: Submission, pins: Pin[]) {
       input.goal ||
       parent?.goal ||
       pins.find((x) => x.title)?.title?.slice(0, 512) ||
-      'Review ' + (input.head ?? p.name),
-    criteria: input.criteria ?? parent?.criteria ?? '',
+      'Review ' + (single?.head ?? p.name),
+    criteria: single?.criteria ?? parent?.criteria ?? '',
     provider: 'Git',
     branch: first.branch,
     base: first.base,
-    profileVersion: p.version ?? p.id,
+    profileVersion: projectVersion(p),
     parent: parent?.id,
     revision: (parent?.revision ?? 0) + 1,
     timeout: state.timeout,
@@ -119,18 +123,18 @@ export function startReview(state: State, input: Submission, pins: Pin[]) {
         throw Error('The selected commit is already on the release branch.')
     } else if (current.candidate) throw Error('Unexpected change to an unselected repository.')
   }
-  if (p.linked?.length) {
-    run.repositories = repoNames(p).map((repo, i) => ({
-      ...pin(repo, { base: pins[i].base, branch: pins[i].branch }),
-      source: rows[i].source,
-      candidate: pins[i].candidate,
-    }))
-  } else {
-    run.source = input.head
+  if (single) {
+    run.source = single.head
     run.candidate = first.candidate
     run.repository = p.repository
     run.recording = recording(p)
-    pinProof(p, run, input.proof === undefined ? parent?.proof : input.proof)
+    pinProof(p, run, single.proof === undefined ? parent?.proof : single.proof)
+  } else {
+    run.repositories = rows.map(({ repo, source }, i) => ({
+      ...pin(repo, { base: pins[i].base, branch: pins[i].branch }),
+      source,
+      candidate: pins[i].candidate,
+    }))
   }
   // Retries can arrive before verification, or after it superseded the parent.
   // Never reuse checks when the base, scope or review request changed.
@@ -234,9 +238,9 @@ export function reviewSummary(r: Run) {
 }
 
 export function recording(p: Repository): Run['recording'] {
-  return (
-    p.runner && { kind: p.runner.kind, seed: p.runner.kind === 'game' ? p.runner.seed : undefined }
-  )
+  const runner = p.runner
+  if (!runner) return
+  return runner.kind === 'game' ? { kind: 'game', seed: runner.seed } : { kind: runner.kind }
 }
 export function deliver(state: State, run: Run) {
   if (!run.checks?.length || !run.candidate || !run.diff) throw Error('Incomplete review.')
@@ -255,14 +259,10 @@ export function fail(run: Run, error: unknown) {
 }
 export function errorText(error: unknown) {
   return (
-    error instanceof z.ZodError
-      ? error.issues[0]?.message
-      : error instanceof Error
-        ? error.message
-        : String(error)
+    error instanceof z.ZodError ? (error.issues[0]?.message ?? error.message) : errorMessage(error)
   ).slice(0, 600)
 }
-export function decide(state: State, run: Run, input: z.infer<typeof decision>) {
+export function decide(state: State, run: Run, input: Exclude<Decision, { action: 'cancel' }>) {
   const p = connected(state, run.project)
   if (run.status !== 'review' || !run.checks?.length || !run.candidate || !run.diff)
     throw Error('This change is no longer awaiting review.')
@@ -273,7 +273,7 @@ export function decide(state: State, run: Run, input: z.infer<typeof decision>) 
   if (input.action === 'approve') {
     const waiting = prerequisite(run, state.runs)
     if (waiting) throw Error(waiting + '.')
-    if (run.imported && run.profileVersion !== (p.version ?? p.id))
+    if (run.imported && run.profileVersion !== projectVersion(p))
       throw Error('Project settings changed. Recheck before releasing.')
     if (
       state.runs.some(
@@ -300,7 +300,6 @@ export function decide(state: State, run: Run, input: z.infer<typeof decision>) 
     run.decided = Date.now()
     return
   }
-  if (input.action !== 'feedback' || !input.reason) throw Error('Describe the requested changes.')
   const device = input.region?.device ?? input.moment?.device
   if (
     device &&

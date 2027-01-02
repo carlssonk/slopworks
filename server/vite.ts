@@ -1,3 +1,5 @@
+import { errorMessage } from '../src/errors.ts'
+import { packageInfo } from './repository.ts'
 import { constants, existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { cp, mkdtemp } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -21,13 +23,7 @@ export async function buildVite(
   )
     return root
   const manifest = readFileSync(join(root, 'package.json'))
-  let pkg
-  try {
-    pkg = JSON.parse(manifest.toString())
-  } catch {
-    return root
-  }
-  if (!pkg?.devDependencies?.vite && !pkg?.dependencies?.vite) return root
+  if (!packageInfo(manifest.toString(), 'detect')?.vite) return root
   if (p.github)
     throw Error(
       'Vite build needs dependencies. Commit an npm or pnpm lockfile and enable Build and serve in project settings.',
@@ -79,8 +75,7 @@ export async function buildVite(
   } catch (e) {
     signal.throwIfAborted()
     throw Error(
-      'Local Vite build failed. Check installed dependencies and build errors. ' +
-        (e as Error).message,
+      'Local Vite build failed. Check installed dependencies and build errors. ' + errorMessage(e),
     )
   }
   return output

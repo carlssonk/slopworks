@@ -1,3 +1,7 @@
+import { errorMessage } from '../src/errors.ts'
+import { packageInfo } from './repository.ts'
+import { assetTypes } from './media.ts'
+import { killGroup } from './process.ts'
 import { createServer } from 'node:http'
 import { execFileSync, spawn } from 'node:child_process'
 import { existsSync, rmSync, mkdtempSync, readFileSync, realpathSync, statSync } from 'node:fs'
@@ -5,30 +9,16 @@ import { tmpdir } from 'node:os'
 import { join, extname, resolve, sep } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { stripVTControlCharacters } from 'node:util'
-import type { WebRuntime } from '../src/model.ts'
-
-import type { WebApp } from './providers/browser.ts'
-
-export type RuntimeConfig = {
-  web: WebRuntime
-  entry: string
-  setup?: string[]
-  check?: string[]
-}
+import type { z } from 'zod'
+import type { appRequest, runtimeConfig } from './contract.ts'
 
 // The verifier and the guest container run identical project commands, collect
 // identical logs and serve the same allowlisted browser responses.
-export function runtime(config: RuntimeConfig, signal: AbortSignal) {
+export function runtime(config: z.output<typeof runtimeConfig>, signal: AbortSignal) {
   const groups = new Set<number>()
   let http: ReturnType<typeof createServer> | undefined
   const stop = () => {
-    for (const pid of groups) {
-      try {
-        process.kill(-pid, 'SIGKILL')
-      } catch {
-        /* already exited */
-      }
-    }
+    for (const pid of groups) killGroup(pid)
     groups.clear()
     http?.close()
     http?.closeAllConnections()
@@ -59,9 +49,7 @@ export function runtime(config: RuntimeConfig, signal: AbortSignal) {
   let route = web.path
   function fail(e: unknown) {
     if (error) return
-    error = stripVTControlCharacters(String((e as Error).message))
-      .replaceAll(root, '<app>')
-      .slice(-520)
+    error = stripVTControlCharacters(errorMessage(e)).replaceAll(root, '<app>').slice(-520)
     phase = 'failed'
   }
 
@@ -77,7 +65,7 @@ export function runtime(config: RuntimeConfig, signal: AbortSignal) {
     if (child.pid) groups.add(child.pid)
     let log = ''
     for (const stream of [child.stdout, child.stderr])
-      stream.on('data', (data) => {
+      stream.on('data', (data: Buffer) => {
         log = (log + data.toString()).slice(-8192)
       })
     const done = new Promise<void>((ok, reject) => {
@@ -85,11 +73,7 @@ export function runtime(config: RuntimeConfig, signal: AbortSignal) {
       child.once('exit', (code) => {
         if (child.pid) {
           groups.delete(child.pid)
-          try {
-            process.kill(-child.pid, 'SIGKILL')
-          } catch {
-            /* exited */
-          }
+          killGroup(child.pid)
         }
         if (!server && code !== null && (code === 0 || stage === 'Project checks')) {
           results.push({
@@ -122,12 +106,7 @@ export function runtime(config: RuntimeConfig, signal: AbortSignal) {
     }
     const timer = setTimeout(() => {
       fail(new Error(stage + ' timed out after 3 minutes.'))
-      if (child.pid)
-        try {
-          process.kill(-child.pid, 'SIGKILL')
-        } catch {
-          /* exited */
-        }
+      killGroup(child.pid)
     }, 180000)
     try {
       await done
@@ -140,22 +119,8 @@ export function runtime(config: RuntimeConfig, signal: AbortSignal) {
   }
 
   const mime: Record<string, string> = {
-    '.html': 'text/html; charset=utf-8',
+    ...assetTypes,
     '.css': 'text/css',
-    '.js': 'text/javascript',
-    '.mjs': 'text/javascript',
-    '.json': 'application/json',
-    '.svg': 'image/svg+xml',
-    '.wasm': 'application/wasm',
-    '.png': 'image/png',
-    '.jpg': 'image/jpeg',
-    '.jpeg': 'image/jpeg',
-    '.gif': 'image/gif',
-    '.webp': 'image/webp',
-    '.avif': 'image/avif',
-    '.woff2': 'font/woff2',
-    '.woff': 'font/woff',
-    '.ico': 'image/x-icon',
     '.mp4': 'video/mp4',
     '.webm': 'video/webm',
   }
@@ -164,15 +129,12 @@ export function runtime(config: RuntimeConfig, signal: AbortSignal) {
     if (base !== root && !base.startsWith(root + sep)) throw new Error('Invalid build directory.')
     http = createServer((req, res) => {
       try {
-        const path = decodeURIComponent(new URL(req.url!, origin).pathname)
+        const path = decodeURIComponent(new URL(req.url ?? '/', origin).pathname)
         const name = path.endsWith('/') ? path + 'index.html' : path
         const file = realpathSync(resolve(base, '.' + name))
-        if (
-          !file.startsWith(base + sep) ||
-          !statSync(file).isFile() ||
-          statSync(file).size > 12 * 1024 * 1024
-        )
-          throw new Error()
+        if (!file.startsWith(base + sep)) throw new Error()
+        const stat = statSync(file)
+        if (!stat.isFile() || stat.size > 12 * 1024 * 1024) throw new Error()
         res.setHeader('content-type', mime[extname(file)] ?? 'application/octet-stream')
         res.end(readFileSync(file))
       } catch {
@@ -200,7 +162,7 @@ export function runtime(config: RuntimeConfig, signal: AbortSignal) {
     })
     const has = (path: string) => existsSync(join(root, path))
     const pkg = has('package.json')
-      ? JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
+      ? packageInfo(readFileSync(join(root, 'package.json'), 'utf8'), 'install')
       : undefined
     const pnpm = has('pnpm-lock.yaml')
     const npm = has('package-lock.json') || has('npm-shrinkwrap.json')
@@ -213,22 +175,20 @@ export function runtime(config: RuntimeConfig, signal: AbortSignal) {
           ? ['pnpm', 'install', '--frozen-lockfile', '--ignore-scripts', '--reporter=append-only']
           : ['npm', 'ci', '--ignore-scripts', '--no-audit', '--no-fund'],
       )
-    } else if (
-      pkg &&
-      Object.keys({ ...pkg.dependencies, ...pkg.devDependencies, ...pkg.optionalDependencies })
-        .length
-    ) {
+    } else if (pkg?.dependencies) {
       throw new Error('Commit package-lock.json or pnpm-lock.yaml for reproducible installs.')
     }
     if (config.setup) await command('Setup', config.setup)
-    const build = web.build ?? (pkg?.scripts?.build ? [manager, 'run', 'build'] : undefined)
+    const script = (name: string) => (pkg?.scripts[name] ? [manager, 'run', name] : undefined)
+    const build = web.build ?? script('build')
     if (build) await command('Build', build)
     if (config.check) await command('Project checks', config.check)
     signal.throwIfAborted()
     phase = 'Starting server'
     const output = ['dist', 'build', 'out'].find((name) => has(name + '/index.html'))
     // Never mistake an existing local app on the same port for this revision.
-    if (web.start || (!output && (pkg?.scripts?.start || pkg?.scripts?.preview)))
+    const start = web.start ?? (output ? undefined : (script('start') ?? script('preview')))
+    if (start) {
       await new Promise<void>((ready, reject) => {
         const probe = createServer()
         probe.once('error', () =>
@@ -242,11 +202,9 @@ export function runtime(config: RuntimeConfig, signal: AbortSignal) {
         )
         probe.listen(web.port, '127.0.0.1', () => probe.close(() => ready()))
       })
-    signal.throwIfAborted()
-    if (web.start) await command('App server', web.start, true)
-    else if (output) await staticServer(join(root, output))
-    else if (pkg?.scripts?.start) await command('App server', [manager, 'run', 'start'], true)
-    else if (pkg?.scripts?.preview) await command('App server', [manager, 'run', 'preview'], true)
+      signal.throwIfAborted()
+      await command('App server', start, true)
+    } else if (output) await staticServer(join(root, output))
     else if (!build && config.entry.endsWith('.html') && has(config.entry)) {
       if (web.path === '/') route = '/' + config.entry
       await staticServer(root)
@@ -287,13 +245,9 @@ export function runtime(config: RuntimeConfig, signal: AbortSignal) {
     )
   }
 
-  async function request({ path, method, headers, body }: Parameters<WebApp['request']>[0]) {
+  async function request({ path, method, headers, body }: z.output<typeof appRequest>) {
     signal.throwIfAborted()
-    if (
-      typeof path !== 'string' ||
-      !path.startsWith('/') ||
-      new URL(origin + path).origin !== origin
-    )
+    if (!path.startsWith('/') || new URL(origin + path).origin !== origin)
       throw new Error('Invalid app URL.')
     const res = await fetch(origin + path, {
       method,

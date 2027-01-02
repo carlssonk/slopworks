@@ -5,7 +5,6 @@ import type { Project, Run } from '../src/model.ts'
 import { pinned } from '../server/links.ts'
 import { rejected } from './jobs.ts'
 import type { Job } from './protocol.ts'
-import type { ReadableStream as WorkerStream } from '@cloudflare/workers-types'
 
 export async function destroyRuntime(env: Bindings, job: Job) {
   if (!job.runtime || !env.SANDBOX) return
@@ -85,10 +84,10 @@ export async function runtimeStep(
   // Only the request body crosses the boundary. Never relay job headers.
   const res = await sandbox.getByName(job.runtime).fetch('https://internal/runtime/' + action, {
     method,
-    body: c.req.raw.body as unknown as WorkerStream | null,
+    body: c.req.raw.body,
     redirect: 'manual',
   })
   if (action === 'status' && res.status === 503) return c.json({ phase: 'starting' })
   if (!res.ok) throw new Error('App container unavailable.')
-  return c.body(res.body as unknown as ReadableStream)
+  return c.newResponse(res.body)
 }

@@ -1,10 +1,10 @@
-import { repositories as projectRepos } from './model'
+import { errorMessage } from './errors'
+import { repositories as projectRepos, type State } from './model'
 import { useEffect, useId, useRef, useState } from 'react'
 import { Check, ChevronDown, FolderGit2, LoaderCircle, RefreshCw } from 'lucide-react'
 import { Input } from './components/ui/input'
 import { Button } from './components/ui/button'
 import { request } from './request'
-import type { State } from './model'
 
 type Props = {
   state: State
@@ -30,12 +30,12 @@ export function RepositoryPicker({ state, disabled, select }: Props) {
   const loading = !repositories && !error
   useEffect(() => {
     const controller = new AbortController()
-    request('projects/repositories', undefined, controller.signal)
+    request<{ repositories: string[] }>('projects/repositories', undefined, controller.signal)
       .then(({ repositories }) => {
         if (!controller.signal.aborted) setRepositories(repositories)
       })
-      .catch((e) => {
-        if (!controller.signal.aborted) setError(e.message)
+      .catch((e: unknown) => {
+        if (!controller.signal.aborted) setError(errorMessage(e))
       })
     return () => controller.abort()
   }, [version])

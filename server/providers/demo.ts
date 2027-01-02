@@ -1,3 +1,4 @@
+import { errorMessage } from '../../src/errors.ts'
 import type { Locator, Page } from 'playwright'
 import { stepsForView, type DemoStep, type Feature } from '../feature.ts'
 import { armClipboard, copiedText } from './clipboard.ts'
@@ -236,7 +237,7 @@ export async function demonstrate(
       }
     } catch (e) {
       signal.throwIfAborted()
-      const message = (e as Error).message.slice(0, 320)
+      const message = errorMessage(e).slice(0, 320)
       throw Error('Feature step ' + (index + 1) + ' failed. ' + message)
     }
   }

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { serve } from '@hono/node-server'
@@ -65,12 +65,7 @@ test('mobile review receives agent pushes and revisions without importing, then 
     .getByRole('button', { name: 'Connect project' })
     .click()
   await page.getByText('Project saved').waitFor()
-  await click('Agent setup')
-  await click('Copy instructions')
-  await button('Copied').waitFor()
-  const instructions = await page.evaluate(() => navigator.clipboard.readText())
-  assert.ok(instructions.includes('slopworks push --wait --port ' + address.port))
-  await click('Import manually')
+  await click('Import change')
   await page.getByLabel('Branch or commit').waitFor()
   await page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).click()
   await page.getByRole('button', { name: /^Review feed/ }).click()
@@ -124,11 +119,40 @@ test('mobile review receives agent pushes and revisions without importing, then 
   await cli('push', '--revision', link, '--wait')
   await button('Previous revision').waitFor()
   assert.equal(store.state.runs[0].candidate, v2)
+  const latest = store.state.runs[0]
+  const dir = join(root, latest.id)
+  for (const side of ['before', 'after'])
+    copyFileSync(join(dir, 'mobile-' + side + '.png'), join(dir, 'scene-mobile-' + side + '.png'))
+  writeFileSync(
+    join(dir, 'scenes.json'),
+    JSON.stringify({
+      base,
+      candidate: v2,
+      scenes: [{ id: 'mobile', label: 'Detail', width: 390, height: 844, video: false }],
+    }),
+  )
+  await page.reload()
+  const camera = page.getByLabel('Comparison view')
+  assert.equal(await camera.inputValue(), 'mobile')
+  await camera.selectOption('app:mobile')
+  await page.getByAltText(/^after · mobile · v2/).waitFor()
+  await camera.selectOption('mobile')
+  await page.getByAltText('Detail · after').waitFor()
   await click('Previous revision')
   assert.equal(await button('Approve').count(), 0)
+  assert.equal(await camera.count(), 0)
   await click('Next revision')
+  assert.equal(await camera.inputValue(), 'mobile')
   await click('View diff')
   await page.getByText('Diff · v2').waitFor()
+  const branchHead = '**/api/runs/*/head'
+  await page.route(branchHead, (route) => route.fulfill({ json: { head: v1 } }), { times: 1 })
+  await click('Approve')
+  const moved = page.getByRole('dialog', { name: 'Branch changed' })
+  await moved.waitFor()
+  assert.equal(await button('Merge locally').count(), 0)
+  assert.ok((await moved.innerText()).includes(v1.slice(0, 8)))
+  await moved.getByRole('button', { name: 'Close', exact: true }).click()
   await click('Approve')
   await button('Merge locally').waitFor()
   await page.getByText('All 2 commits').waitFor()

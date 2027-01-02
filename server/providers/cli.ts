@@ -1,18 +1,22 @@
 import type { Page } from 'playwright'
 import { commandResult } from '../workspace.ts'
-import type { OwnerProof } from '../proof.ts'
+import type { Project, Run } from '../../src/model.ts'
+import { commandEvidence, type RecordResult } from '../evidence.ts'
 
 // Replay captured text in an inert terminal so commands cannot inject markup.
 export async function terminal(
   page: Page,
   root: string,
   command: string[],
-  criteria: string,
-  signal: AbortSignal,
-  failure?: Extract<OwnerProof, { kind: 'cli' }>,
-  report?: (code: number, output: string) => void,
-  compareExit = false,
+  options: Pick<Run, 'proof' | 'criteria'> & {
+    project: Project
+    signal: AbortSignal
+    side: 'before' | 'after'
+    record?: RecordResult
+  },
 ) {
+  const { criteria, signal, side, proof, record, project } = options
+  const { regressions } = project
   await page.setContent(`<!doctype html><meta charset="utf-8">
   <style>
     body{margin:0;background:#10141c;color:#e4e9f1;font:22px/1.5 monospace;padding:32px 42px}
@@ -27,16 +31,21 @@ export async function terminal(
   }, command.join(' '))
   await page.waitForTimeout(300)
   const { code, output } = await commandResult(root, command, signal)
-  report?.(code, output)
-  if (failure) {
-    if (code !== failure.code || !output.includes(failure.error))
+  if (record) commandEvidence(command, code, output, record, 'Invocation')
+  if (proof?.kind === 'cli' && side === 'before') {
+    if (code !== proof.code || !output.includes(proof.error))
       throw Error(
-        'Defect not reproduced. Expected exit ' + failure.code + ' with “' + failure.error + '”.',
+        'Defect not reproduced. Expected exit ' + proof.code + ' with “' + proof.error + '”.',
       )
-  } else if (code !== 0 && !compareExit)
+  } else if (code !== 0 && (!record || proof || regressions?.length || criteria))
     throw Error(command[0] + ' exited with ' + code + ' ' + output.slice(-400))
   if (criteria && !output.includes(criteria))
     throw new Error('Missing required output “' + criteria + '”.')
+  if (proof?.kind === 'cli' && side === 'after' && !output.includes(proof.result))
+    throw Error('Expected successful output “' + proof.result + '”.')
+  for (const saved of regressions ?? [])
+    if (saved.proof?.kind === 'cli' && !output.includes(saved.proof.result))
+      throw Error('Saved regression “' + saved.label + '” failed.')
   await page.locator('#out').evaluate((el, value) => {
     el.textContent = value
   }, output)

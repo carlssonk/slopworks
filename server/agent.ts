@@ -1,3 +1,4 @@
+import { killGroup } from './process.ts'
 import { spawn } from 'node:child_process'
 import {
   constants,
@@ -10,32 +11,37 @@ import {
 import { homedir } from 'node:os'
 import { delimiter, dirname, isAbsolute, join } from 'node:path'
 import { z } from 'zod'
-import { agentNames, type Agent, type Project } from '../src/model.ts'
+import { agentNames, agents, type Agent, type Project } from '../src/model.ts'
 import { writable } from './repository.ts'
 import { terminalEvents, type TerminalTurn } from './terminal-events.ts'
 
 // Both modes return a question, answer or explicit file list. Never interpret
 // a model response as a shell command, Git ref, permission change or approval.
+const fileList = z.array(z.string().min(1).max(320)).max(100)
 const result = z.strictObject({
   kind: z.enum(['change', 'question', 'answer']),
   message: z.string().trim().min(1).max(16000),
-  files: z.array(z.string().min(1).max(320)).max(100),
-  deleted: z.array(z.string().min(1).max(320)).max(100),
+  files: fileList,
+  deleted: fileList,
   suggestions: z.array(z.string().trim().min(1).max(512)).max(3),
 })
-const list = { type: 'array', items: { type: 'string' } }
-const schema = JSON.stringify({
-  type: 'object',
-  additionalProperties: false,
-  required: Object.keys(result.shape),
-  properties: {
-    kind: { type: 'string', enum: result.shape.kind.options },
-    message: { type: 'string' },
-    files: list,
-    deleted: list,
-    suggestions: list,
-  },
+const selection = result.extend({
+  firstTask: z.string().trim().min(1).max(512),
+  selectionReason: z.string().trim().min(1).max(512),
 })
+// Keep the CLI schema structural. Enforce size limits locally on every result.
+function outputSchema(choosing: boolean) {
+  return JSON.stringify(
+    z.toJSONSchema(choosing ? selection : result, {
+      target: 'openapi-3.0',
+      override({ jsonSchema }) {
+        delete jsonSchema.minLength
+        delete jsonSchema.maxLength
+        delete jsonSchema.maxItems
+      },
+    }),
+  )
+}
 
 export type AgentBinaries = Partial<Record<Agent, string>>
 export function findProgram(name: string) {
@@ -55,15 +61,16 @@ export function findProgram(name: string) {
       /* try next directory */
     }
   }
+  return undefined
 }
 
 export function installedAgents(): AgentBinaries {
-  const agents: AgentBinaries = {}
-  for (const key of ['codex', 'claude'] as const) {
-    const path = findProgram(key)
-    if (path) agents[key] = path
+  const installed: AgentBinaries = {}
+  for (const name of agents) {
+    const path = findProgram(name)
+    if (path) installed[name] = path
   }
-  return agents
+  return installed
 }
 
 function environment(agent: Agent) {
@@ -85,15 +92,6 @@ function environment(agent: Agent) {
   return env
 }
 
-function killGroup(pid: number | undefined, signal: NodeJS.Signals) {
-  if (!pid) return
-  try {
-    process.kill(-pid, signal)
-  } catch {
-    /* process already exited */
-  }
-}
-
 export async function invokeAgent(
   agent: Agent,
   binary: string,
@@ -102,7 +100,9 @@ export async function invokeAgent(
   signal: AbortSignal,
   screenshot?: string,
   terminal?: TerminalTurn,
+  choosing = false,
 ) {
+  const schema = outputSchema(choosing)
   const schemaFile = join(dirname(cwd), 'result-schema.json')
   const output = join(dirname(cwd), 'result.json')
   const codex = agent === 'codex'
@@ -169,7 +169,7 @@ export async function invokeAgent(
   let timer: ReturnType<typeof setTimeout> | undefined
   function stop() {
     killGroup(child.pid, 'SIGTERM')
-    timer = setTimeout(() => killGroup(child.pid, 'SIGKILL'), 1500)
+    timer = setTimeout(() => killGroup(child.pid), 1500)
     timer.unref()
   }
   signal.addEventListener('abort', stop, { once: true })
@@ -188,7 +188,7 @@ export async function invokeAgent(
     signal.removeEventListener('abort', stop)
     clearTimeout(timer)
     // Do not leave a shell or a development server running after the turn.
-    killGroup(child.pid, 'SIGKILL')
+    killGroup(child.pid)
   })
   signal.throwIfAborted()
   const stream = events?.finish()
@@ -199,26 +199,36 @@ export async function invokeAgent(
     throw Error(name + ' could not finish. ' + reason)
   }
   try {
-    let value
+    let value: unknown
     if (codex) {
       const file = lstatSync(output)
       if (!file.isFile() || file.nlink !== 1 || file.size > 64000) throw Error()
       value = JSON.parse(readFileSync(output, 'utf8'))
     } else if (stream) value = stream.result
     else {
-      const response = JSON.parse(stdout)
-      if (response.is_error) throw Error()
-      value = response.structured_output
+      value = z
+        .object({ is_error: z.literal(false).optional(), structured_output: z.unknown() })
+        .parse(JSON.parse(stdout)).structured_output
     }
-    const turn = result.parse(value)
-    if ((turn.kind === 'change') !== !!(turn.files.length + turn.deleted.length)) throw Error()
-    return { ...turn, session: stream?.session }
+    const parsed = choosing ? selection.parse(value) : undefined
+    const { kind, message, files, deleted, suggestions } = parsed ?? result.parse(value)
+    const choice = parsed ? { goal: parsed.firstTask, reason: parsed.selectionReason } : undefined
+    const changed = files.length + deleted.length > 0
+    if ((kind === 'change') !== changed) throw Error()
+    const session = stream?.session
+    return kind === 'change'
+      ? ({ kind, message, session, files, deleted, suggestions, choice } as const)
+      : ({ kind, message, session } as const)
   } catch {
     throw Error(name + ' returned an incomplete result. Try again with a more specific request.')
   }
 }
 
-export function readEdits(repo: Project, root: string, turn: z.infer<typeof result>) {
+export function readEdits(
+  repo: Project,
+  root: string,
+  turn: Pick<z.infer<typeof result>, 'files' | 'deleted'>,
+) {
   const edits = new Map<string, Buffer | null>()
   let total = 0
   for (const file of [...turn.files, ...turn.deleted]) {

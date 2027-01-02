@@ -26,7 +26,7 @@ function matches(header: string | null, secret: string) {
     crypto.subtle as SubtleCrypto & { timingSafeEqual(a: Uint8Array, b: Uint8Array): boolean }
   ).timingSafeEqual(a, b)
 }
-export async function identity(req: Request, env: Env) {
+async function identity(req: Request, env: Env) {
   if (new URL(req.url).pathname.startsWith('/jobs/')) {
     const token = req.headers.get('authorization')
     if (env.SANDBOX && /^Bearer [a-f0-9]{64}$/.test(token ?? '')) return 'sandbox' as const
@@ -35,7 +35,7 @@ export async function identity(req: Request, env: Env) {
     if (matches(token, env.PUBLISH_SECRET)) return 'publish' as const
     return
   }
-  if (await ownerSession(req, env)) return 'owner' as const
+  return (await ownerSession(req, env)) ? ('owner' as const) : undefined
 }
 export default {
   async scheduled(_event: unknown, env: Env) {
@@ -49,11 +49,14 @@ export default {
   },
 }
 
+// This entrypoint runs in workerd, whose stream types differ from the DOM.
+declare const fetch: typeof import('@cloudflare/workers-types').fetch
+declare const Response: typeof WorkerResponse
+
 export class PublicPackages extends WorkerEntrypoint {
-  async fetch(req: WorkerRequest): Promise<WorkerResponse> {
-    const response = packageDownload(req)
-      ? await fetch(req.url, { redirect: 'manual' })
+  override async fetch(req: WorkerRequest): Promise<WorkerResponse> {
+    return packageDownload(req)
+      ? fetch(req.url, { redirect: 'manual' })
       : new Response(null, { status: 403 })
-    return response as unknown as WorkerResponse
   }
 }

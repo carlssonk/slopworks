@@ -17,7 +17,7 @@ export type PhoneSite = z.infer<typeof phoneSite>
 export function readPhoneSite(file = siteFile) {
   if (!existsSync(file)) return
   try {
-    return phoneSite.parse(JSON.parse(readFileSync(file, 'utf8')).vars)
+    return z.object({ vars: phoneSite }).parse(JSON.parse(readFileSync(file, 'utf8'))).vars
   } catch {
     throw Error(
       'Invalid email sign-in settings in ' + file + '. Check the site and Access settings.',

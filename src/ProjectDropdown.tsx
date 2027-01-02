@@ -1,16 +1,32 @@
-import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { Check, ChevronsUpDown, FolderGit2, Layers } from 'lucide-react'
+import { ProjectIcon } from './shared'
+import type { Project } from './model'
+
+type Option = { id: string; label: string; count: number; project?: Project }
 
 export function ProjectDropdown({
-  button,
-  label,
-  trigger,
+  options,
+  selection,
+  select,
   children,
 }: {
-  button: RefObject<HTMLButtonElement | null>
-  label: string
-  trigger: ReactNode
+  options: Option[]
+  selection: string
+  select: (id: string) => void
   children: ReactNode
 }) {
+  const button = useRef<HTMLButtonElement>(null)
+  const current = options.find((o) => o.id === selection)
+  const label = current?.label ?? 'Select project'
+  const icon = (o: Option) =>
+    o.project ? (
+      <ProjectIcon project={o.project} />
+    ) : (
+      <span className="project-icon all-projects">
+        <Layers />
+      </span>
+    )
   const menu = useRef<HTMLDivElement>(null)
   const [open, setOpen] = useState(false)
 
@@ -40,7 +56,7 @@ export function ProjectDropdown({
       window.removeEventListener('resize', position)
       window.removeEventListener('scroll', position, true)
     }
-  }, [open, button])
+  }, [open])
 
   return (
     <>
@@ -59,7 +75,9 @@ export function ProjectDropdown({
           }
         }}
       >
-        {trigger}
+        {current ? icon(current) : <FolderGit2 size={18} />}
+        <span>{label}</span>
+        <ChevronsUpDown size={16} />
       </button>
       <div
         id="project-dropdown"
@@ -70,7 +88,8 @@ export function ProjectDropdown({
         popover="auto"
         onToggle={(event) => setOpen(event.currentTarget.matches(':popover-open'))}
         onClick={(event) => {
-          if ((event.target as Element).closest('button')) event.currentTarget.hidePopover()
+          if (event.target instanceof Element && event.target.closest('button'))
+            event.currentTarget.hidePopover()
         }}
         onBlur={(event) => {
           if (
@@ -91,7 +110,7 @@ export function ProjectDropdown({
           if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
           event.preventDefault()
           const options = Array.from(event.currentTarget.querySelectorAll('button'))
-          const current = options.indexOf(event.target as HTMLButtonElement)
+          const current = options.findIndex((button) => button === event.target)
           const next =
             event.key === 'Home'
               ? 0
@@ -101,6 +120,19 @@ export function ProjectDropdown({
           options[next]?.focus()
         }}
       >
+        {options.map((o) => (
+          <button
+            key={o.id}
+            aria-label={o.label}
+            aria-pressed={o === current}
+            onClick={() => select(o.id)}
+          >
+            {icon(o)}
+            <strong>{o.label}</strong>
+            <span>{o.count}</span>
+            {o === current && <Check size={16} />}
+          </button>
+        ))}
         {children}
       </div>
     </>

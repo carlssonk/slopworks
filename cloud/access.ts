@@ -21,21 +21,26 @@ export async function ownerSession(req: Request, env: OwnerAccess) {
   )
     return
   const issuer = 'https://' + env.ACCESS_TEAM + '.cloudflareaccess.com'
-  if (!keys.has(issuer))
-    keys.set(issuer, createRemoteJWKSet(new URL(issuer + '/cdn-cgi/access/certs')))
+  let key = keys.get(issuer)
+  if (!key) {
+    key = createRemoteJWKSet(new URL(issuer + '/cdn-cgi/access/certs'))
+    keys.set(issuer, key)
+  }
   try {
-    const { payload } = await jwtVerify(token, keys.get(issuer)!, {
+    const { payload } = await jwtVerify(token, key, {
       issuer,
       audience: env.ACCESS_AUD,
       algorithms: ['RS256'],
       requiredClaims: ['exp', 'email'],
     })
     if (
+      typeof payload.exp === 'number' &&
       typeof payload.email === 'string' &&
       payload.email.toLowerCase() === env.OWNER_EMAIL.toLowerCase()
     )
-      return { expires: payload.exp! * 1000 }
+      return { expires: payload.exp * 1000 }
   } catch {
-    return
+    // Invalid or expired credentials leave the request unauthenticated.
   }
+  return undefined
 }

@@ -1,3 +1,6 @@
+import { scratch } from '../server/process.ts'
+import { errorMessage } from '../src/errors.ts'
+import { z } from 'zod'
 import { pinned } from '../server/links.ts'
 import { childRun, verifyReview } from '../server/multi.ts'
 import { rehearseProject } from '../server/verify.ts'
@@ -6,8 +9,7 @@ import { webHost } from './web-host.ts'
 import { bundle, evidence, repositoryName, type Role, type Assignment } from './protocol.ts'
 import type { Project } from '../src/model.ts'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 type Options = {
@@ -72,7 +74,9 @@ export async function executeJob(options: Options) {
     if (
       response.status === 409 &&
       attempt < 4 &&
-      (await response.json()).error === 'Review changed. Refresh and retry.'
+      z
+        .object({ error: z.literal('Review changed. Refresh and retry.') })
+        .safeParse(await response.json()).success
     ) {
       await sleep(100 * (attempt + 1))
       return send(step, method, data, attempt + 1)
@@ -84,8 +88,9 @@ export async function executeJob(options: Options) {
     }
     return response
   }
-  const { job, project, run, runtime }: Assignment = await (await call('claim')).json()
-  const root = mkdtempSync(join(tmpdir(), 'slopworks-job-'))
+  const { job, project, run, runtime } = (await (await call('claim')).json()) as Assignment
+  using jobDir = scratch('slopworks-job')
+  const root = jobDir.path
   const timer = setTimeout(() => controller.abort(), Math.max(1, job.deadline - Date.now()))
   let checking = false
   let finished = false
@@ -143,9 +148,11 @@ export async function executeJob(options: Options) {
     const parts = run.repositories ? pinned(project, run) : [{ repo: project, rev: run }]
     const locations = new Map<string, string>()
     const pushes: (() => Promise<void>)[] = []
-    const packed: Record<string, string> =
+    const packed =
       role === 'publish' && run.repositories
-        ? JSON.parse(readFileSync(await download(bundle), 'utf8'))
+        ? z
+            .record(z.string(), z.string())
+            .parse(JSON.parse(readFileSync(await download(bundle), 'utf8')))
         : {}
     for (const { repo, rev } of parts) {
       if (!repositoryName.test(repo.path)) throw Error('Invalid repository name.')
@@ -178,12 +185,7 @@ export async function executeJob(options: Options) {
           const file = join(dir, 'review.bundle')
           if (run.repositories) writeFileSync(file, Buffer.from(packed[repo.id], 'base64'))
           git(dir, 'bundle', 'unbundle', run.repositories ? file : await download(bundle))
-          const part = run.repositories
-            ? {
-                ...childRun(run, rev as import('../src/model.ts').Revision),
-                repository: repo.repository,
-              }
-            : run
+          const part = 'key' in rev ? childRun(run, repo, rev) : run
           if (!part.imported && git(dir, 'show', '-s', '--format=%P', rev.candidate) !== rev.base)
             throw Error('Unexpected parent.')
           validateRelease(local, part)
@@ -226,7 +228,7 @@ export async function executeJob(options: Options) {
           )
         : undefined
     if (job.test) {
-      const { checks } = await rehearseProject(local, run.base, signal, { host: host(local) })
+      const { checks } = await rehearseProject(local, run.base, signal, host(local))
       await call('tested', 'POST', { checks })
       return
     }
@@ -253,14 +255,11 @@ export async function executeJob(options: Options) {
         .map(({ id, diff, checks, commitCount }) => ({ id, diff, checks, commitCount })),
     })
   } catch (error) {
-    const message = signal.aborted
-      ? 'Job stopped or timed out.'
-      : String((error as Error).message).slice(0, 600)
+    const message = signal.aborted ? 'Job stopped or timed out.' : errorMessage(error).slice(0, 600)
     await call('failed', 'POST', { error: message }).catch(() => {})
     throw Error(message)
   } finally {
     stopChecking()
     clearTimeout(timer)
-    rmSync(root, { recursive: true, force: true })
   }
 }

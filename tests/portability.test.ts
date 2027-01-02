@@ -241,7 +241,8 @@ test('game review serves seekable recordings for each player and exports a marke
   const store = new Store(dir)
   const run = await example(store, 'game')
   evidence(store, run)
-  assert.equal(run.recording?.seed, 517)
+  assert.equal(run.recording?.kind, 'game')
+  assert.equal(run.recording.seed, 517)
   const png = (role: string) => readFileSync(join(dir, run.id, role + '-after.png'))
   assert.ok(!png('host').equals(png('guest')))
   let port = 0

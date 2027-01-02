@@ -69,11 +69,15 @@ export async function isolateClipboard(page: Page) {
 
 export async function armClipboard(page: Page, mode: Mode, event: 'click' | 'keydown') {
   await page.evaluate(
-    ({ mode, event }) => (window as unknown as Probe).slopworksCopy.arm(mode, event),
+    ({ mode, event }) =>
+      (window as Window & typeof globalThis & Probe).slopworksCopy.arm(mode, event),
     { mode, event },
   )
 }
 
 export async function copiedText(page: Page, finish = false) {
-  return page.evaluate((done) => (window as unknown as Probe).slopworksCopy.result(done), finish)
+  return page.evaluate(
+    (done) => (window as Window & typeof globalThis & Probe).slopworksCopy.result(done),
+    finish,
+  )
 }

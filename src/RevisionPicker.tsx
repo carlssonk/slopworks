@@ -9,29 +9,34 @@ export function RevisionPicker({
 }: {
   history: Run[]
   selected: Run
-  onChange: (id: string) => void
+  onChange: (run: Run) => void
 }) {
   const index = history.findIndex((r) => r.id === selected.id)
-  const arrow =
-    'rounded-md border-0 p-1.5 shadow-none text-[var(--muted)] hover:bg-[var(--soft)] disabled:opacity-30'
+  function arrow(offset: 1 | -1) {
+    const next = history[index + offset]
+    const Icon = offset === 1 ? ChevronLeft : ChevronRight
+    return (
+      <button
+        className="rounded-md border-0 p-1.5 shadow-none text-[var(--muted)] hover:bg-[var(--soft)] disabled:opacity-30"
+        aria-label={offset === 1 ? 'Previous revision' : 'Next revision'}
+        disabled={!next}
+        onClick={() => onChange(next)}
+      >
+        <Icon />
+      </button>
+    )
+  }
   return (
     <div
       role="group"
       aria-label="Revision history"
       className="inline-flex shrink-0 items-center gap-1"
     >
-      <button
-        className={arrow}
-        aria-label="Previous revision"
-        disabled={index === history.length - 1}
-        onClick={() => onChange(history[index + 1].id)}
-      >
-        <ChevronLeft />
-      </button>
+      {arrow(1)}
       <NativeSelect
         aria-label="Revision"
         value={selected.id}
-        onChange={(e) => onChange(e.target.value)}
+        onChange={(e) => onChange(history[e.target.selectedIndex])}
         size="sm"
         className="min-w-[100px] tabular-nums"
       >
@@ -42,14 +47,7 @@ export function RevisionPicker({
           </option>
         ))}
       </NativeSelect>
-      <button
-        className={arrow}
-        aria-label="Next revision"
-        disabled={index === 0}
-        onClick={() => onChange(history[index - 1].id)}
-      >
-        <ChevronRight />
-      </button>
+      {arrow(-1)}
     </div>
   )
 }

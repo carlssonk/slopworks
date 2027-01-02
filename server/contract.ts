@@ -46,6 +46,13 @@ const web = z
   })
   .optional()
 const hooks = { setup: argv.optional(), check: argv.optional() }
+export const runtimeConfig = z.strictObject({ ...hooks, entry: pathRule, web: web.unwrap() })
+export const appRequest = z.strictObject({
+  method: z.string(),
+  path: z.string(),
+  headers: z.record(z.string(), z.string()),
+  body: z.string().optional(),
+})
 const runner = z.discriminatedUnion('kind', [
   z.strictObject({ ...hooks, kind: z.literal('cli'), command: z.union([z.tuple([]), argv]) }),
   z.strictObject({ ...hooks, web, kind: z.literal('browser'), steps }),
@@ -105,4 +112,5 @@ export const connection = z.strictObject({
     .optional(),
 })
 export const inspection = connection.pick({ path: true }).extend({ entry: pathRule.optional() })
-export const settings = connection.required({ profile: true, base: true }).omit({ path: true })
+export const setup = connection.required().extend({ keep: z.array(z.uuid()).max(8).optional() })
+export const settings = setup.omit({ path: true })

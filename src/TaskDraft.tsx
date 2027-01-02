@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useRef, useState, type ComponentProps } from 'react'
 import { ImagePlus, LoaderCircle, X } from 'lucide-react'
 
 // Re-encode the selected frame locally. This keeps camera metadata and the
@@ -24,37 +24,52 @@ async function prepare(file: File) {
   throw Error('Image too large')
 }
 
-export function useTaskImage(disabled: boolean) {
+type Attachment =
+  { status: 'empty' | 'reading' | 'error'; image?: never } | { status: 'ready'; image: string }
+
+export function useTaskDraft(busy: boolean, optional = false, marked = false) {
   const input = useRef<HTMLInputElement>(null)
-  const [image, setImage] = useState<string>()
-  const [reading, setReading] = useState(false)
-  const [error, setError] = useState(false)
-  const clear = () => {
-    setImage(undefined)
-    setError(false)
-  }
+  const [text, setText] = useState('')
+  const [{ status, image }, set] = useState<Attachment>({ status: 'empty' })
+  const reading = status === 'reading'
+  const clearImage = () => set({ status: 'empty' })
   async function attach(file?: File) {
-    if (!file || disabled || reading) return
-    clear()
-    setReading(true)
+    if (!file || busy || reading) return
+    set({ status: 'reading' })
     try {
-      setImage(await prepare(file))
+      set({ status: 'ready', image: await prepare(file) })
     } catch {
-      setError(true)
-    } finally {
-      setReading(false)
+      set({ status: 'error' })
     }
   }
-  return {
-    image,
-    reading,
-    clear,
-    paste(e: React.ClipboardEvent) {
+  const field: ComponentProps<'textarea'> = {
+    value: text,
+    readOnly: busy,
+    required: !optional,
+    maxLength: 32000,
+    onChange: (e) => setText(e.currentTarget.value),
+    onKeyDown(e) {
+      if (e.key !== 'Enter' || e.nativeEvent.isComposing || e.shiftKey) return
+      if (e.metaKey || e.ctrlKey || (!e.altKey && matchMedia('(pointer: fine)').matches)) {
+        e.preventDefault()
+        if (!e.repeat) e.currentTarget.form?.requestSubmit()
+      }
+    },
+    onPaste(e) {
       const file = e.clipboardData.files[0]
       if (file?.type.startsWith('image/')) {
         e.preventDefault()
-        void attach(file)
+        if (!marked) void attach(file)
       }
+    },
+  }
+  return {
+    field,
+    body: { text, image },
+    disabled: busy || reading || (marked && text.length > 1200) || (!optional && !text.trim()),
+    clear() {
+      setText('')
+      clearImage()
     },
     picker: (
       <>
@@ -74,24 +89,25 @@ export function useTaskImage(disabled: boolean) {
           className="task-attach"
           aria-label="Attach image"
           title="Attach image"
-          disabled={disabled || reading}
+          disabled={busy || reading}
           onClick={() => input.current?.click()}
         >
           {reading ? <LoaderCircle className="spin" /> : <ImagePlus />}
         </button>
       </>
     ),
-    preview: error ? (
-      <p role="alert">Couldn’t open this image. Try a screenshot.</p>
-    ) : (
-      image && (
-        <div className="task-image">
-          <img src={image} alt="Attached reference" />
-          <button type="button" aria-label="Remove image" disabled={disabled} onClick={clear}>
-            <X />
-          </button>
-        </div>
-      )
-    ),
+    preview:
+      status === 'error' ? (
+        <p role="alert">Couldn’t open this image. Try a screenshot.</p>
+      ) : (
+        image && (
+          <div className="task-image">
+            <img src={image} alt="Attached reference" />
+            <button type="button" aria-label="Remove image" disabled={busy} onClick={clearImage}>
+              <X />
+            </button>
+          </div>
+        )
+      ),
   }
 }

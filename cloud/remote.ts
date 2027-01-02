@@ -1,3 +1,4 @@
+import { z } from 'zod'
 import { executeJob } from './runner.ts'
 
 function required(name: string) {
@@ -9,13 +10,15 @@ const role = required('JOB_ROLE')
 if (role !== 'build' && role !== 'publish') throw new Error('Invalid role.')
 const origin = new URL(required('SLOPWORKS_URL'))
 if (origin.protocol !== 'https:') throw new Error('Use HTTPS for the Worker.')
-const options = {
+const options: Parameters<typeof executeJob>[0] = {
   url: origin.origin,
-  role: role as 'build' | 'publish',
+  role,
   jobId: required('JOB_ID'),
   secret: required('RUNNER_SECRET'),
   token: required('PROJECT_TOKEN'),
-  tokens: process.env.PROJECT_TOKENS ? JSON.parse(process.env.PROJECT_TOKENS) : undefined,
+  tokens: process.env.PROJECT_TOKENS
+    ? z.record(z.string(), z.string()).parse(JSON.parse(process.env.PROJECT_TOKENS))
+    : undefined,
   access: { id: required('ACCESS_CLIENT_ID'), secret: required('ACCESS_CLIENT_SECRET') },
 }
 for (const key of [

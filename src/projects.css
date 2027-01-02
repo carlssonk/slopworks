@@ -11,7 +11,6 @@
   overflow-wrap: anywhere;
 }
 button.scope-switch,
-.scope-links button,
 .project-menu > button,
 .project-overview,
 .project-tools button {
@@ -56,25 +55,6 @@ button.scope-switch {
 .scope-switch > svg:last-child {
   color: var(--muted);
 }
-.scope-links {
-  display: grid;
-  border-top: 1px solid var(--line);
-  padding: 14px 0;
-  gap: 3px;
-}
-.scope-links button {
-  border-radius: 10px;
-  padding: 11px 12px;
-  font-size: 14px;
-}
-.scope-links button[aria-current] {
-  color: var(--accent);
-}
-.scope-links button svg {
-  width: 19px;
-  height: 19px;
-}
-.scope-links button:hover,
 .project-menu > button:hover,
 .project-overview:hover,
 button.scope-switch:hover,
@@ -131,16 +111,6 @@ button.scope-switch:hover,
   min-width: 0;
   overflow: hidden;
 }
-.project-line > p {
-  margin: 0 18px 12px;
-  font-size: 12px;
-  color: var(--muted);
-}
-.project-note {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
 .project-overview {
   padding: 20px;
   gap: 14px;
@@ -166,25 +136,6 @@ button.scope-switch:hover,
   font-size: 13px;
   color: var(--muted);
   font-weight: 500;
-}
-.health {
-  font-size: 12px;
-  color: var(--muted);
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  max-width: 28%;
-}
-.health:before {
-  content: '';
-  width: 7px;
-  height: 7px;
-  background: var(--muted);
-  border-radius: 10px;
-  flex: none;
-}
-.health.active:before {
-  background: var(--green);
 }
 .project-tools {
   display: flex;
@@ -253,9 +204,6 @@ button.scope-switch:hover,
   overflow-wrap: anywhere;
 }
 @media (max-width: 960px) {
-  .scope-links {
-    display: none;
-  }
   .shell aside {
     gap: 10px;
     align-items: center;
@@ -331,9 +279,6 @@ button.scope-switch:hover,
     font-size: 12px;
     gap: 4px;
     padding: 9px 6px;
-  }
-  .health {
-    font-size: 11px;
   }
 }
 @media (max-width: 539px) {
@@ -480,8 +425,5 @@ nav button.mobile-settings {
 @media (max-width: 960px) {
   nav button.mobile-settings {
     display: flex;
-  }
-  aside button.settings-button {
-    display: none;
   }
 }

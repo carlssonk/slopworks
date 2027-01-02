@@ -1,5 +1,5 @@
 import type { Run } from './model'
-import { concerns, finding, type Result } from './verification'
+import { finding, type Result, type Observation } from './verification'
 
 function Outcome({ value }: { value?: Result }) {
   if (!value) return <span aria-label="Not run">—</span>
@@ -11,10 +11,9 @@ function Outcome({ value }: { value?: Result }) {
   )
 }
 
-export function VerificationSummary({ run }: { run: Run }) {
+function Observations({ run, issues }: { run: Run; issues: Observation[] }) {
   const report = run.verification
   if (!report) return <p>Earlier run. Full command results are unavailable.</p>
-  const issues = concerns(report)
   const rows = [...issues, ...report.observations.filter((row) => !issues.includes(row))]
   return (
     <div className="observations">
@@ -70,18 +69,18 @@ export function VerificationSummary({ run }: { run: Run }) {
                   ) : (
                     <details>
                       <summary>Output excerpts</summary>
-                      {row.before?.detail && (
-                        <pre>
-                          Before{'\n'}
-                          {row.before.detail}
-                        </pre>
-                      )}
-                      {row.after?.detail && (
-                        <pre>
-                          After{'\n'}
-                          {row.after.detail}
-                        </pre>
-                      )}
+                      {(['before', 'after'] as const).map((side) => {
+                        const detail = row[side]?.detail
+                        return (
+                          detail && (
+                            <pre key={side}>
+                              {side === 'before' ? 'Before' : 'After'}
+                              {'\n'}
+                              {detail}
+                            </pre>
+                          )
+                        )
+                      })}
                     </details>
                   ))}
               </div>
@@ -115,5 +114,108 @@ export function VerificationSummary({ run }: { run: Run }) {
         go unnoticed.
       </p>
     </div>
+  )
+}
+
+export function VerificationSummary({
+  run,
+  base,
+  supplemental,
+  capture,
+  manual,
+  issues,
+}: {
+  run: Run
+  base: string
+  supplemental: boolean
+  capture: boolean
+  manual: Set<number>
+  issues: Observation[]
+}) {
+  const { feature, builderReport, proof } = run
+  const selectors = new Set(
+    feature?.steps.flatMap((step) =>
+      'visible' in step && manual.has(step.test - 1) ? [step.visible] : [],
+    ),
+  )
+  return (
+    <section className="details" tabIndex={0}>
+      <Observations run={run} issues={issues} />
+      {supplemental && (
+        <p>
+          {capture
+            ? 'The agent supplied these screenshots. Check the viewpoint and timing. '
+            : 'Supplemental scenes compare the same view on both commits. '}
+          Automated checks and attached frames refer to the original app captures.
+        </p>
+      )}
+      {run.goal.length > 135 && (
+        <details>
+          <summary>Full description</summary>
+          <p className="whitespace-pre-wrap wrap-anywhere">{run.goal}</p>
+        </details>
+      )}
+      {proof && proof.kind !== 'browser' && (
+        <details>
+          <summary>Owner check · {proof.kind}</summary>
+          <pre className="whitespace-pre-wrap wrap-anywhere">{JSON.stringify(proof, null, 2)}</pre>
+        </details>
+      )}
+      {builderReport && (
+        <details>
+          <summary>Original agent notes · self-reported</summary>
+          <p className="break-words whitespace-pre-wrap">{builderReport.observation}</p>
+          <ul className="list-disc pl-5 break-words">
+            {builderReport.commands.map((command, i) => (
+              <li key={i}>{command}</li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {feature && (
+        <>
+          {manual.size > 0 && (
+            <div className="manual-proof">
+              <strong>Check by eye</strong>
+              <p>
+                Only visibility was confirmed for <code>{[...selectors].join(', ')}</code>. Compare
+                the before and after views to judge the result.
+              </p>
+            </div>
+          )}
+          <strong>Demo goals · After</strong>
+          {feature.requirements.map(({ label, view }, i) => (
+            <div className="row" key={i}>
+              {manual.has(i) && <b>Check by eye · </b>}
+              {view && view + ' only · '}
+              {label}
+            </div>
+          ))}
+          <details>
+            <summary>Demo steps</summary>
+            <ol className="list-decimal pl-5">
+              {feature.steps.map((step, i) => (
+                <li key={i}>
+                  <code>
+                    {Object.entries(step)
+                      .map(([k, v]) => k + ' ' + v)
+                      .join(' · ')}
+                  </code>
+                </li>
+              ))}
+            </ol>
+          </details>
+        </>
+      )}
+      <details>
+        <summary>Review details</summary>
+        {run.checks?.map((check, i) => (
+          <div key={i}>{check}</div>
+        ))}
+      </details>
+      <code>
+        {base.slice(0, 8)} → {run.candidate?.slice(0, 8)}
+      </code>
+    </section>
   )
 }

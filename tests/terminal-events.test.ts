@@ -22,3 +22,27 @@ test('terminal progress drops oversized records, split events and unexpected too
   assert.deepEqual(claude.finish(), { session: undefined, result: { kind: 'answer' } })
   assert.equal(events.at(-1), 'Editing files')
 })
+
+test('unknown, malformed and other-provider events cannot change a resumed turn', () => {
+  const session = crypto.randomUUID()
+  const seen: string[] = []
+  const events = terminalEvents('claude', { session, progress: (value) => seen.push(value) })
+  for (const event of [
+    { type: 'item.started', item: { type: 'command_execution' } },
+    {
+      type: 'assistant',
+      message: {
+        content: [null, { type: 'tool_use', name: 123 }, { type: 'tool_use', name: 'Read' }],
+      },
+    },
+    {
+      type: 'result',
+      session_id: crypto.randomUUID(),
+      is_error: true,
+      structured_output: { kind: 'change' },
+    },
+  ])
+    events.write(JSON.stringify(event) + '\n')
+  assert.deepEqual(events.finish(), { session, result: undefined })
+  assert.deepEqual(seen, ['Reading files'])
+})

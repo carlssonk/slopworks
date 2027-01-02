@@ -3,23 +3,25 @@ import { join } from 'node:path'
 import { z } from 'zod'
 import {
   agentNames,
+  agents,
   busy,
   repoNames,
   taskBusy,
   terminalEnabled,
-  type Agent,
   type Run,
   type Task,
   type TaskMessage,
 } from '../src/model.ts'
 import { progress } from '../src/autopilot.ts'
+import { pilotOptions } from './autopilot.ts'
 import { installedAgents, type AgentBinaries } from './agent.ts'
-import { decision } from './decision.ts'
+import { feedback } from './decision.ts'
 import { errorText } from './reviews.ts'
 import { buildTurn, discardWorkspace, target } from './task-turn.ts'
 import type { Store } from './store.ts'
 
-const text = z.string().trim().min(1).max(32000)
+const requestText = z.string().trim().max(32000)
+const text = requestText.min(1)
 const requestId = z.uuid().optional()
 const image = z
   .string()
@@ -44,30 +46,30 @@ function saveImage(dir: string, url: string, feedback = false) {
   writeFileSync(join(dir, name), bytes, { flag: 'wx', mode: 0o600 })
   return name
 }
-const start = z.strictObject({
+const taskRequest = z.strictObject({
   requestId,
   project: z.string().min(1),
   repository: z.string().min(1).optional(),
-  agent: z.enum(['codex', 'claude']),
-  terminal: z.boolean().optional(),
+  agent: z.enum(agents),
   text,
-  review: z.uuid().optional(),
-  region: decision.shape.region,
-  moment: decision.shape.moment,
   image,
-  autopilot: z
-    .strictObject({
-      limit: z.number().int().positive().optional(),
-      until: z.number().int().positive().optional(),
-      continuous: z.boolean().optional(),
-    })
-    .optional(),
 })
+const start = z.union([
+  taskRequest.extend({ text: requestText.default(''), autopilot: pilotOptions }),
+  taskRequest,
+  taskRequest.extend({
+    review: z.uuid(),
+    region: feedback.shape.region,
+    moment: feedback.shape.moment,
+  }),
+])
 const update = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('reply'), text, requestId, image }),
   z.strictObject({ action: z.literal('retry') }),
   z.strictObject({ action: z.literal('stop') }),
 ])
+export type StartTask = z.input<typeof start>
+export type Reply = Extract<z.input<typeof update>, { action: 'reply' }>
 export type Alert = { kind: 'review' | 'question' | 'answer' | 'failure'; id: string }
 
 function add(t: Task, role: TaskMessage['role'], text: string, extra?: Partial<TaskMessage>) {
@@ -76,8 +78,7 @@ function add(t: Task, role: TaskMessage['role'], text: string, extra?: Partial<T
 }
 
 export class Tasks {
-  private active = new Map<string, AbortController>()
-  private running = new Set<Promise<void>>()
+  private active = new Map<string, { controller: AbortController; job: Promise<void> }>()
   private suggestions = new Map<string, string[]>()
   private deadlines = new Map<string, ReturnType<typeof setTimeout>>()
   constructor(
@@ -93,13 +94,17 @@ export class Tasks {
       delete t.activity
       if (taskBusy(t)) {
         discardWorkspace(store, t)
-        this.fail(t, 'Slopworks restarted during this task. Retry to start a fresh copy.')
+        this.finish(
+          t,
+          'failed',
+          'Slopworks restarted during this task. Retry to start a fresh copy.',
+        )
       } else if (t.status === 'question') this.deadline(t)
     }
     this.reconcile()
   }
   get agents() {
-    return (Object.keys(agentNames) as Agent[]).filter((a) => this.binaries[a])
+    return agents.filter((a) => this.binaries[a])
   }
   private get all() {
     return this.store.state.tasks ?? []
@@ -133,12 +138,12 @@ export class Tasks {
     for (const t of this.all) {
       if (!t.autopilot || (t.status !== 'working' && t.status !== 'question')) continue
       const reason = this.pilot(t)?.reason
-      if (reason) this.stop(t, reason)
+      if (reason) this.finish(t, 'stopped', reason)
     }
   }
   private check(t: Task) {
     if (t.terminal && !terminalEnabled(this.store.state, this.store.project(t.project)))
-      throw Error('Enable Terminal for this project in Agent setup on the Mac.')
+      throw Error('Allow commands for this project in Settings → Agent permissions on the Mac.')
     if (!this.binaries[t.agent])
       throw Error('Install and sign in to ' + agentNames[t.agent] + ' on the Mac first.')
     if (taskBusy(t) || this.active.has(t.id)) throw Error('This task is already running.')
@@ -146,7 +151,8 @@ export class Tasks {
       throw Error('A task is already running in this project.')
     if (this.active.size >= 2)
       throw Error('Two agents are already running. Wait for one to finish.')
-    target(this.store, t, this.pilot(t)?.reason ? undefined : this.pilot(t))
+    const pilot = this.pilot(t)
+    target(this.store, t, pilot?.reason ? undefined : pilot)
   }
 
   start(raw: unknown) {
@@ -161,11 +167,12 @@ export class Tasks {
       if (seen) return seen
     }
     const p = this.store.project(input.project)
-    const previous = input.review ? this.store.run(input.review) : undefined
-    if (previous && (previous.project !== p.id || previous.status !== 'review' || input.autopilot))
+    const revision = 'review' in input ? input : undefined
+    const previous = revision && this.store.run(revision.review)
+    if (previous && (previous.project !== p.id || previous.status !== 'review'))
       throw Error('Choose an open review in this project.')
-    if (!previous && (input.region || input.moment)) throw Error('Choose a review to mark.')
-    if (previous && input.image && !input.region && !input.moment)
+    const { region, moment } = revision ?? {}
+    if (previous && input.image && !region && !moment)
       throw Error('Select a region or frame first.')
     const existing =
       previous?.task && this.all.find((t) => t.id === previous.task && t.review === previous.id)
@@ -179,27 +186,24 @@ export class Tasks {
       project: p.id,
       repository: repo,
       agent: input.agent,
-      terminal: input.terminal ?? terminalEnabled(this.store.state, p),
+      terminal: terminalEnabled(this.store.state, p),
       title: previous?.goal ?? input.text.slice(0, 512),
       status: 'answered',
       updated: Date.now(),
       messages: [],
       review: previous?.id,
     }
-    if (existing && input.terminal !== undefined && !!task.terminal !== input.terminal)
-      throw Error('Continue with this review’s original task mode.')
     if (existing && (task.agent !== input.agent || (input.repository && task.repository !== repo)))
       throw Error('Continue with this review’s original agent and repository.')
     this.check(task)
-    const { region, moment } = input
     let attachment: string | undefined
     if (previous) {
-      decision.parse({ action: 'feedback', reason: input.text, region, moment })
+      const request = feedback.parse({ action: 'feedback', reason: input.text, region, moment })
       if (input.image) attachment = saveImage(join(this.store.dir, previous.id), input.image, true)
-      this.store.decide(previous.id, { action: 'feedback', reason: input.text, region, moment })
+      this.store.decide(previous.id, request)
       previous.task = task.id
     } else if (input.image) attachment = saveImage(join(this.store.dir, task.id), input.image)
-    if (input.autopilot) {
+    if ('autopilot' in input) {
       task.autopilot = this.store.autopilot({
         action: 'start',
         project: p.id,
@@ -207,15 +211,21 @@ export class Tasks {
         goal: task.title,
         ...input.autopilot,
       }).id
+      if (!input.text) task.title = 'Choosing the first task'
     } else delete task.autopilot
     if (!existing) (this.store.state.tasks ??= []).unshift(task)
-    add(task, 'user', input.text, {
-      requestId: input.requestId,
-      review: previous?.id,
-      region,
-      moment,
-      attachment,
-    })
+    add(
+      task,
+      input.text ? 'user' : 'system',
+      input.text || 'Autopilot will choose the first task.',
+      {
+        requestId: input.requestId,
+        review: previous?.id,
+        region,
+        moment,
+        attachment,
+      },
+    )
     this.launch(task)
     return task
   }
@@ -232,7 +242,7 @@ export class Tasks {
     if (input.action === 'stop') {
       if (!taskBusy(t) && t.status !== 'question') throw Error('This task already finished.')
       if (t.pending) this.store.decide(t.pending, { action: 'cancel' })
-      else this.stop(t, 'Stopped by user')
+      else this.finish(t, 'stopped', 'Stopped by user')
     } else {
       if (input.action === 'retry' && t.status !== 'failed' && t.status !== 'stopped')
         throw Error('There is nothing to retry.')
@@ -255,7 +265,6 @@ export class Tasks {
   }
   private launch(t: Task) {
     const controller = new AbortController()
-    this.active.set(t.id, controller)
     t.status = 'working'
     t.updated = Date.now()
     this.store.save()
@@ -263,10 +272,11 @@ export class Tasks {
     const minutes = t.terminal ? 180 : 30
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(minutes * 60_000)])
     const job = buildTurn(this.store, t, this.binaries[t.agent]!, signal, this.pilot(t))
-      .then(({ turn, review }) => {
+      .then((turn) => {
         delete t.activity
         add(t, 'agent', turn.message)
-        if (review) {
+        if (turn.kind === 'change') {
+          const { review } = turn
           // Keep the last delivered review as the conversation's parent until
           // this candidate passes verification, including across a restart.
           t.pending = review.id
@@ -277,52 +287,47 @@ export class Tasks {
         } else {
           t.status = turn.kind === 'question' ? 'question' : 'answered'
           if (t.status === 'answered') this.endPilot(t, 'Agent finished without a change')
-          this.notify({ kind: t.status === 'question' ? 'question' : 'answer', id: t.id })
+          this.notify({ kind: turn.kind, id: t.id })
         }
         this.store.save()
       })
       .catch((error) => {
         if (!controller.signal.aborted)
-          this.fail(
+          this.finish(
             t,
+            'failed',
             signal.aborted
               ? 'The agent reached the ' + minutes + ' minute turn limit.'
               : errorText(error),
           )
       })
       .finally(() => {
-        this.active.delete(t.id)
-        this.running.delete(job)
+        if (this.active.get(t.id)?.job === job) this.active.delete(t.id)
       })
-    this.running.add(job)
+    this.active.set(t.id, { controller, job })
   }
   private verified(run: Run) {
-    const t = this.all.find((t) => t.pending === run.id && t.status === 'verifying')
-    if (run.status === 'review') {
-      this.notify({ kind: 'review', id: run.id })
-      // A revision can also come from the user's terminal. Keep its link
-      // in the same conversation without starting another agent turn.
-      if (!t && !run.task && run.parent) {
-        const previous = this.all.find((item) => item.review === run.parent && !taskBusy(item))
-        if (previous) {
-          run.task = previous.id
-          previous.review = run.id
-          previous.status = 'review'
-          add(previous, 'system', 'Ready for review', { review: run.id })
-          this.store.save()
-        }
-      }
-    }
-    if (!t) return
+    const pending = this.all.find((t) => t.pending === run.id && t.status === 'verifying')
     if (run.status !== 'review') {
-      if (run.status === 'cancelled') this.stop(t, 'Verification cancelled')
-      else this.fail(t, run.error || 'Verification failed.')
+      if (!pending) return
+      if (run.status === 'cancelled') this.finish(pending, 'stopped', 'Verification cancelled')
+      else this.finish(pending, 'failed', run.error || 'Verification failed.')
       return
     }
+    this.notify({ kind: 'review', id: run.id })
+    // External revisions join the same conversation without starting an agent turn.
+    const t =
+      pending ??
+      (!run.task && run.parent
+        ? this.all.find((item) => item.review === run.parent && !taskBusy(item))
+        : undefined)
+    if (!t) return
     delete t.pending
+    run.task = t.id
     t.review = run.id
     t.status = 'review'
     add(t, 'system', 'Ready for review', { review: run.id })
+    if (!pending) return this.store.save()
     const suggestions = this.suggestions.get(t.id)
     this.suggestions.delete(t.id)
     try {
@@ -330,7 +335,7 @@ export class Tasks {
       if (current) {
         if (!current.reason && suggestions?.length) {
           const next = this.store.autopilot({ action: 'next', review: run.id, suggestions })
-          if (next.phase === 'build' && next.task) {
+          if (next.phase === 'build') {
             add(t, 'system', 'Next change · ' + next.task)
             this.launch(t)
             return
@@ -342,31 +347,24 @@ export class Tasks {
       }
       this.store.save()
     } catch (error) {
-      this.fail(t, errorText(error))
+      this.finish(t, 'failed', errorText(error))
     }
   }
-  private fail(t: Task, reason: string) {
-    delete t.activity
-    this.endPilot(t, 'Task interrupted')
-    delete t.pending
-    t.status = 'failed'
-    add(t, 'system', reason)
-    this.store.save()
-    this.notify({ kind: 'failure', id: t.id })
-  }
-  private stop(t: Task, reason: string) {
+  private finish(t: Task, status: 'failed' | 'stopped', reason: string) {
     if (t.status === 'question') discardWorkspace(this.store, t)
     delete t.activity
-    this.endPilot(t, reason)
-    this.active.get(t.id)?.abort()
     delete t.pending
-    t.status = 'stopped'
+    this.endPilot(t, status === 'failed' ? 'Task interrupted' : reason)
+    if (status === 'stopped') this.active.get(t.id)?.controller.abort()
+    t.status = status
     add(t, 'system', reason)
     this.store.save()
+    if (status === 'failed') this.notify({ kind: 'failure', id: t.id })
   }
-  shutdown() {
-    for (const c of this.active.values()) c.abort()
+  async shutdown() {
     for (const timer of this.deadlines.values()) clearTimeout(timer)
-    return Promise.allSettled(this.running).then(() => {})
+    const active = [...this.active.values()]
+    for (const { controller } of active) controller.abort()
+    await Promise.allSettled(active.map(({ job }) => job))
   }
 }

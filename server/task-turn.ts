@@ -2,8 +2,8 @@ import { constants, copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync }
 import { z } from 'zod'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { agentNames, repoNames, type Task, type Run } from '../src/model.ts'
-import { prerequisite, type Progress } from '../src/autopilot.ts'
+import { projectVersion, agentNames, repoNames, type Task, type Run } from '../src/model.ts'
+import { prerequisite, recommendationScope, type Progress } from '../src/autopilot.ts'
 import { invokeAgent, readEdits } from './agent.ts'
 import { commitSnapshot, localPin, snapshot, taskGit } from './git.ts'
 import { pendingPublication } from './links.ts'
@@ -22,7 +22,7 @@ export function target(store: Store, task: Task, pilot?: Progress) {
       throw Error('Finish this release before requesting another change.')
     const wait = prerequisite(parent, store.state.runs)
     if (wait) throw Error(wait + '.')
-    if (parent.profileVersion && parent.profileVersion !== (project.version ?? project.id))
+    if (parent.profileVersion && parent.profileVersion !== projectVersion(project))
       throw Error('Project settings changed. Start a new task.')
   }
   const bases = Object.fromEntries(repos.map((r) => [r.id, localPin(r).base]))
@@ -36,7 +36,7 @@ export function target(store: Store, task: Task, pilot?: Progress) {
     throw Error('The release branch moved. Start a new task from the current revision.')
   const base = pilot?.base ?? selected?.candidate ?? bases[repo.id]
   if (!base) throw Error('The project has no release commit.')
-  return { project, repo, previous, parent, base, bases, version: project.version ?? project.id }
+  return { project, repo, previous, parent, base, bases, version: projectVersion(project) }
 }
 
 function prompt(
@@ -63,8 +63,12 @@ function prompt(
     repo.repository
       ? 'You may update project source files. Keep the entry file.'
       : 'Edit only existing files in this list: ' + JSON.stringify(repo.editable),
+    pilot?.phase === 'choose'
+      ? 'Inspect the project, choose one valuable concrete first task yourself and implement it now. Return its short title in firstTask and explain the evidence and benefit in selectionReason (each up to 512 characters).'
+      : '',
     pilot
-      ? 'For Autopilot, suggest 1 to 3 distinct, specific next tasks that advance the goal. Order them by value. Omit previously completed tasks. If finished, return no suggestions.'
+      ? recommendationScope(pilot) +
+        ' Suggest 1 to 3 distinct, specific next tasks in priority order. Omit previously completed tasks. If finished, return no suggestions.'
       : 'Leave suggestions empty.',
     image
       ? 'The user supplied a reference image or marked review frame at .slopworks/review.png. Inspect it with the request.'
@@ -76,7 +80,12 @@ function prompt(
       checks: task.terminal ? repo.runner : undefined,
       repository: repo.key,
       entry: repo.entry,
-      goal: task.title,
+      goal: pilot ? pilot.goal || undefined : task.title,
+      initialRequest:
+        pilot && !pilot.selectionReason && task.messages[0]?.text.length > 512
+          ? task.messages[0].text
+          : undefined,
+      mode: pilot?.mode,
       review: previous && reviewSummary(previous),
       conversation: messages,
       step: pilot?.task,
@@ -132,7 +141,7 @@ export async function buildTurn(
       await snapshot(repo, base, cwd, signal, task.terminal ? 'terminal' : true)
       if (task.terminal) taskGit(repo, base, cwd)
     }
-    const mark = task.messages.findLast((m) => m.role === 'user' && (!!m.attachment || !!m.review))
+    const mark = task.messages.findLast((m) => !!m.attachment || (m.role === 'user' && !!m.review))
     let image: string | undefined
     if (mark?.attachment && (!mark.review || mark.review === parent?.id)) {
       const folder = join(cwd, '.slopworks')
@@ -164,13 +173,17 @@ export async function buildTurn(
             },
           }
         : undefined,
+      pilot?.phase === 'choose',
     )
     signal.throwIfAborted()
     if (turn.session) (store.state.taskSessions ??= {})[task.id] = turn.session
-    let review: Run | undefined
     if (turn.kind === 'change') {
+      let review: Run
       const current = pilot ? store.autopilot({ action: 'status', id: pilot.id }) : undefined
-      if (current && (current.phase !== 'build' || current.task !== pilot?.task))
+      if (
+        current &&
+        (current.reason || current.phase !== pilot?.phase || current.task !== pilot.task)
+      )
         throw Error(current.reason ?? 'Autopilot changed.')
       const latest = target(store, task, current)
       if (
@@ -183,6 +196,12 @@ export async function buildTurn(
           'The project or review changed while the agent was working. Check it before retrying.',
         )
       const edits = readEdits(repo, cwd, turn)
+      if (pilot?.phase === 'choose') {
+        if (!turn.choice) throw Error('Missing first Autopilot task.')
+        const selected = store.autopilot({ action: 'choose', id: pilot.id, ...turn.choice })
+        if (selected.phase !== 'build') throw Error(selected.reason ?? 'Autopilot changed.')
+        task.title = selected.goal
+      }
       const title = turn.message
         .split('\n')[0]
         .replace(/[\x00-\x1f]/g, ' ')
@@ -210,6 +229,14 @@ export async function buildTurn(
         })
       }
       review.task = task.id
+      return {
+        kind: turn.kind,
+        message: turn.choice
+          ? [turn.choice.goal, turn.choice.reason, turn.message].join('\n\n')
+          : turn.message,
+        review,
+        suggestions: turn.suggestions,
+      } as const
     }
     if (task.terminal && turn.kind === 'question') {
       rmSync(join(root, 'result-schema.json'), { force: true })
@@ -217,7 +244,7 @@ export async function buildTurn(
       task.draft = { base, version: context.version }
       keep = true
     }
-    return { turn, review }
+    return turn
   } finally {
     if (!keep) {
       delete task.draft

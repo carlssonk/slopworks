@@ -22,7 +22,7 @@ assert(!fs.existsSync('.env') && !fs.existsSync('.npmrc'))
 assert(!process.env.SLOPWORKS_DATA)
 assert.equal(process.env.SLOPWORKS_MANAGED, '1')
 const prompt=fs.readFileSync(0,'utf8')
-const {currentRequest:q,conversation,review,base,continuingDraft}=JSON.parse(prompt.trim().split('\n').pop())
+const {currentRequest:q,conversation,review,base,continuingDraft,mode,goal}=JSON.parse(prompt.trim().split('\n').pop())
 if(prompt.includes('reference image or marked review')) {
   assert(fs.existsSync('.slopworks/review.png'))
   if(codex) assert(fs.existsSync(flag('--image')))
@@ -55,12 +55,20 @@ if(terminal){
 } else if(codex){
   assert(args.includes('--ephemeral') && args.includes('--ignore-user-config'))
   assert.equal(flag('--sandbox'),'workspace-write')
-  assert(fs.existsSync(flag('--output-schema')))
 } else {
   assert(args.includes('--restricted') && args.includes('--strict-mcp-config'))
   assert.equal(flag('--permission-mode'),'acceptEdits')
   assert(args.includes('--no-session-persistence'))
 }
+const schema=JSON.parse(codex ? fs.readFileSync(flag('--output-schema'),'utf8') : flag('--json-schema'))
+assert.equal(schema.additionalProperties,false)
+const choosing = conversation.at(-1)?.text === 'Autopilot will choose the first task.'
+assert.deepEqual(schema.required,['kind','message','files','deleted','suggestions',...(choosing ? ['firstTask','selectionReason'] : [])])
+if(mode === 'open-ended') assert(prompt.includes('including outside the initial feature'))
+if(mode === 'focused') assert(prompt.includes(choosing ? 'feature you choose' : 'within the original feature'))
+assert.deepEqual(schema.properties.kind.enum,['change','question','answer'])
+for(const key of ['files','deleted','suggestions'])
+  assert.deepEqual(schema.properties[key], {type:'array',items:{type:'string'}})
 const result={kind:'change',message:'Updated the heading',files:['index.html'],deleted:[],suggestions:[]}
 const original=fs.readFileSync('index.html','utf8')
 if(q==='Ask first') Object.assign(result,{kind:'question',message:'Which color?',files:[]})
@@ -81,7 +89,14 @@ else {
   }
   if(q==='Another') assert(original.includes('First'))
   if(q==='Last') assert(original.includes('Another'))
-  fs.writeFileSync('index.html',original+'<h2>'+q+'</h2>\n')
+  fs.writeFileSync('index.html',original+'<h2>'+(choosing ? 'Clear heading' : q)+'</h2>\n')
+  if(choosing) {
+    assert(!goal && prompt.includes('choose one valuable concrete first task'))
+    result.firstTask='Clarify the heading'
+    result.selectionReason='The page title is ambiguous.'
+  }
+  if(choosing || q==='Add menu search') result.suggestions=[mode==='focused' ? 'Polish this feature' : 'Improve checkout']
+  if(q==='Polish this feature' || q==='Improve checkout') assert(['Clarify the heading','Add menu search'].includes(goal))
   if(q==='First') result.suggestions=['Another','Alternative']
   if(q==='Another') result.suggestions=['Last']
   if(q==='Last') result.suggestions=['Never']

@@ -1,5 +1,5 @@
 import { useRef, type PointerEvent } from 'react'
-import { views, type Region } from './model'
+import { captureUrl, views, type Region } from './model'
 
 type Point = { x: number; y: number }
 const clamp = (n: number, max: number) => Math.max(0, Math.min(n, max))
@@ -59,7 +59,7 @@ export function RegionPreview({
     <>
       <img
         draggable={false}
-        src={'./api/media/' + id + '/' + device + '-after.png'}
+        src={captureUrl(id, device) + '.png'}
         alt={device + ' candidate screenshot'}
       />
       {region && (

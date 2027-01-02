@@ -1,19 +1,26 @@
 import { useEffect, useState } from 'react'
-import { Download, Copy, Check, ChevronRight, Repeat2 } from 'lucide-react'
+import { Download, Copy, Check } from 'lucide-react'
 import { Modal } from './shared'
 import { Button } from './components/ui/button'
 import { Textarea } from './components/ui/textarea'
-import { terminalEnabled, type Run, type State } from './model'
-import { request } from './request'
+import {
+  captureUrl,
+  projectVersion,
+  terminalEnabled,
+  type Run,
+  type State,
+  type Region,
+  type Moment,
+} from './model'
+import { request, useAction } from './request'
 
 // Render only media already associated with this review. Export stays in the browser.
-export async function attachment(run: Run) {
-  const { region, moment } = run.changeRequest!
-  const device = (region ?? moment)!.device
-  const path = './api/media/' + run.id + '/' + device + '-after'
+export async function attachment(id: string, mark: Region | Moment) {
+  const path = captureUrl(id, mark.device)
   const canvas = document.createElement('canvas')
   const ctx = canvas.getContext('2d')!
-  if (region) {
+  if ('width' in mark) {
+    const region = mark
     const image = new Image()
     image.src = path + '.png'
     await image.decode()
@@ -28,7 +35,8 @@ export async function attachment(run: Run) {
       ctx.lineWidth = width
       ctx.strokeRect(region.x, region.y, region.width, region.height)
     }
-  } else if (moment) {
+  } else {
+    const moment = mark
     const video = document.createElement('video')
     video.muted = true
     video.playsInline = true
@@ -93,55 +101,43 @@ export function CopyMessage({ message, label }: { message: string; label: string
 export function SubmitHelp({
   close,
   manual,
-  autopilot,
   state,
   project,
   refresh,
 }: {
   close: () => void
   manual: () => void
-  autopilot: () => void
   state: State
   project?: string
   refresh: () => Promise<void>
 }) {
   const [selected, select] = useState(project || state.projects[0]?.id)
-  const [saving, setSaving] = useState(false)
-  const [error, setError] = useState('')
+  const { busy: saving, error, setError, perform } = useAction()
   const current = state.projects.find((p) => p.id === selected)
   const enabled = current && terminalEnabled(state, current)
-  async function toggle() {
-    if (!current || saving) return
-    setSaving(true)
-    setError('')
-    try {
+  function toggle() {
+    if (!current) return
+    void perform(async () => {
       await request('projects/' + current.id + '/terminal', {
-        version: current.version ?? current.id,
+        version: projectVersion(current),
         enabled: !enabled,
       })
       await refresh()
-    } catch (e) {
-      setError((e as Error).message)
-    } finally {
-      setSaving(false)
-    }
+    })
   }
-  const intro = 'Work on a separate branch or worktree. Commit the finished change and run'
-  const command = pushCommand()
-  const end = 'Return the review link and any warnings. Leave approval and release to me.'
-  const message = [intro, command, end].join('\n\n')
   return (
-    <Modal title="Agent setup" close={close}>
+    <Modal title="Agent permissions" close={close}>
       {state.access === 'local' && state.agents && (
         <section className="terminal-setup">
-          <strong>Terminal mode for New task</strong>
+          <strong>Command access for new chats</strong>
           <p>
-            Tasks from your Mac and phone can run commands, use the network, read Git history and
-            load your CLI tools and skills. Only enable this for projects and devices you trust.
+            Allow agents to run commands on this Mac, access the network, read Git history and use
+            configured tools. This applies to all signed-in and paired devices. Commands can have
+            effects before you approve a change.
           </p>
           <div className="task-scope">
             <select
-              aria-label="Terminal project"
+              aria-label="Project"
               value={selected}
               disabled={saving}
               onChange={(e) => {
@@ -161,51 +157,16 @@ export function SubmitHelp({
               disabled={saving || !current}
               onClick={toggle}
             >
-              {enabled ? 'Disable Terminal' : 'Enable Terminal'}
+              {enabled ? 'Disable commands' : 'Allow commands'}
             </Button>
           </div>
           {error && <p role="alert">{error}</p>}
         </section>
       )}
-      <section className="terminal-setup">
-        <strong>Automatic terminal handoff</strong>
-        <p>
-          Run <code>pnpm setup:agents</code> in Slopworks once. New Codex and Claude Code sessions
-          will get instructions to submit finished changes in connected projects. Keep Slopworks
-          running.
-        </p>
-      </section>
-      <button className="pilot-option" onClick={autopilot}>
-        <Repeat2 />
-        <span>
-          <strong>Autopilot</strong>
-          <small>Keep building follow-ups within a limit.</small>
-        </span>
-        <ChevronRight />
-      </button>
-      <details className="profile-group">
-        <summary>
-          <ChevronRight />
-          Manual handoff
-        </summary>
-        <div>
-          <p>For another agent or an existing session, copy these instructions.</p>
-          <div className="agent-instruction">
-            {intro}
-            <code>{command}</code>
-            {end}
-          </div>
-          <p>
-            Run <code>pnpm setup:agents --manual</code> to remove automatic instructions and keep
-            the command.
-          </p>
-        </div>
-      </details>
       <div className="end wrap">
         <Button variant="outline" onClick={manual}>
           Import manually
         </Button>
-        <CopyMessage message={message} label="Copy instructions" />
       </div>
     </Modal>
   )
@@ -227,8 +188,9 @@ export function Handoff({
   const { text, region, moment } = run.changeRequest!
   const [image, setImage] = useState('')
   useEffect(() => {
-    if (region || moment)
-      void attachment(run)
+    const mark = region ?? moment
+    if (mark)
+      void attachment(run.id, mark)
         .then(setImage)
         .catch(() => setImage('failed'))
   }, [run.id, JSON.stringify(region ?? moment)])

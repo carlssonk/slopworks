@@ -13,6 +13,13 @@ import { findProgram } from './agent.ts'
 import { ownerSession } from '../cloud/access.ts'
 import type { PhoneSite } from './phone-site.ts'
 
+export const phoneCommand = z.discriminatedUnion('action', [
+  z.strictObject({ action: z.enum(['pair', 'enable', 'disable']) }),
+  z.strictObject({ action: z.literal('revoke'), id: z.uuid() }),
+])
+export type PhoneCommand = z.output<typeof phoneCommand>
+export type PhoneState = ReturnType<Phone['status']> & { code?: string; qr?: string }
+
 const month = 30 * 24 * 60 * 60
 const hash = (token: string) => createHash('sha256').update(token).digest('hex')
 const subscription = z.strictObject({
@@ -127,8 +134,8 @@ export class Phone {
   }
   private saved() {
     if (!this.fixed || !existsSync(this.file)) return
-    const saved: Data = JSON.parse(readFileSync(this.file, 'utf8'))
-    if (saved.origin === this.fixed && saved.policy === this.policy) return saved
+    const saved = JSON.parse(readFileSync(this.file, 'utf8')) as Data
+    return saved.origin === this.fixed && saved.policy === this.policy ? saved : undefined
   }
   get enabled() {
     const saved = this.saved()

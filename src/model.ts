@@ -1,33 +1,13 @@
-export type Role = 'host' | 'guest'
-export type Step = { role?: Role } & (
-  | { click: string }
-  | { fill: string; value: string }
-  | { press: string }
-  | { visible: string }
-  | { text: string }
-)
-export type WebRuntime = {
-  build?: string[]
-  start?: string[]
-  port: number
-  path: string
-}
-export type Runner = {
-  setup?: string[]
-  check?: string[]
-} & (
-  | { kind: 'cli'; command: string[] }
-  | { kind: 'browser'; steps: Step[]; web?: WebRuntime }
-  | { kind: 'game'; seed: number; steps: Step[]; web?: WebRuntime }
-)
-export interface Contract {
-  repository?: boolean
-  runner?: Runner
-  name: string
-  entry: string
-  editable: string[]
-  visible: string[]
-}
+import type { z } from 'zod'
+import type { contract, steps } from '../server/contract.ts'
+import type { feedback } from '../server/decision.ts'
+
+export type Contract = z.output<typeof contract>
+export type Runner = NonNullable<Contract['runner']>
+export type Step = z.output<typeof steps>[number]
+export type Region = NonNullable<z.output<typeof feedback>['region']>
+export type Moment = NonNullable<z.output<typeof feedback>['moment']>
+
 export interface Inspection {
   releaseBranch?: string
   path: string
@@ -71,6 +51,17 @@ export interface Revision {
   checks?: string[]
   published?: boolean
 }
+// Older projects predate settings versions. The initial version was the project ID.
+export function projectVersion(p: Project) {
+  return p.version ?? p.id
+}
+export function codeOnly(runner?: Runner) {
+  return runner?.kind === 'cli' && !runner.command.length
+}
+export function supportsProof(runner: Runner | undefined, kind: NonNullable<Run['proof']>['kind']) {
+  return !codeOnly(runner) && runner?.kind === (kind === 'startup' ? 'browser' : kind)
+}
+
 export function repositories(p: Project): Repository[] {
   const { linked, primaryId, integration: _check, ...main } = p
   return [{ ...main, id: primaryId ?? p.id }, ...(linked ?? [])]
@@ -106,16 +97,9 @@ export type Status =
   | 'answered'
   | 'failed'
   | 'cancelled'
-// Pixel coordinates on the parent revision's verified After screenshot.
-export interface Region {
-  device: View
-  x: number
-  y: number
-  width: number
-  height: number
-}
-export type Agent = 'codex' | 'claude'
 export const agentNames = { codex: 'Codex', claude: 'Claude Code' } as const
+export type Agent = keyof typeof agentNames
+export const agents = Object.keys(agentNames) as Agent[]
 export type TaskMessage = {
   role: 'user' | 'agent' | 'system'
   text: string
@@ -191,7 +175,7 @@ export interface Run {
   region?: Region
   moment?: Moment
   // Keep the evidence layout with the run, even if the project later switches runners.
-  recording?: { kind: Runner['kind']; seed?: number }
+  recording?: { kind: 'game'; seed: number } | { kind: 'browser' | 'cli' }
   reason?: string
   revision: number
   diff?: string
@@ -225,9 +209,12 @@ export interface State {
   timeout: number
 }
 export function terminalEnabled(state: State, project: Project) {
-  return state.terminalProjects?.[project.id] === (project.version ?? project.id)
+  return state.terminalProjects?.[project.id] === projectVersion(project)
 }
+export const autopilotModes = ['focused', 'open-ended'] as const
 export interface Autopilot {
+  mode?: (typeof autopilotModes)[number]
+  selectionReason?: string
   id: string
   project: string
   repository: string
@@ -239,14 +226,9 @@ export interface Autopilot {
   until?: number
   stopped?: string
 }
-export const queued = (r: Run) => r.status === 'queued' || r.status === 'publishQueued'
-export const busy = (r: Run) =>
-  queued(r) || r.status === 'publishing' || r.status === 'building' || r.status === 'verifying'
-export interface Moment {
-  device: View
-  seconds: number
-}
-export const devices = {
+const active = new Set<Status>(['queued', 'publishQueued', 'publishing', 'building', 'verifying'])
+export const busy = (r: Run) => active.has(r.status)
+const devices = {
   desktop: { width: 1280, height: 580 },
   mobile: { width: 390, height: 844 },
 }
@@ -258,6 +240,13 @@ export const views = {
   guest: devices.desktop,
 }
 export type View = keyof typeof views
+export function captureUrl(
+  id: string,
+  view: View | `scene-${string}`,
+  side: 'before' | 'after' = 'after',
+) {
+  return `./api/media/${id}/${view}-${side}`
+}
 export function viewsFor(kind?: Runner['kind']): View[] {
   if (kind === 'game') return ['host', 'guest']
   if (kind === 'cli') return ['terminal']

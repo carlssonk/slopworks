@@ -7,9 +7,20 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { blob, git } from '../server/git.ts'
 import { examples } from '../server/examples.ts'
+import { JobSandbox } from '../cloud/sandbox.ts'
 import { executeJob } from '../cloud/runner.ts'
 import type { Role } from '../cloud/protocol.ts'
 import type { State } from '../src/model.ts'
+
+type Context = ConstructorParameters<typeof JobSandbox>[0]
+export function sandboxJob(stubs: {
+  blockConcurrencyWhile?: Context['blockConcurrencyWhile']
+  storage: Partial<Context['storage']>
+  container: Partial<NonNullable<Context['container']>>
+  exports?: { PublicPackages: Partial<Context['exports']['PublicPackages']> }
+}) {
+  return new JobSandbox(stubs as Context)
+}
 
 export const deployment = '0f0e0d0c-0b0a-4908-8706-050403020100'
 export async function harness(app = false) {

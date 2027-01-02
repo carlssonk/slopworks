@@ -1,8 +1,10 @@
+import { errorMessage } from '../src/errors.ts'
 import { statSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { viewsFor, type Project, type Run } from '../src/model.ts'
-import { checksLabel, hasMedia, hasVideo } from '../src/verification.ts'
+import type { Project, Run } from '../src/model.ts'
+import { reviewFiles } from './media.ts'
+import { checksLabel } from '../src/verification.ts'
 import { createReport, recorder } from './evidence.ts'
 import { verify } from './verify.ts'
 
@@ -11,14 +13,10 @@ const deliveryTime = 25000
 
 // Only offer captures written by this attempt. Each view needs a matched pair.
 function captured(run: Run, dir: string, since: number) {
-  return viewsFor(run.recording?.kind).every((view) =>
-    ['before', 'after'].every((side) =>
-      (hasVideo(run) ? ['png', 'webm'] : ['png']).every((type) => {
-        const file = statSync(join(dir, view + '-' + side + '.' + type), { throwIfNoEntry: false })
-        return !!file?.size && file.mtimeMs >= since
-      }),
-    ),
-  )
+  return reviewFiles(run).every((name) => {
+    const file = statSync(join(dir, name), { throwIfNoEntry: false })
+    return !!file?.size && file.mtimeMs >= since
+  })
 }
 
 // Keep a finished change reviewable when Slopworks could not complete its
@@ -31,7 +29,7 @@ export function reviewWithWarning(
   error: unknown,
 ) {
   const report = (run.verification ??= createReport(p, run))
-  const message = (error as Error).message.trim().slice(-1200) || 'The checks stopped.'
+  const message = errorMessage(error).trim().slice(-1200) || 'The checks stopped.'
   // The original can fail on its own. That says nothing about the change.
   const original = message.startsWith('before verification failed.')
   if (original)
@@ -40,7 +38,7 @@ export function reviewWithWarning(
     status: original ? 'unavailable' : 'failed',
     detail: original ? 'Not checked because the original did not pass.' : message,
   })
-  if (hasMedia(run) && !captured(run, dir, since)) report.media = 'none'
+  if (!captured(run, dir, since)) report.media = 'none'
   // An unfinished demo proves nothing about its goals.
   delete run.feature
   return [

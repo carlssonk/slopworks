@@ -2,8 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { exportPKCS8, generateKeyPair, jwtVerify } from 'jose'
 import { github, type GitHubConfig } from '../cloud/github.ts'
-import { JobSandbox } from '../cloud/sandbox.ts'
-import type { DurableObjectState } from '@cloudflare/workers-types'
+import { sandboxJob } from './cloud-harness.ts'
 import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -72,16 +71,26 @@ test('Cloudflare dispatch scopes GitHub App access and separates verification an
     SANDBOX: {
       getByName: () => ({
         fetch: async (url: string, opts: RequestInit) =>
-          new JobSandbox({
-            storage: { setAlarm: (value: number) => alarms.push(value) },
-            container: {
-              images: { job: 'image' },
-              setInactivityTimeout: async (ms: number) => timeouts.push(ms),
-              start: ({ env }: { env: Record<string, string> }) => launched.push(env),
+          sandboxJob({
+            storage: {
+              setAlarm: async (value) => {
+                alarms.push(Number(value))
+              },
             },
-          } as unknown as DurableObjectState).fetch(new Request(url, opts)),
+            container: {
+              running: false,
+              images: { job: 'image' },
+              setInactivityTimeout: async (ms) => {
+                timeouts.push(Number(ms))
+              },
+              start(args) {
+                assert.ok(args?.env)
+                launched.push(args.env)
+              },
+            },
+          }).fetch(new Request(url, opts)),
       }),
-    } as unknown as GitHubConfig['SANDBOX'],
+    },
   }
   const source = github(env)
   const job = {
@@ -130,18 +139,22 @@ test('Cloudflare dispatch scopes GitHub App access and separates verification an
 
 test('a recreated sandbox keeps its existing deadline and destroys a running job at the alarm', async () => {
   const stop = Date.now() + 120000
-  let pending: Promise<void> | undefined
+  let pending: Promise<unknown> | undefined
   let alive = 0
   let destroyed = false
-  const sandbox = new JobSandbox({
-    blockConcurrencyWhile: (fn: () => Promise<void>) => (pending = fn()),
+  const sandbox = sandboxJob({
+    blockConcurrencyWhile: (fn) => (pending = fn()),
     storage: { getAlarm: async () => stop },
     container: {
       running: true,
-      setInactivityTimeout: async (ms: number) => (alive = ms),
-      destroy: async () => (destroyed = true),
+      setInactivityTimeout: async (ms: number) => {
+        alive = ms
+      },
+      destroy: async () => {
+        destroyed = true
+      },
     },
-  } as unknown as DurableObjectState)
+  })
   await pending
   assert.ok(alive > 110000 && alive <= 120000)
   await sandbox.alarm()

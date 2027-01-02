@@ -1,3 +1,4 @@
+import { captures } from './media.ts'
 import { lstatSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
@@ -30,14 +31,10 @@ export function readScenes(root: string, run: Run): Scene[] {
     if (data.base !== run.base || data.candidate !== run.candidate) return []
     if (new Set(data.scenes.map((s) => s.id)).size !== data.scenes.length) return []
     return data.scenes.filter((s) =>
-      ['before', 'after'].every((side) =>
-        (s.video ? ['png', 'webm'] : ['png']).every((ext) => {
-          const file = lstatSync(join(dir, `scene-${s.id}-${side}.${ext}`), {
-            throwIfNoEntry: false,
-          })
-          return file?.isFile() && file.size > 0
-        }),
-      ),
+      captures('scene-' + s.id, s.video).every((name) => {
+        const file = lstatSync(join(dir, name), { throwIfNoEntry: false })
+        return file?.isFile() && file.size > 0
+      }),
     )
   } catch {
     return []

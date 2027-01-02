@@ -186,7 +186,7 @@ export function restoreHistory(state: State, option?: (id: string) => LegacyRun 
           'refreshIssue',
           'error',
         ] as const)
-          if (field in run) Object.assign(o, { [field]: Reflect.get(run, field) })
+          if (field in run) Object.assign(o, { [field]: Reflect.get(run, field) as unknown })
       }
       if (busy(run) || busy(o) || (o.status === 'review' && !validReview(o))) stop(o)
       else if (o.status === 'review' && run.status !== 'review')

@@ -58,7 +58,7 @@ export function Scenario({
         </p>
         {steps.map((step, i) => {
           const kind = kinds.find((key) => key in step)!
-          const target = Reflect.get(step, kind)
+          const targets: Partial<Record<Action, string>> = step
           return (
             <div key={i} className="grid gap-2">
               <div className="row">
@@ -78,7 +78,7 @@ export function Scenario({
                 <NativeSelect
                   aria-label={'Action ' + (i + 1)}
                   value={kind}
-                  onChange={(e) => edit(i, update(step, e.target.value as Action, ''))}
+                  onChange={(e) => edit(i, update(step, kinds[e.target.selectedIndex], ''))}
                 >
                   {kinds.map((key) => (
                     <option key={key} value={key}>
@@ -100,7 +100,7 @@ export function Scenario({
                 maxLength={150}
                 aria-label={actions[kind][1] + ' ' + (i + 1)}
                 placeholder={actions[kind][1]}
-                value={target}
+                value={targets[kind]}
                 onChange={(e) => edit(i, update(step, kind, e.target.value))}
               />
               {'fill' in step && (

@@ -1,11 +1,14 @@
+import type { Membership } from '../server/links'
 import { useState } from 'react'
 import { ArrowUp, GitBranch, Plus, Settings2, Trash2 } from 'lucide-react'
-import { repoNames, type Project, type State } from './model'
+import { projectVersion, repoNames, type Project, type State } from './model'
 import { ProjectEditor, args, command } from './ProjectEditor'
 import { Modal } from './shared'
 import { Button } from './components/ui/button'
 import { Input } from './components/ui/input'
-import { request } from './request'
+import { request, useAction } from './request'
+
+type View = { kind: 'settings' | 'list' } | { kind: 'edit' | 'remove'; id: string }
 
 export function Repositories({
   project: p,
@@ -21,50 +24,38 @@ export function Repositories({
   close: () => void
 }) {
   const repos = repoNames(p)
-  const [details, showDetails] = useState(settings)
-  const [d, draft] = useState({
-    name: p.name,
-  })
-  const [version, setVersion] = useState(p.version ?? p.id)
-  const dirty = d.name !== p.name
-  const [editing, edit] = useState<string>()
-  const [removing, remove] = useState<string>()
-  const [error, setError] = useState('')
-  const [busy, setBusy] = useState(false)
+  const [view, show] = useState<View>({ kind: settings ? 'settings' : 'list' })
+  const [name, setName] = useState(p.name)
+  const [version, setVersion] = useState(projectVersion(p))
+  const dirty = name !== p.name
+  const { busy, error, setError, perform } = useAction()
   const [check, setCheck] = useState(command(p.integration))
   const [notice, setNotice] = useState('')
-  async function update(data: object, done?: () => void) {
-    setBusy(true)
+  async function saved(next: Project) {
+    await refresh()
+    setVersion(projectVersion(next))
+    setCheck(command(next.integration))
+    show({ kind: 'list' })
     setError('')
-    setNotice('')
-    try {
-      const next = await request('projects/' + p.id + '/repositories', { ...data, version })
-      await refresh()
-      setVersion(next.version)
-      setCheck(command(next.integration))
-      done?.()
-      setNotice('Repository settings saved')
-      remove(undefined)
-    } catch (e) {
-      setError((e as Error).message)
-    } finally {
-      setBusy(false)
-    }
+    setNotice('Repository settings saved')
   }
-  if (details)
+  function update(data: Membership, done?: () => void) {
+    setNotice('')
+    return perform(async () => {
+      if (data.action === 'integration' && check.trim()) data.command = args(check)
+      const next = await request<Project>('projects/' + p.id + '/repositories', data)
+      await saved(next)
+      done?.()
+    })
+  }
+  if (view.kind === 'settings')
     return (
       <Modal title="Project settings" close={close}>
         <form
           className="profile-editor"
           onSubmit={(e) => {
             e.preventDefault()
-            void update(
-              {
-                action: 'details',
-                name: d.name,
-              },
-              close,
-            )
+            void update({ action: 'details', version, name }, close)
           }}
         >
           <fieldset disabled={busy}>
@@ -73,11 +64,11 @@ export function Repositories({
               <Input
                 required
                 maxLength={64}
-                value={d.name}
-                onChange={(e) => draft({ ...d, name: e.target.value })}
+                value={name}
+                onChange={(e) => setName(e.target.value)}
               />
             </label>
-            <Button variant="outline" disabled={dirty} onClick={() => showDetails(false)}>
+            <Button variant="outline" disabled={dirty} onClick={() => show({ kind: 'list' })}>
               Manage repositories · {repos.length}
             </Button>
             {dirty && <p>Save changes before managing repositories.</p>}
@@ -89,21 +80,17 @@ export function Repositories({
         </form>
       </Modal>
     )
-  if (editing)
+  if (view.kind === 'edit')
     return (
       <ProjectEditor
-        key={editing}
+        kind="repository"
+        version={version}
+        key={view.id}
         owner={p}
         state={state}
-        project={repos.find((repo) => repo.id === editing)}
-        close={() => edit(undefined)}
-        saved={async (next) => {
-          await refresh()
-          setVersion(next.version ?? next.id)
-          edit(undefined)
-          setError('')
-          setNotice('Repository settings saved')
-        }}
+        project={repos.find((repo) => repo.id === view.id)}
+        close={() => show({ kind: 'list' })}
+        saved={saved}
       />
     )
   return (
@@ -111,7 +98,7 @@ export function Repositories({
       <div className="repo-manager">
         <div className="between wrap">
           <strong>{p.name}</strong>
-          <Button size="sm" disabled={busy} onClick={() => edit('new')}>
+          <Button size="sm" disabled={busy} onClick={() => show({ kind: 'edit', id: 'new' })}>
             <Plus />
             Add repository
           </Button>
@@ -139,7 +126,7 @@ export function Repositories({
                       const ids = repos.map((r) => r.id)
                       ids.splice(i, 1)
                       ids.splice(i - 1, 0, repo.id)
-                      void update({ action: 'order', ids })
+                      void update({ action: 'order', version, ids })
                     }}
                   >
                     <ArrowUp size={16} />
@@ -149,7 +136,7 @@ export function Repositories({
                   className="icon"
                   disabled={busy}
                   aria-label={'Edit ' + repo.key}
-                  onClick={() => edit(repo.id)}
+                  onClick={() => show({ kind: 'edit', id: repo.id })}
                 >
                   <Settings2 size={17} />
                 </button>
@@ -158,7 +145,7 @@ export function Repositories({
                     className="icon"
                     disabled={busy}
                     aria-label={'Remove ' + repo.key}
-                    onClick={() => remove(repo.id)}
+                    onClick={() => show({ kind: 'remove', id: repo.id })}
                   >
                     <Trash2 size={16} />
                   </button>
@@ -184,6 +171,7 @@ export function Repositories({
                   value={repo.readOnly ? 'read' : 'write'}
                   onChange={(e) =>
                     void update({
+                      version,
                       action: 'access',
                       id: repo.id,
                       readOnly: e.target.value === 'read',
@@ -197,16 +185,16 @@ export function Repositories({
                 <span>Read &amp; write</span>
               )}
             </div>
-            {removing === repo.id && (
+            {view.kind === 'remove' && view.id === repo.id && (
               <>
                 <p>Remove {repo.key} from this project? Its Git files will stay intact.</p>
                 <div className="end">
-                  <Button variant="outline" onClick={() => remove(undefined)}>
+                  <Button variant="outline" onClick={() => show({ kind: 'list' })}>
                     Cancel
                   </Button>
                   <Button
                     disabled={busy}
-                    onClick={() => void update({ action: 'remove', id: repo.id })}
+                    onClick={() => void update({ action: 'remove', version, id: repo.id })}
                   >
                     Remove repository
                   </Button>
@@ -241,16 +229,7 @@ export function Repositories({
               <Button
                 variant="outline"
                 disabled={busy}
-                onClick={() => {
-                  try {
-                    void update({
-                      action: 'integration',
-                      command: check.trim() ? args(check) : undefined,
-                    })
-                  } catch (e) {
-                    setError((e as Error).message)
-                  }
-                }}
+                onClick={() => void update({ version, action: 'integration' })}
               >
                 Save check
               </Button>

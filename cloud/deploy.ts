@@ -1,8 +1,9 @@
+import { scratch } from '../server/process.ts'
+import { errorMessage } from '../src/errors.ts'
+import { z } from 'zod'
 import { execFile, execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { existsSync } from 'node:fs'
 import { setTimeout as delay } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import { activityQuery, fence, holdQuery, releaseQuery, type Activity } from './hold.ts'
@@ -155,11 +156,9 @@ async function main() {
   const pending = await run('Migration check', ['d1', 'migrations', 'list', 'DB', '--remote'])
   if (!pending.includes('No migrations to apply'))
     throw new Error('Apply the pending D1 migrations first. See cloud/personal.md.')
-  const out = mkdtempSync(join(tmpdir(), 'slopworks-deploy-'))
-  try {
-    await run('Build check', ['deploy', '--dry-run', '--outdir', out])
-  } finally {
-    rmSync(out, { recursive: true, force: true })
+  {
+    using out = scratch('slopworks-deploy')
+    await run('Build check', ['deploy', '--dry-run', '--outdir', out.path])
   }
   controller.signal.throwIfAborted()
 
@@ -170,11 +169,18 @@ async function main() {
     signal: controller.signal,
     log: (message) => console.log(message),
     async query(statements) {
-      const command = statements.join(';')
       const output = await run('Database request', [
-        ...['d1', 'execute', 'DB', '--remote', '--json', '--yes', '--command', command],
+        'd1',
+        'execute',
+        'DB',
+        '--remote',
+        '--json',
+        '--yes',
+        '--command',
+        statements.join(';'),
       ])
-      return JSON.parse(output).at(-1).results
+      const reply = z.array(z.object({ results: z.array(z.record(z.string(), z.unknown())) }))
+      return reply.parse(JSON.parse(output)).at(-1)?.results ?? []
     },
     async deploy() {
       const message = git('log', '-1', '--format=%h %s').slice(0, 100)
@@ -190,6 +196,6 @@ async function main() {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
   main().catch((error) => {
-    console.error((error as Error).message)
+    console.error(errorMessage(error))
     process.exitCode = 1
   })

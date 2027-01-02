@@ -220,14 +220,14 @@ test('a new code invalidates its predecessor and repeated incorrect guesses requ
   assert.equal(phone.status().devices.length, 0)
 })
 
-test('only the Mac can grant Terminal access, phone progress excludes CLI session and command data', async (t) => {
+test('only the Mac can grant command access, phone progress excludes CLI session and command data', async (t) => {
   const { post, manage, get, pair, p, store, root } = fixture(t)
   const cookie = await pair((await manage({ action: 'pair' })).code)
   const path = 'projects/' + p.id + '/terminal'
   const enable = { enabled: true, version: p.version }
-  const body = { project: p.id, agent: 'codex', text: 'Ask first', terminal: true }
+  const body = { project: p.id, agent: 'codex', text: 'Ask first' }
   assert.equal((await post(path, enable, true, cookie)).status, 403)
-  assert.equal((await post('tasks', body, true, cookie)).status, 400)
+  assert.equal((await post('tasks', { ...body, terminal: true }, true, cookie)).status, 400)
   assert.equal((await post(path, { ...enable, version: 'old' }, false)).status, 400)
   assert.equal((await post(path, enable, false)).status, 200)
   assert.equal(

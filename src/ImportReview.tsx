@@ -1,11 +1,13 @@
+import type { Submission } from '../server/reviews'
+import { errorMessage } from './errors'
 import { useEffect, useState } from 'react'
 import { GitBranch, ArrowRight, LoaderCircle, ChevronRight } from 'lucide-react'
 import { Modal } from './shared'
 import { Button } from './components/ui/button'
 import { NativeSelect } from './components/ui/native-select'
 import { Input } from './components/ui/input'
-import { request } from './request'
-import { repoNames, type Run, type Project } from './model'
+import { request, useAction } from './request'
+import { codeOnly, supportsProof, repoNames, type Run, type Project } from './model'
 
 type Branches = { id: string; branch: string; base: string; branches: string[] }
 export function ImportReview({
@@ -24,27 +26,23 @@ export function ImportReview({
   const [project, setProject] = useState(parent?.project ?? initial?.id ?? projects[0]?.id)
   const p = projects.find((p) => p.id === project)
   const [branches, setBranches] = useState<Branches[]>()
-  const [error, setError] = useState('')
-  const [saving, setSaving] = useState(false)
+  const { busy: saving, error, setError, perform } = useAction()
   const [heads, setHeads] = useState<Record<string, string>>({})
   const [title, setTitle] = useState(parent?.goal.slice(0, 512) ?? '')
   const [criteria, setCriteria] = useState(parent?.criteria.slice(0, 120) ?? '')
   const [click, setClick] = useState('')
   const [result, setResult] = useState('')
-  const codeOnly = p?.runner?.kind === 'cli' && !p.runner.command.length
+  const diffOnly = codeOnly(p?.runner)
   const previous = parent?.proof
-  const canRepeat =
-    previous &&
-    !codeOnly &&
-    (previous.kind === 'startup' ? 'browser' : previous.kind) === p?.runner?.kind
+  const canRepeat = previous && supportsProof(p?.runner, previous.kind)
   const [keep, setKeep] = useState(!!canRepeat)
   useEffect(() => {
     const controller = new AbortController()
     setBranches(undefined)
     setError('')
     if (project)
-      request('projects/' + project + '/branches', undefined, controller.signal)
-        .then((rows: Branches[]) => {
+      request<Branches[]>('projects/' + project + '/branches', undefined, controller.signal)
+        .then((rows) => {
           if (controller.signal.aborted) return
           setBranches(rows)
           setHeads(
@@ -56,29 +54,27 @@ export function ImportReview({
             ),
           )
         })
-        .catch((e) => {
-          if (!controller.signal.aborted) setError(e.message)
+        .catch((e: unknown) => {
+          if (!controller.signal.aborted) setError(errorMessage(e))
         })
     return () => controller.abort()
   }, [project])
   const refs = Object.fromEntries(
     Object.entries(heads)
-      .map(([k, v]) => [k, v.trim()])
+      .map(([k, v]) => [k, v.trim()] as const)
       .filter(([, v]) => v),
   )
   const multi = !!p?.linked?.length
-  async function submit() {
-    if (!p || !branches || saving) return
-    setSaving(true)
-    setError('')
-    try {
+  function submit() {
+    if (!p || !branches) return
+    void perform(async () => {
       const proof =
         keep && canRepeat
-          ? parent?.proof
+          ? previous
           : click.trim() || result.trim()
-            ? { kind: 'browser', cases: [{ click: click.trim(), result: result.trim() }] }
+            ? { kind: 'browser' as const, cases: [{ click: click.trim(), result: result.trim() }] }
             : null
-      const data = await request('reviews', {
+      const data = await request<{ id: string }>('reviews', {
         project: p.id,
         goal: title.trim(),
         parent: parent?.id,
@@ -87,15 +83,12 @@ export function ImportReview({
           : {
               head: refs[branches[0].id],
               base: branches[0].base,
-              criteria: codeOnly ? '' : criteria.trim(),
+              criteria: diffOnly ? '' : criteria.trim(),
               proof,
             }),
-      })
+      } satisfies Submission)
       await done(p.id, data.id)
-    } catch (error) {
-      setError((error as Error).message)
-      setSaving(false)
-    }
+    })
   }
   return (
     <Modal
@@ -182,13 +175,13 @@ export function ImportReview({
             onChange={(e) => setTitle(e.target.value)}
           />
         </label>
-        {parent && ((previous && !canRepeat) || (codeOnly && parent.criteria)) && (
+        {parent && ((previous && !canRepeat) || (diffOnly && parent.criteria)) && (
           <p role="status">
             The new project settings cannot repeat all the checks from v{parent.revision}. Review
             the new evidence before approving.
           </p>
         )}
-        {p && !multi && !codeOnly && (
+        {p && !multi && !diffOnly && (
           <details className="profile-group">
             <summary>
               <ChevronRight />

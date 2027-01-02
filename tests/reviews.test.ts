@@ -1,3 +1,4 @@
+import { decision } from '../server/decision.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
@@ -91,6 +92,8 @@ test('imports take explicit refs only, reject builder inputs and leave the relea
     { head: 'x', prompt: 'write code' },
     { head: 'x', provider: 'Claude' },
     { heads: {} },
+    { head: 'x', heads: { [p.id]: 'other' } },
+    { heads: { [p.id]: 'x' }, criteria: 'not supported for linked changes' },
   ])
     assert.throws(() => store.submit({ project: p.id, ...input }))
   const sha = branch()
@@ -296,7 +299,6 @@ test('linked projects check every release target before changing any of them', a
           runner: fresh.runner,
         },
       },
-      false,
       fresh,
     )
   }
@@ -528,4 +530,22 @@ test('push refuses unrelated worktrees and reports failed checks separately from
     return true
   })
   assert.equal(git(repo, 'rev-parse', 'main'), base)
+})
+
+test('review actions accept only their own inputs', () => {
+  const moment = { device: 'mobile', seconds: 0 }
+  const region = { device: 'desktop', x: 0, y: 0, width: 1, height: 1 }
+  for (const input of [
+    { action: 'approve', reason: 'reject' },
+    { action: 'reject', saveCheck: true },
+    { action: 'cancel', moment },
+    { action: 'feedback', reason: '  ' },
+    { action: 'feedback', reason: 'Check', region, moment },
+  ])
+    assert.equal(decision.safeParse(input).success, false)
+  assert.deepEqual(decision.parse({ action: 'reject' }), { action: 'reject', reason: '' })
+  for (const mark of [{ region }, { moment }]) {
+    const input = { action: 'feedback', reason: 'Check', ...mark }
+    assert.deepEqual(decision.parse(input), input)
+  }
 })

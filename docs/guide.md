@@ -20,7 +20,7 @@ Run `pnpm setup:agents` once from the Slopworks directory. It links the command 
 
 Start a fresh session. Before edits the instructions ask the agent to check `slopworks context --json`, which matches this Git repository against the running server without making changes. Only one writable match enables automatic handoff. The agent should work from the reported release base in a separate worktree, test, commit the intended changes, submit them and report the link and warnings. Set `SLOPWORKS_PORT` when using a custom port. Keep the server running.
 
-This depends on the agent following its instructions. There is no Git hook watching intermediate commits. Ask the agent to skip handoff for a particular request, run `pnpm setup:agents --manual` to remove the automatic instructions while keeping the links, or run `pnpm setup:agents --remove` to uninstall both. For other tools or an existing session, use **Agent setup → Copy instructions**.
+This depends on the agent following its instructions. There is no Git hook watching intermediate commits. Ask the agent to skip handoff for a particular request, run `pnpm setup:agents --manual` to remove the automatic instructions while keeping the links, or run `pnpm setup:agents --remove` to uninstall both. For other tools or an existing session, use the following instructions.
 
 > Work on a separate branch or worktree. Commit the finished change and run `slopworks push --wait`. Return the review link and any warnings. Leave approval and release to me.
 
@@ -44,13 +44,20 @@ Without installing links, use `pnpm review --project /path/to/checkout --head fe
 
 ### Submit manually or to a hosted project
 
-Choose **Agent setup → Import manually** locally or **Import change** on a hosted instance. Enter a branch name or a full 40-character commit ID available in the connected repository. Fetch remote-only changes into the connected checkout first for local review. Hosted submissions require the commit in GitHub and an authenticated owner session. The CLI only connects to local Slopworks.
+Choose **Settings → Agent permissions → Import manually** when chat is available locally, or **Import change** otherwise. Enter a branch name or a full 40-character commit ID available in the connected repository. Fetch remote-only changes into the connected checkout first for local review. Hosted submissions require the commit in GitHub and an authenticated owner session. The CLI only connects to local Slopworks.
 
 Check the release branch and base. **Additional checks** can look for text on the new version or check a browser interaction. **Start review** pins the change. The source branch can advance without changing an existing review.
 
 ## Run Autopilot
 
-Autopilot lets your current coding agent build a sequence of related changes without waiting for you to choose each next task. You control the goal, the stopping rule and every release.
+Give Autopilot an initial request or leave it blank. With a request, the agent works on it first. With a blank request, the agent inspects the project, chooses a first task and explains why in the Autopilot panel. Choosing a task uses no changes from your limit.
+
+| Mode | With an initial request | With a blank request |
+| --- | --- | --- |
+| **Focused** (default) | Keep improving the requested feature. | Keep improving the feature the agent chose first. |
+| **Open-ended** | Build the request first, then consider improvements anywhere in the project. | Choose the most valuable next change across the project each time. |
+
+The mode guides the agent’s recommendations. Both modes keep the same repository permissions, stopping rules and approval process.
 
 For a [direct task](phone.md#send-work-and-review-it), tap **+ → Autopilot**. Choose a change count, duration, local stop time or **Run until I stop it**. Clear the count to use only a time limit. Send the task once. The Mac starts the selected CLI, verifies each change, then uses the first recommendation to start the next turn. Keep the Mac awake. You may close the phone. **Stop Autopilot** interrupts the active coding turn and keeps submitted reviews.
 
@@ -58,7 +65,7 @@ For an existing terminal session, follow [agent setup](#set-up-your-coding-tool)
 
 > Use Slopworks Autopilot to add menu search. Keep improving the search experience. Stop after five changes or one hour, whichever comes first.
 
-On the Mac, select **Agent setup → Autopilot** to choose the same limits. **Copy Autopilot instructions** gives you text to paste alongside your feature request. The session starts when the agent runs the command.
+In chat, use **New chat → Autopilot**. On a Mac without a connected chat agent, select **Settings → Autopilot** to choose the mode, optional initial request and limits. **Copy Autopilot instructions** gives you text to paste into your agent. The session starts when the agent runs the command.
 
 ![A running Autopilot session showing the current task, two submitted changes and the Stop button](autopilot.jpg)
 
@@ -83,7 +90,14 @@ slopworks push --autopilot SESSION_ID --wait --json
 slopworks autopilot next REVIEW_ID "Explain empty results" "Add keyboard navigation" --json
 ```
 
-Continue with the returned task. Check status before each task and before committing. After a push, read progress under `autopilot`. Phases are `build`, `verify`, `recommend` and `stopped`. Wait during verification and stop on a blocker. To end early use `slopworks autopilot stop SESSION_ID "Reason"`. The CLI accepts `--until 17:00` for today, an ISO date and time for a later deadline, or `--continuous` for explicit manual-stop mode.
+Omit the initial request for agent selection. In the `choose` phase, inspect the project at the returned base, then record the first task and the reason before editing. For example, an Open-ended run could begin with these commands.
+
+```sh
+slopworks autopilot start --mode open-ended --limit 5 --json
+slopworks autopilot choose SESSION_ID "Add menu search" "Long menus are difficult to scan" --json
+```
+
+Continue with the returned task. Check status before each task and before committing. After a push, read progress under `autopilot`. Phases are `choose`, `build`, `verify`, `recommend` and `stopped`. Wait during verification and stop on a blocker. To end early use `slopworks autopilot stop SESSION_ID "Reason"`. The CLI accepts `--until 17:00` for today, an ISO date and time for a later deadline, or `--continuous` for explicit manual-stop mode.
 
 Autopilot runs locally with one active sequence per connected project. In a linked project, work in one writable repository. Slopworks pins the others and runs the project's usual checks. If project settings or an unrelated release changes the starting point, review the new base before starting a new sequence.
 
@@ -108,7 +122,7 @@ The previous review stays open while the replacement is checked. A successful re
 
 ## Decide and release
 
-- **Reject** closes the review and keeps the reason in **Activity**. It leaves branches and the author's work alone.
+- **Reject** closes the review and keeps the reason in the review history. It leaves branches and the author's work alone.
 - **Approve → Merge locally** fast-forwards the clean connected checkout to the exact reviewed commit. It never pushes. Return to the original branch and finish any active Git operations first.
 - **Approve → Publish to GitHub** updates the configured branch directly. The repository must allow that update. Existing GitHub workflows may deploy the result.
 

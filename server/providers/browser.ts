@@ -1,21 +1,16 @@
+import { errorMessage } from '../../src/errors.ts'
+import type { runtime } from '../web-runtime.ts'
 import { stripVTControlCharacters } from 'node:util'
 import { join, posix } from 'node:path'
 import { readFileSync, realpathSync, statSync } from 'node:fs'
 import type { BrowserContext, Page } from 'playwright'
 import type { Project, Step, View } from '../../src/model.ts'
+import { assetTypes } from '../media.ts'
 import { gesture } from './demo.ts'
 import { blob } from '../git.ts'
 
 const origin = 'https://slopworks.invalid'
-export type WebApp = {
-  entry: string
-  request(data: {
-    method: string
-    path: string
-    headers: Record<string, string>
-    body?: string
-  }): Promise<{ status: number; headers: Record<string, string>; body: string }>
-}
+export type WebApp = { entry: string; request: ReturnType<typeof runtime>['request'] }
 export type WebHost = (
   sha: string,
   visit: (app: WebApp) => Promise<void>,
@@ -57,7 +52,7 @@ async function serveApp(context: BrowserContext, app: WebApp) {
         body: Buffer.from(reply.body, 'base64'),
       })
     } catch (error) {
-      failed.add(url.pathname + ' ' + (error as Error).message.slice(0, 160))
+      failed.add(url.pathname + ' ' + errorMessage(error).slice(0, 160))
       await route.abort().catch(() => {})
     }
   })
@@ -68,28 +63,14 @@ async function serveApp(context: BrowserContext, app: WebApp) {
 }
 
 const types: Record<string, string> = {
-  '.html': 'text/html; charset=utf-8',
+  ...assetTypes,
   '.css': 'text/css; charset=utf-8',
-  '.png': 'image/png',
-  '.jpeg': 'image/jpeg',
-  '.jpg': 'image/jpeg',
-  '.webp': 'image/webp',
-  '.svg': 'image/svg+xml',
-  '.avif': 'image/avif',
-  '.gif': 'image/gif',
-  '.woff2': 'font/woff2',
-  '.woff': 'font/woff',
-  '.ico': 'image/x-icon',
-  '.js': 'text/javascript',
-  '.mjs': 'text/javascript',
-  '.json': 'application/json',
   '.glb': 'model/gltf-binary',
   '.gltf': 'model/gltf+json',
   '.bin': 'application/octet-stream',
   '.mp3': 'audio/mpeg',
   '.wav': 'audio/wav',
   '.ogg': 'audio/ogg',
-  '.wasm': 'application/wasm',
 }
 export async function serveSnapshot(
   context: BrowserContext,

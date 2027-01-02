@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import type { State, Project, Run } from '../src/model.ts'
+import { supportsProof, type Project, type Run } from '../src/model.ts'
 import { checksFailed } from '../src/verification.ts'
 import { featureSchema, type Feature } from './feature.ts'
 
@@ -55,10 +55,7 @@ export function ownerFeature(proof: Extract<OwnerProof, { kind: 'browser' }>): F
 export function pinProof(p: Project, run: Run, raw: unknown) {
   if (!raw) return
   const proof = ownerProof.parse(raw)
-  if (
-    (proof.kind === 'startup' ? 'browser' : proof.kind) !== p.runner?.kind ||
-    (p.runner?.kind === 'cli' && !p.runner.command.length)
-  )
+  if (!supportsProof(p.runner, proof.kind))
     throw Error('Choose a matching proof for a single candidate.')
   run.proof = proof
   if (proof.kind === 'browser') {
@@ -93,14 +90,11 @@ export function keepRegressions(p: Project, previous?: Project, keep?: string[])
   p.regressions = previous?.regressions?.filter((r) => !keep || keep.includes(r.source))
   for (const saved of p.regressions ?? []) {
     const kind = saved.proof?.kind
-    if (
-      (kind === 'startup' || !kind ? 'browser' : kind) !== p.runner?.kind ||
-      (p.runner?.kind === 'cli' && !p.runner.command.length)
-    )
+    if (!supportsProof(p.runner, kind ?? 'browser'))
       throw Error('Remove saved ' + (kind ?? 'browser') + ' checks before changing runner types.')
   }
 }
-export function rememberCheck(_state: State, p: Project, saved: Regression) {
+export function rememberCheck(p: Project, saved: Regression) {
   if (p.regressions?.some((r) => r.source === saved.source)) return
   ;(p.regressions ??= []).push(saved)
   p.version = crypto.randomUUID()

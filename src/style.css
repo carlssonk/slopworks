@@ -171,21 +171,7 @@ strong {
 }
 
 .shell {
-  --side: clamp(204px, 15vw, 228px);
-  padding-left: var(--side);
   min-height: 100svh;
-}
-aside {
-  position: fixed;
-  inset: 0 auto 0 0;
-  width: var(--side);
-  padding: 20px 14px;
-  display: flex;
-  flex-direction: column;
-  background: var(--bg);
-  border-right: 1px solid var(--line);
-  z-index: 4;
-  overflow: auto;
 }
 .brand {
   font-size: 24px;
@@ -206,7 +192,6 @@ nav {
   gap: 4px;
 }
 nav button,
-button.settings-button,
 button.theme-toggle {
   justify-content: flex-start;
   gap: 12px;
@@ -227,7 +212,6 @@ nav svg {
   stroke-width: 2;
 }
 nav button:hover,
-.settings-button:hover,
 .theme-toggle:hover {
   background: var(--soft);
 }
@@ -295,16 +279,11 @@ small {
   height: 60%;
   stroke-width: 2;
 }
-button.settings-button {
-  margin-top: auto;
-}
-button.settings-button,
 button.theme-toggle {
   font-size: 14px;
   font-weight: 540;
   gap: 10px;
 }
-.settings-button svg,
 .theme-toggle svg {
   width: 19px;
   height: 19px;
@@ -331,17 +310,6 @@ button.theme-toggle {
 }
 .theme-toggle[aria-checked='true'] i:after {
   margin-left: auto;
-}
-.local {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 14px 11px 0;
-  margin-top: 8px;
-  border-top: 1px solid var(--line);
-  font-size: 12px;
-  font-weight: 550;
-  color: var(--muted);
 }
 .dot {
   width: 7px;
@@ -379,9 +347,6 @@ main.feed {
   );
   padding: 0;
   gap: 0;
-}
-main.feed:has(.post-navigation) {
-  --gutter: 54px;
 }
 .feed > .heading,
 .feed > .card,
@@ -674,8 +639,8 @@ html:has(.review + .review) {
 .post-navigation button {
   display: grid;
   place-items: center;
-  width: 50px;
-  height: 50px;
+  width: 48px;
+  height: 48px;
   border-radius: 50%;
   background: var(--soft);
   transition:
@@ -714,18 +679,65 @@ html:has(.review + .review) {
   height: 27px;
   stroke-width: 3;
 }
+.review-toolbar {
+  grid-column: 1;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.review-toolbar .controls {
+  flex: 1;
+  min-width: 0;
+}
 .post-navigation {
   position: fixed;
-  right: 9px;
-  top: 50%;
-  display: grid;
-  gap: 10px;
-  transform: translateY(-50%);
+  top: calc(var(--top) + 16px);
+  right: 12px;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 48px;
+  gap: 5px;
+  white-space: nowrap;
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
 }
 .post-navigation button {
-  width: 36px;
-  height: 36px;
+  background: transparent;
+  width: 30px;
+  height: 30px;
+  color: var(--text);
   padding: 0;
+}
+@media (min-width: 961px) {
+  main.feed:has(> .post-navigation) {
+    --gutter: 64px;
+  }
+  @container viewer (width < 580px) {
+    .review-toolbar {
+      gap: 6px;
+    }
+    .review-toolbar .seg button {
+      padding-inline: 7px;
+      font-size: 12px;
+    }
+    .review-toolbar .devices {
+      gap: 1px;
+    }
+    .review-toolbar .devices button.icon {
+      padding: 6px;
+    }
+    .review-toolbar .devices select[aria-label] {
+      max-width: 88px;
+    }
+    .review-toolbar .seg svg {
+      display: none;
+    }
+  }
 }
 .meta {
   margin-top: 14px;
@@ -876,8 +888,7 @@ dialog::backdrop {
   justify-self: center;
 }
 form,
-label,
-.project {
+label {
   display: grid;
   gap: 18px;
   grid-template-columns: 100%;
@@ -895,7 +906,6 @@ form p {
   font-size: 13px;
 }
 .list > div,
-.project,
 .running,
 .warn {
   padding: 22px 24px;
@@ -916,22 +926,6 @@ form p {
 }
 .list .between + .between {
   margin-top: 6px;
-}
-.project h2 {
-  font-size: 18px;
-}
-.project dl {
-  margin: 0;
-  display: grid;
-  grid-template-columns: 150px 1fr;
-  gap: 10px;
-  font-size: 13px;
-}
-.project dd {
-  margin: 0;
-}
-.project dt {
-  color: var(--muted);
 }
 hr {
   border: none;
@@ -1015,14 +1009,6 @@ hr {
 .wrap {
   flex-wrap: wrap;
 }
-@media (min-width: 1450px) {
-  .post-navigation {
-    right: 22px;
-  }
-  main.feed:has(.post-navigation) {
-    --gutter: 68px;
-  }
-}
 @media (max-height: 790px), (max-width: 1200px) {
   .feed .actions {
     gap: 9px;
@@ -1038,15 +1024,6 @@ hr {
   }
 }
 @media (max-width: 1110px) {
-  .shell {
-    --side: 188px;
-  }
-  aside {
-    padding: 20px 8px;
-  }
-  nav button {
-    gap: 10px;
-  }
   main {
     width: calc(100% - 48px);
   }
@@ -1057,14 +1034,11 @@ hr {
     --bottom: calc(66px + env(safe-area-inset-bottom));
   }
   .shell {
-    --side: 0px;
     padding-bottom: var(--bottom);
   }
   aside {
-    position: static;
-    width: auto;
+    z-index: 4;
     display: flex;
-    flex-direction: row;
     align-items: center;
     justify-content: space-between;
     overflow: visible;
@@ -1080,17 +1054,8 @@ hr {
     width: 28px;
     height: 28px;
   }
-  .local,
-  .settings-button span,
   .create span {
     display: none;
-  }
-  button.settings-button {
-    width: auto;
-    margin: 0;
-    padding: 10px;
-    border-radius: 50%;
-    background: var(--soft);
   }
   nav {
     position: fixed;
@@ -1117,7 +1082,10 @@ hr {
     color: var(--muted);
     font-weight: 550;
   }
-  nav button:nth-child(3) {
+  nav.no-create {
+    grid-template-columns: repeat(4, 1fr);
+  }
+  nav:not(.no-create) button:nth-child(3) {
     grid-column: 4;
   }
   .count {
@@ -1162,7 +1130,7 @@ hr {
     background: transparent;
     pointer-events: none;
   }
-  aside :is(nav, .create, .settings-button) {
+  aside :is(nav, .create) {
     pointer-events: auto;
   }
   /* Keep the end of each post reachable between the sticky tabs and bottom nav. */
@@ -1173,11 +1141,13 @@ hr {
     scroll-margin-top: 0;
     padding-top: 10px;
   }
+  .review-toolbar {
+    display: contents;
+  }
   .post-navigation {
     display: none;
   }
-  main.feed,
-  main.feed:has(.post-navigation) {
+  main.feed {
     width: calc(100% - 44px);
   }
   .toast {
@@ -1190,8 +1160,7 @@ hr {
     gap: 0;
   }
   main,
-  main.feed,
-  main.feed:has(.post-navigation) {
+  main.feed {
     width: calc(100% - 28px);
     gap: 0;
   }
@@ -1306,10 +1275,6 @@ hr {
   .proof .plain {
     font-size: 12px;
   }
-  .project dl {
-    grid-template-columns: 1fr;
-  }
-  .project,
   .dialogbody {
     padding: 16px;
   }
@@ -1636,13 +1601,6 @@ dialog:has(.profile-editor) {
   margin: 0;
   gap: 18px;
 }
-.profile-editor .profile-hint {
-  margin-top: -10px;
-  font-size: 12px;
-}
-.profile-editor .short {
-  min-height: 70px;
-}
 .profile-group {
   border: 1px solid var(--line);
   border-radius: 12px;
@@ -1816,24 +1774,6 @@ dialog:has(.profile-editor) {
   }
 }
 
-.run-filters {
-  padding: 14px;
-  border-bottom: 1px solid var(--line);
-  display: flex;
-  gap: 4px;
-  flex-wrap: wrap;
-}
-.run-filters + p {
-  padding: 22px 24px;
-}
-.run-filters button {
-  padding: 7px 11px;
-  color: var(--muted);
-}
-.run-filters button[aria-pressed='true'] {
-  color: var(--text);
-  background: var(--hover);
-}
 .caution {
   color: light-dark(#8a5000, #ffca77);
 }

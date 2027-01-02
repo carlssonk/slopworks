@@ -16,12 +16,20 @@ const regionSchema = z
     'The selection must be inside the screenshot.',
   )
 
-export const decision = z
+const reason = z.string().trim().max(1200)
+export const feedback = z
   .strictObject({
-    action: z.enum(['approve', 'reject', 'feedback', 'cancel']),
-    reason: z.string().trim().max(1200).default(''),
-    saveCheck: z.boolean().optional(),
+    action: z.literal('feedback'),
+    reason: reason.min(1, 'Describe the requested changes.'),
     region: regionSchema.optional(),
     moment: momentSchema.optional(),
   })
   .refine((v) => !(v.region && v.moment), 'Choose a region or a video frame.')
+
+export const decision = z.discriminatedUnion('action', [
+  feedback,
+  z.strictObject({ action: z.literal('approve'), saveCheck: z.boolean().optional() }),
+  z.strictObject({ action: z.literal('reject'), reason: reason.default('') }),
+  z.strictObject({ action: z.literal('cancel') }),
+])
+export type Decision = z.output<typeof decision>

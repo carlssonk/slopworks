@@ -1,20 +1,36 @@
 import { z } from 'zod'
 import { progress } from '../src/autopilot.ts'
-import { repoNames, type State, type Autopilot } from '../src/model.ts'
+import {
+  autopilotModes,
+  projectVersion,
+  repoNames,
+  type State,
+  type Autopilot,
+} from '../src/model.ts'
 import { localPin } from './git.ts'
 import { connected } from './projects.ts'
-import { lookup, sha, startReview } from './reviews.ts'
+import { lookup, sha, prepareReview, startReview } from './reviews.ts'
 
 const task = z.string().trim().min(1).max(512)
+export const pilotOptions = z.strictObject({
+  mode: z.enum(autopilotModes).optional(),
+  limit: z.number().int().positive().optional(),
+  until: z.number().int().positive().max(8640000000000000).optional(),
+  continuous: z.boolean().optional(),
+})
 export const control = z.discriminatedUnion('action', [
   z.strictObject({
     action: z.literal('start'),
-    goal: task,
+    goal: z.string().trim().max(512).optional(),
     project: z.string().min(1),
     repository: z.string().min(1),
-    limit: z.number().int().positive().optional(),
-    until: z.number().int().positive().max(8640000000000000).optional(),
-    continuous: z.boolean().optional(),
+    ...pilotOptions.shape,
+  }),
+  z.strictObject({
+    action: z.literal('choose'),
+    id: z.uuid(),
+    goal: task,
+    reason: task,
   }),
   z.strictObject({
     action: z.literal('next'),
@@ -31,7 +47,7 @@ function autopilot(state: State, id: string) {
   return pilot
 }
 
-function requirePhase(state: State, pilot: Autopilot, phase: 'build' | 'recommend') {
+function requirePhase(state: State, pilot: Autopilot, phase: 'choose' | 'build' | 'recommend') {
   const current = progress(state, pilot)
   if (current.reason) throw Error('Autopilot stopped. ' + current.reason + '.')
   if (current.phase !== phase)
@@ -77,15 +93,29 @@ export function controlAutopilot(state: State, input: z.infer<typeof control>): 
       id: crypto.randomUUID(),
       project,
       repository,
-      goal,
+      mode: input.mode ?? 'focused',
+      goal: goal ?? '',
       limit,
       until,
       bases,
       started: Date.now(),
-      profileVersion: p.version ?? p.id,
+      profileVersion: projectVersion(p),
     }
     state.autopilots ??= []
     state.autopilots.unshift(pilot)
+    return pilot
+  }
+  if (input.action === 'choose') {
+    const pilot = autopilot(state, input.id)
+    if (pilot.goal === input.goal && pilot.selectionReason === input.reason) return pilot
+    requirePhase(state, pilot, 'choose')
+    if (!currentPins(state, pilot)) {
+      pilot.stopped = moved
+      return pilot
+    }
+    requirePhase(state, pilot, 'choose')
+    pilot.goal = input.goal
+    pilot.selectionReason = input.reason
     return pilot
   }
   if (input.action === 'status') {
@@ -147,15 +177,12 @@ export function pushAutopilot(state: State, id: string, raw: unknown) {
   target.base = base
   // Recheck the deadline after reading Git, before accepting any work.
   requirePhase(state, pilot, 'build')
-  const result = startReview(
-    state,
-    {
-      project,
-      goal: task,
-      ...(p.linked?.length ? { heads: { [repository]: head } } : { head }),
-    },
-    pins,
-  )
+  const request = prepareReview(state, {
+    project,
+    goal: task,
+    ...(p.linked?.length ? { heads: { [repository]: head } } : { head }),
+  })
+  const result = startReview(state, request, pins)
   if (!result.created) throw Error('This commit is already in another review.')
   result.run.autopilot = { id, step: runs.length + 1, previous: latest }
   return result

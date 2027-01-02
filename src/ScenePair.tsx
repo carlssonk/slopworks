@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import type { Scene } from './model'
+import { captureUrl, type Scene } from './model'
 
 export function ScenePair({
   run,
@@ -36,8 +36,8 @@ export function ScenePair({
   }, [failed, playing, onFailure])
   return (
     <>
-      {['before', 'after'].map((side, i) => {
-        const url = './api/media/' + run + '/scene-' + scene.id + '-' + side
+      {(['before', 'after'] as const).map((side, i) => {
+        const url = captureUrl(run, `scene-${scene.id}`, side)
         const style = { clipPath: i ? 'inset(0 0 0 ' + position + '%)' : 'none' }
         const label = scene.label + ' · ' + side
         return scene.video && !failed ? (

@@ -6,14 +6,12 @@ import { tmpdir } from 'node:os'
 import { git } from '../server/git.ts'
 import { commandResult } from '../server/workspace.ts'
 import { Store } from '../server/store.ts'
-import type { Run, Runner } from '../src/model.ts'
-import type { OwnerProof } from '../server/proof.ts'
-import { ownerFeature } from '../server/proof.ts'
+import { busy, type Run, type Runner } from '../src/model.ts'
+import { type OwnerProof, ownerFeature } from '../server/proof.ts'
 import { demonstrate } from '../server/providers/demo.ts'
 import { chromium } from 'playwright'
 
 import { fixtureBranch } from '../server/examples.ts'
-import { busy } from '../src/model.ts'
 import { setTimeout as sleep } from 'node:timers/promises'
 
 function warning(store: Store, run: Run) {
@@ -125,6 +123,8 @@ test('startup requires the specified exception, recovery on both views and all c
   assert.match(warning(store, await tryIt('<h1>Incorrect</h1>')), /Expected successful startup/)
   const run = await tryIt('<h1>Ready</h1>')
   assert.equal(run.status, 'review', run.error)
+  assert.ok(run.checks?.includes('Before · startup exception “bad theme” on both screens'))
+  assert.ok(run.checks?.includes('After · loaded “Ready” with no exception on both screens'))
   assert.match(run.checks!.join(' '), /Original scenario skipped/)
   assert.doesNotMatch(run.checks!.join(' '), /scenario steps passed on both/)
 })
@@ -157,6 +157,7 @@ test('a seeded game fix needs one new result and a preserved result for the othe
   const run = await tryIt(game('Ready', 'Online'))
   assert.equal(run.status, 'review', run.error)
   assert.match(run.checks!.join(' '), /guest .*missing before and present after/)
+  assert.match(run.checks!.join(' '), /Other player .*preserved on both commits/)
 })
 test('owner-pinned browser interactions flag a broken neighbor', async (t) => {
   const html = (body: string) =>

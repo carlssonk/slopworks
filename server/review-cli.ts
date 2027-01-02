@@ -1,9 +1,12 @@
 #!/usr/bin/env node
+import { errorMessage } from '../src/errors.ts'
 import { parseArgs } from 'node:util'
 import { execFileSync } from 'node:child_process'
 import { realpathSync } from 'node:fs'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { submissionProject, reviewSummary } from './reviews.ts'
+import type { z } from 'zod'
+import type { control } from './autopilot.ts'
 import type { Progress } from '../src/autopilot.ts'
 import { autopilotHelp, instructions, printProgress, sessionId, stopTime } from './autopilot-cli.ts'
 
@@ -135,6 +138,7 @@ async function main() {
       expect: { type: 'string' },
       revision: { type: 'string' },
       autopilot: { type: 'string' },
+      mode: { type: 'string' },
       limit: { type: 'string' },
       minutes: { type: 'string' },
       until: { type: 'string' },
@@ -146,48 +150,72 @@ async function main() {
     },
   })
   json = !!v.json
-  const [action = 'review', id, argument, ...rest] = positionals
-  const pilot = action === 'autopilot'
-  if (v.help || (pilot && !id)) {
-    console.log(pilot ? autopilotHelp : help)
-    return
-  }
-  if (action === 'context') {
-    if (positionals.length !== 1 || Object.keys(v).some((k) => k !== 'json' && k !== 'port'))
-      throw Error('Usage: slopworks context [--json] [--port PORT]')
-  } else if (
-    !(pilot && id === 'start') &&
-    (v.limit !== undefined || v.minutes !== undefined || v.until !== undefined || v.continuous)
-  )
-    throw Error('Set limits with slopworks autopilot start.')
-  if (v.autopilot !== undefined && action !== 'push') throw Error(autopilotHelp)
-  if (
-    (pilot || v.autopilot !== undefined) &&
-    [v.head, v.base, v.revision, v.title, v.expect].some((x) => x !== undefined)
-  )
-    throw Error('Autopilot uses the selected task and the current clean commit.')
-  if (
-    !pilot &&
-    action !== 'context' &&
-    (action === 'feedback'
-      ? positionals.length !== 2
-      : positionals.length > 1 || (action !== 'push' && !(action === 'review' && v.head?.length)))
-  )
-    throw Error(help)
+  const [name = 'review', arg, target, ...rest] = positionals
+  const pilot = name === 'autopilot'
+  if (v.help || (pilot && !arg)) return console.log(pilot ? autopilotHelp : help)
 
-  const ref =
-    pilot && id === 'next'
-      ? reviewRef(argument ?? '')
-      : action === 'feedback'
-        ? reviewRef(id)
-        : v.revision !== undefined
-          ? reviewRef(v.revision)
-          : undefined
+  function command() {
+    if (name === 'context') {
+      if (positionals.length !== 1 || Object.keys(v).some((k) => k !== 'json' && k !== 'port'))
+        throw Error('Usage: slopworks context [--json] [--port PORT]')
+      return { action: 'context' } as const
+    }
+    if (
+      v.mode !== undefined &&
+      (!(pilot && arg === 'start') || (v.mode !== 'focused' && v.mode !== 'open-ended'))
+    )
+      throw Error('Use --mode focused or --mode open-ended with slopworks autopilot start.')
+    const limits = [v.limit, v.minutes, v.until, v.continuous]
+    if (!(pilot && arg === 'start') && limits.some((x) => x !== undefined))
+      throw Error('Set limits with slopworks autopilot start.')
+    if (v.autopilot !== undefined && name !== 'push') throw Error(autopilotHelp)
+    if (
+      (pilot || v.autopilot !== undefined) &&
+      [v.head, v.base, v.revision, v.title, v.expect].some((x) => x !== undefined)
+    )
+      throw Error('Autopilot uses the selected task and the current clean commit.')
+    if (pilot) {
+      if (arg === 'start' && !rest.length)
+        return { action: 'start', goal: target, mode: v.mode } as const
+      if (arg === 'choose' && rest.length === 2)
+        return {
+          action: 'control',
+          input: { action: arg, id: sessionId(target), goal: rest[0], reason: rest[1] },
+        } as const
+      if (arg === 'next' && rest.length && rest.length <= 3) {
+        const ref = reviewRef(target)
+        return {
+          action: 'control',
+          ref,
+          input: { action: 'next', review: ref.id, suggestions: rest },
+        } as const
+      }
+      if (arg === 'status' && !rest.length)
+        return { action: 'control', input: { action: arg, id: sessionId(target) } } as const
+      if (arg === 'stop' && rest.length <= 1)
+        return {
+          action: 'control',
+          input: { action: arg, id: sessionId(target), reason: rest[0] },
+        } as const
+      throw Error(autopilotHelp)
+    }
+    if (name === 'feedback' && positionals.length === 2)
+      return { action: 'feedback', ref: reviewRef(arg) } as const
+    if (positionals.length > 1 || !(name === 'push' || (name === 'review' && v.head)))
+      throw Error(help)
+    if (v.autopilot !== undefined) return { action: 'submit', id: sessionId(v.autopilot) } as const
+    return {
+      action: 'review',
+      ref: v.revision === undefined ? undefined : reviewRef(v.revision),
+    } as const
+  }
+  const cmd = command()
+  const ref = cmd.ref
   const port = Number(
     v.port ??
       ref?.port ??
       process.env.SLOPWORKS_PORT ??
-      (action === 'review' ? process.env.PORT : undefined) ??
+      (name === 'review' ? process.env.PORT : undefined) ??
       4317,
   )
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw Error('Invalid local port.')
@@ -199,7 +227,7 @@ async function main() {
       headers: { Origin: origin, 'Content-Type': 'application/json' },
       body: body ? JSON.stringify(body) : undefined,
       redirect: 'error',
-      signal: AbortSignal.timeout(action === 'context' ? 2500 : 30000),
+      signal: AbortSignal.timeout(cmd.action === 'context' ? 2500 : 30000),
     }).catch(() => {
       throw Error('Cannot reach Slopworks at ' + origin + '. Start it with pnpm dev.')
     })
@@ -207,17 +235,19 @@ async function main() {
       throw Error(
         'Expected the Slopworks API at ' + origin + '. Check the port and restart Slopworks.',
       )
-    const result = await res.json()
-    if (!res.ok) throw Error(result.error ?? 'Slopworks request failed.')
-    return result
+    if (!res.ok) {
+      const body = (await res.json()) as { error?: string }
+      throw Error(body.error ?? 'Slopworks request failed.')
+    }
+    return res.json() as Promise<T>
   }
 
   if (process.env.SLOPWORKS_MANAGED === '1') {
-    if (action !== 'context') throw Error('Slopworks handles submission for this task.')
+    if (cmd.action !== 'context') throw Error('Slopworks handles submission for this task.')
     console.log(JSON.stringify({ handoff: false, reason: 'managed' }))
     return
   }
-  if (action === 'context') {
+  if (cmd.action === 'context') {
     console.log(JSON.stringify(context(await api<Project[]>('projects')), null, json ? 0 : 2))
     return
   }
@@ -233,29 +263,15 @@ async function main() {
         : undefined,
     }
   }
-  if (action === 'feedback') {
-    console.log(JSON.stringify(await read(ref!.id), null, 2))
-    return
-  }
-  const status = (key: string) =>
-    api<Progress>('autopilot', { action: 'status', id: sessionId(key) })
-  const report = (state: Progress) => {
-    const data = instructions(state, origin)
+  const status = (id: string) => api<Progress>('autopilot', { action: 'status', id })
+  async function report(input: z.input<typeof control>) {
+    const data = instructions(await api<Progress>('autopilot', input), origin)
     if (json) console.log(JSON.stringify(data))
     else printProgress(data)
   }
-  if (pilot && id !== 'start') {
-    if (id === 'status' && !rest.length) return report(await status(argument))
-    if (id === 'stop' && rest.length <= 1)
-      return report(
-        await api('autopilot', { action: 'stop', id: sessionId(argument), reason: rest[0] }),
-      )
-    if (id === 'next' && rest.length && rest.length <= 3)
-      return report(await api('autopilot', { action: 'next', review: ref!.id, suggestions: rest }))
-    throw Error(autopilotHelp)
-  }
-  if (pilot && (rest.length || !argument)) throw Error(autopilotHelp)
-  const session = v.autopilot !== undefined ? await status(v.autopilot) : undefined
+  if (cmd.action === 'feedback') return console.log(JSON.stringify(await read(cmd.ref.id), null, 2))
+  if (cmd.action === 'control') return report(cmd.input)
+  const session = cmd.action === 'submit' ? await status(cmd.id) : undefined
   const parent = ref ? await read(ref.id) : undefined
   const { project: p, matches } = select(
     await api<Project[]>('projects'),
@@ -270,7 +286,7 @@ async function main() {
         'Run from a worktree of the selected repository or pass --head with a branch or full commit ID.',
       )
     const cwd = process.cwd()
-    if (action === 'push' && git(cwd, 'status', '--porcelain', '--untracked-files=normal'))
+    if (name === 'push' && git(cwd, 'status', '--porcelain', '--untracked-files=normal'))
       throw Error(
         session
           ? 'Uncommitted files found. Commit just this task in your clean Autopilot worktree.'
@@ -278,30 +294,28 @@ async function main() {
       )
     return git(cwd, 'rev-parse', '--verify', 'HEAD')
   }
-  if (pilot || session) {
+  if (cmd.action !== 'review') {
     const repos = p.repositories.filter(matches)
     if (repos.length !== 1 || repos[0].readOnly)
       throw Error('Run from a writable connected worktree.')
     const source = { project: p.id, repository: repos[0].id }
-    if (pilot)
-      return report(
-        await api('autopilot', {
-          action: 'start',
-          ...source,
-          goal: argument,
-          limit: v.limit !== undefined ? Number(v.limit) : undefined,
-          until: stopTime(v.minutes, v.until),
-          continuous: v.continuous,
-        }),
-      )
-    const result = await api<{ id: string }>('autopilot/' + session!.id + '/reviews', {
+    if (cmd.action === 'start')
+      return report({
+        ...cmd,
+        ...source,
+        limit: v.limit !== undefined ? Number(v.limit) : undefined,
+        until: stopTime(v.minutes, v.until),
+        continuous: v.continuous,
+      })
+    const result = await api<{ id: string }>('autopilot/' + cmd.id + '/reviews', {
       ...source,
       head: resolve('HEAD', repos[0]),
     })
-    return output(result.id, session!.id)
+    return output(result.id, cmd.id)
   }
-  const heads: Record<string, string> = Object.create(null)
-  if (linked && !v.head) {
+  const heads = Object.create(null) as Record<string, string>
+  const requested = v.head ?? []
+  if (linked && !requested.length) {
     const repos = p.repositories.filter(matches)
     if (repos.length !== 1) throw Error('Choose the linked repository with --head folder=ref.')
     // A follow-up from one worktree keeps the other reviewed commits pinned.
@@ -309,21 +323,21 @@ async function main() {
       if (repo.candidate) heads[repo.id] = repo.candidate
     heads[repos[0].id] = resolve('HEAD', repos[0])
   } else if (linked) {
-    for (const entry of v.head!) {
+    for (const entry of requested) {
       const i = entry.indexOf('=')
       const repo = p.repositories.find((r) => r.key === entry.slice(0, i))
       if (i < 1 || !repo || heads[repo.id])
         throw Error('Use one --head folder=ref per changed repository.')
       heads[repo.id] = resolve(entry.slice(i + 1), repo)
     }
-  } else if ((v.head?.length ?? 0) > 1) throw Error('Use one --head for this project.')
+  } else if (requested.length > 1) throw Error('Use one --head for this project.')
   const result = await api<{ id: string }>('reviews', {
     project: p.id,
     base: v.base,
     goal: v.title,
     criteria: v.expect,
     parent: parent?.id,
-    ...(linked ? { heads } : { head: resolve(v.head?.[0] ?? 'HEAD', p.repositories[0]) }),
+    ...(linked ? { heads } : { head: resolve(requested[0] ?? 'HEAD', p.repositories[0]) }),
   })
   return output(result.id)
 
@@ -346,8 +360,9 @@ async function main() {
     if (run.status === 'failed' || run.status === 'cancelled') process.exitCode = 1
   }
 }
-main().catch((error) => {
-  if (json) console.log(JSON.stringify({ error: error.message }))
-  else console.error(error.message)
+main().catch((error: unknown) => {
+  const message = errorMessage(error)
+  if (json) console.log(JSON.stringify({ error: message }))
+  else console.error(message)
   process.exitCode = 1
 })

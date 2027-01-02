@@ -1,7 +1,6 @@
+import { killGroup, scratch } from './process.ts'
 import { spawn } from 'node:child_process'
-import { existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { existsSync, realpathSync } from 'node:fs'
 import { stripVTControlCharacters } from 'node:util'
 import { buildVite } from './vite.ts'
 import { snapshot } from './git.ts'
@@ -88,18 +87,9 @@ export async function commandResult(root: string, command: string[], signal: Abo
     const parts: Buffer[] = []
     let size = 0
     let failure = ''
-    function killGroup() {
-      if (task.pid) {
-        try {
-          process.kill(-task.pid, 'SIGKILL')
-        } catch {
-          /* Already exited. */
-        }
-      }
-    }
     function stop(message: string) {
       failure ||= message
-      killGroup()
+      killGroup(task.pid)
     }
     const cancel = () => stop('Command stopped.')
     const timeout = setTimeout(() => stop('Command exceeded 30 seconds.'), 30000)
@@ -145,22 +135,19 @@ export async function inSnapshot<T>(
   run: (root: string, vite: boolean) => Promise<T>,
   onCommand?: (label: string, argv: string[], code: number, output: string) => void,
 ) {
-  const root = mkdtempSync(join(realpathSync(tmpdir()), 'slopworks-run-'))
-  try {
-    signal.throwIfAborted()
-    await snapshot(p, sha, root, signal)
-    async function runCommand(label: string, args: string[]) {
-      const { code, output } = await commandResult(root, args, signal)
-      onCommand?.(label, args, code, output)
-      if (code !== 0 && (label !== 'Project check' || !onCommand))
-        throw Error(args[0] + ' exited with ' + code + ' ' + output.slice(-400))
-    }
-    if (p.runner?.setup) await runCommand('Setup', p.runner.setup)
-    const served = await buildVite(p, root, signal, (_, args) => runCommand('Vite build', args))
-    if (p.runner?.check) await runCommand('Project check', p.runner.check)
-    signal.throwIfAborted()
-    return await run(served, served !== root)
-  } finally {
-    rmSync(root, { recursive: true, force: true })
+  using temp = scratch('slopworks-run')
+  const root = temp.path
+  signal.throwIfAborted()
+  await snapshot(p, sha, root, signal)
+  async function runCommand(label: string, args: string[]) {
+    const { code, output } = await commandResult(root, args, signal)
+    onCommand?.(label, args, code, output)
+    if (code !== 0 && (label !== 'Project check' || !onCommand))
+      throw Error(args[0] + ' exited with ' + code + ' ' + output.slice(-400))
   }
+  if (p.runner?.setup) await runCommand('Setup', p.runner.setup)
+  const served = await buildVite(p, root, signal, (_, args) => runCommand('Vite build', args))
+  if (p.runner?.check) await runCommand('Project check', p.runner.check)
+  signal.throwIfAborted()
+  return await run(served, served !== root)
 }

@@ -30,20 +30,20 @@ export async function read(db: D1Database) {
   const previous = new Map(rows.results.map((r) => [r.key, r.value]))
   const items = <T>(prefix: string) =>
     rows.results.filter((r) => r.key.startsWith(prefix)).map((r) => JSON.parse(r.value) as T)
+  const value = <T>(key: string, fallback: T) =>
+    (JSON.parse(previous.get(key) ?? 'null') as T | null) ?? fallback
+  const job = value<Job | undefined>('job', undefined)
   const state: Records = {
     cloud: true,
     projects: items<Project>('project:'),
     runs: items<Run>('run:'),
     timeout: Number(previous.get('timeout') ?? 5),
-    jobs: [
-      JSON.parse(previous.get('job') ?? 'null'),
-      ...JSON.parse(previous.get('moreJobs') ?? '[]'),
-    ].filter(Boolean),
-    hold: JSON.parse(previous.get('deploy') ?? 'null') ?? undefined,
-    tests: JSON.parse(previous.get('tests') ?? '[]'),
+    jobs: [...(job ? [job] : []), ...value<Job[]>('moreJobs', [])],
+    hold: value<Hold | undefined>('deploy', undefined),
+    tests: value<Records['tests']>('tests', []),
   }
   const { archived, removed } = restoreHistory(state, (id) =>
-    JSON.parse(previous.get('option:' + id) ?? 'null'),
+    value<Run | undefined>('option:' + id, undefined),
   )
   state.jobs = state.jobs.filter(
     (job) =>
@@ -95,7 +95,7 @@ export async function read(db: D1Database) {
     // Old records stay readable, but a downgrade must not restart retired schedules.
     for (const [key, value] of previous)
       if (key.startsWith('plan:')) {
-        const plan = JSON.parse(value)
+        const plan = JSON.parse(value) as { enabled?: boolean }
         if (plan.enabled !== false)
           put(key, { ...plan, enabled: false, pauseReason: 'Agent schedules have been retired.' })
       }
@@ -120,10 +120,5 @@ export async function read(db: D1Database) {
       throw new Error('Could not save this decision.')
     }
   }
-  return {
-    state,
-    save,
-
-    version: stamp.results[0].version,
-  }
+  return { state, save, version: stamp.results[0].version }
 }

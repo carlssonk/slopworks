@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { views, type View } from './model'
+import { captureUrl, views, type View } from './model'
 
 export function Recording({
   id,
@@ -15,7 +15,8 @@ export function Recording({
   onTime?: (seconds: number) => void
 }) {
   const ref = useRef<HTMLVideoElement>(null)
-  const base = './api/media/' + id + '/' + device + (before ? '-before' : '-after')
+  const side = before ? 'before' : 'after'
+  const base = captureUrl(id, device, side)
   const { width, height } = views[device]
   useEffect(() => {
     const video = ref.current!
@@ -29,7 +30,7 @@ export function Recording({
     <video
       ref={ref}
       key={base}
-      aria-label={device + (before ? ' before' : ' after') + ' recording'}
+      aria-label={`${device} ${side} recording`}
       playsInline
       controls
       muted

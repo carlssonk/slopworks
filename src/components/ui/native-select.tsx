@@ -1,13 +1,13 @@
-import type * as React from 'react'
+import type { ComponentProps } from 'react'
 import { cn } from '@/lib/utils'
 import { fieldStyles } from './field'
 import { ChevronDownIcon } from 'lucide-react'
 
-function NativeSelect({
+export function NativeSelect({
   className,
   size = 'default',
   ...props
-}: Omit<React.ComponentProps<'select'>, 'size'> & { size?: 'sm' | 'default' }) {
+}: Omit<ComponentProps<'select'>, 'size'> & { size?: 'sm' | 'default' }) {
   return (
     <span className="relative block w-full min-w-0" data-slot="native-select-wrapper">
       <select
@@ -28,5 +28,3 @@ function NativeSelect({
     </span>
   )
 }
-
-export { NativeSelect }

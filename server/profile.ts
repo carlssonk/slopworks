@@ -1,8 +1,8 @@
-import { shareable } from './repository.ts'
+import { packageInfo, shareable } from './repository.ts'
 import { contract, pathRule } from './contract.ts'
 import type { Contract, Inspection, Project, Runner } from '../src/model.ts'
 
-export type Entry = { path: string; size: number }
+type Entry = { path: string; size: number }
 const code =
   /\.(html|css|scss|less|[cm]?[jt]sx?|vue|svelte|py|rb|sh|go|rs|java|cpp|c|h|php|lua|swift|kt|sql|md|json|toml|ya?ml)$/i
 const privateFile =
@@ -60,28 +60,17 @@ export function discover(
     .match(/<title[^>]*>\s*([^<]+)/i)?.[1]
     ?.split(/\s+[—|–]\s+/)[0]
     .trim()
-  let pkg
-  try {
-    pkg = JSON.parse(excerpts['package.json'] ?? '{}')
-  } catch {
-    /* Optional metadata */
-  }
-  const bin = typeof pkg?.bin === 'string' ? pkg.bin : Object.values(pkg?.bin ?? {})[0]
+  const pkg = packageInfo(excerpts['package.json'] ?? '{}', 'detect')
   const entry =
     selected ??
     html ??
-    [bin, pkg?.main, 'cli.js', 'main.py', 'main.js', 'index.js', 'index.ts']
+    [pkg?.bin, pkg?.main, 'cli.js', 'main.py', 'main.js', 'index.js', 'index.ts']
       .filter((f): f is string => typeof f === 'string')
       .map((f) => f.replace(/^\.\//, ''))
       .find((f) => files.includes(f)) ??
     files.find((f) => /\.(?:[cm]?js|py|ts|sh|rb)$/.test(f)) ??
     files[0]
-  const name = (
-    title ||
-    (typeof pkg?.name === 'string' && pkg.name) ||
-    path.split('/').pop() ||
-    'Project'
-  ).slice(0, 64)
+  const name = (title || pkg?.name || path.split('/').pop() || 'Project').slice(0, 64)
   const visible: string[] = []
   const note: string[] = []
   let runner: Runner | undefined
@@ -89,7 +78,7 @@ export function discover(
     // HTML describes the entry point, not the user's intended interaction.
     if (/<script\b|\son\w+=/i.test(source)) {
       runner = { kind: 'browser', steps: [] }
-      if (entry === 'index.html' && (pkg?.devDependencies?.vite || pkg?.dependencies?.vite)) {
+      if (entry === 'index.html' && pkg?.vite) {
         const locked = entries.some((f) =>
           ['pnpm-lock.yaml', 'package-lock.json', 'npm-shrinkwrap.json'].includes(f.path),
         )
@@ -97,7 +86,7 @@ export function discover(
           runner.web = {
             path: '/',
             port: 4173,
-            ...(!pkg?.scripts?.build
+            ...(!pkg.scripts.build
               ? { build: ['node', 'node_modules/vite/bin/vite.js', 'build', '--outDir', 'dist'] }
               : {}),
           }

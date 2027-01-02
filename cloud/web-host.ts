@@ -1,16 +1,27 @@
+import { z } from 'zod'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { Project } from '../src/model.ts'
 import type { WebHost } from '../server/providers/browser.ts'
 import { archive } from '../server/archive.ts'
 
 type Call = (step: string, method?: string, body?: object | Buffer) => Promise<Response>
-type Status = {
-  phase: string
-  error?: string
-  route: string
-  checks: string[]
-  results?: { stage: string; args: string[]; code: number; output: string }[]
-}
+const result = z.object({
+  stage: z.string(),
+  args: z.array(z.string()),
+  code: z.number(),
+  output: z.string(),
+})
+const ready = z.object({
+  route: z.string(),
+  checks: z.array(z.string()),
+  results: z.array(result).default([]),
+})
+const reply = z.object({
+  status: z.number(),
+  headers: z.record(z.string(), z.string()),
+  body: z.string(),
+})
+const status = z.object({ phase: z.string().optional(), error: z.string().optional() })
 
 // Keep credentials on the trusted side. A new guest owns each commit, including
 // repairs. Never put project-provided URLs in the job callback URL.
@@ -24,28 +35,31 @@ export function webHost(p: Project, call: Call, signal: AbortSignal): WebHost {
       let unavailableSince = 0
       for (;;) {
         signal.throwIfAborted()
-        const status: Status = await (await call('runtime-status', 'GET')).json()
-        if (status.error) throw new Error('App verification failed. ' + status.error)
-        if (sent && status.phase === 'starting') {
+        const data: unknown = await (await call('runtime-status', 'GET')).json()
+        const { phase, error } = status.parse(data)
+        if (error) throw new Error('App verification failed. ' + error)
+        if (sent && phase === 'starting') {
           unavailableSince ||= Date.now()
           if (Date.now() - unavailableSince > 10000)
             throw new Error('The app container stopped responding.')
         } else unavailableSince = 0
-        if (status.phase === 'waiting' && !sent) {
+        if (phase === 'waiting' && !sent) {
           await call('runtime-init', 'PUT', files)
           sent = true
-        } else if (status.phase === 'ready' && sent) {
-          for (const result of status.results ?? [])
+        } else if (phase === 'ready' && sent) {
+          const { results, route, checks } = ready.parse(data)
+          for (const result of results)
             record?.(result.stage, result.args, result.code, result.output)
           await visit({
-            entry: status.route.slice(1),
+            entry: route.slice(1),
             async request(data) {
-              const reply = await (await call('runtime-request', 'POST', data)).json()
-              if (reply.error) throw new Error(reply.error)
-              return reply
+              const response: unknown = await (await call('runtime-request', 'POST', data)).json()
+              const { error } = status.parse(response)
+              if (error) throw new Error(error)
+              return reply.parse(response)
             },
           })
-          return status.checks
+          return checks
         } else if (!sent && Date.now() > deadline)
           throw new Error('App container did not start within 90 seconds.')
         await sleep(600, undefined, { signal })

@@ -13,9 +13,9 @@ import { attach, connected } from './projects.ts'
 import { approve, connect, localPin } from './git.ts'
 import { verifyReview, approveAll } from './multi.ts'
 import { restoreHistory } from './history.ts'
-import { retainLinks } from './links.ts'
-import { keepRegressions, rememberCheck, regression } from './proof.ts'
-import { startReview, submission, lookup, fail, decide, deliver, sources } from './reviews.ts'
+import { replaceSettings } from './links.ts'
+import { rememberCheck, regression } from './proof.ts'
+import { startReview, submission, lookup, fail, decide, deliver, prepareReview } from './reviews.ts'
 import { decision } from './decision.ts'
 import { progress } from '../src/autopilot.ts'
 import { control, controlAutopilot, pushAutopilot } from './autopilot.ts'
@@ -31,7 +31,7 @@ export class Store {
     mkdirSync(dir, { recursive: true, mode: 0o700 })
     this.file = join(dir, 'state.json')
     this.state = existsSync(this.file)
-      ? JSON.parse(readFileSync(this.file, 'utf8'))
+      ? (JSON.parse(readFileSync(this.file, 'utf8')) as State)
       : { runs: [], projects: [], timeout: 5 }
     const { changed } = restoreHistory(this.state)
     if (changed) {
@@ -49,11 +49,12 @@ export class Store {
   }
   configure(id: string, profile: unknown, base: string, keep?: string[]) {
     const current = this.project(id)
-    if (this.state.runs.some((r) => r.project === id && busy(r)))
-      throw Error('Wait for verification to finish.')
-    const project = retainLinks(current, { ...connect(current.path, profile, base), id })
-    keepRegressions(project, current, keep)
-    this.state.projects[this.state.projects.indexOf(current)] = project
+    const project = replaceSettings(
+      this.state,
+      current,
+      { ...connect(current.path, profile, base), id },
+      keep,
+    )
     this.save()
     return project
   }
@@ -69,10 +70,9 @@ export class Store {
     return connected(this.state, id)
   }
   submit(raw: unknown) {
-    const input = submission.parse(raw)
-    const p = this.project(input.project)
-    const pins = sources(p, input).map(({ repo, source }) => localPin(repo, source))
-    return this.enqueue(startReview(this.state, input, pins))
+    const request = prepareReview(this.state, submission.parse(raw))
+    const pins = request.rows.map(({ repo, source }) => localPin(repo, source))
+    return this.enqueue(startReview(this.state, request, pins))
   }
   autopilot(raw: unknown) {
     const command = control.parse(raw)
@@ -135,7 +135,7 @@ export class Store {
         else approve(p, run)
         run.status = 'approved'
         run.decided = Date.now()
-        if (saved) rememberCheck(this.state, p, saved)
+        if (saved) rememberCheck(p, saved)
       }
     }
     this.save()

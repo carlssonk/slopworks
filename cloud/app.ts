@@ -1,15 +1,12 @@
 import { Hono } from 'hono'
 import { z } from 'zod'
-import type {
-  D1Database,
-  DurableObjectNamespace,
-  R2Bucket,
-  Fetcher,
-} from '@cloudflare/workers-types'
+import type { D1Database, R2Bucket } from '@cloudflare/workers-types'
+import { mediaResponse } from '../server/media.ts'
+import type { SandboxConfig } from './sandbox.ts'
 import { verification } from '../server/evidence-schema.ts'
-import { busy, repoNames, type Run, type Project } from '../src/model.ts'
-import { membership, modify, retainLinks, pinned, combinedDiff } from '../server/links.ts'
-import { connection, inspection, settings } from '../server/contract.ts'
+import { repoNames, type Run, type Project } from '../src/model.ts'
+import { membership, modify, replaceSettings, pinned, combinedDiff } from '../server/links.ts'
+import { connection, inspection, setup, settings } from '../server/contract.ts'
 import { configure, preview } from '../server/profile.ts'
 import { decision } from '../server/decision.ts'
 import {
@@ -19,7 +16,7 @@ import {
   lookup,
   deliver,
   fail,
-  sources,
+  prepareReview,
   errorText,
   recording,
 } from '../server/reviews.ts'
@@ -30,15 +27,28 @@ import { read, due, type Records } from './database.ts'
 import { held, acknowledge } from './hold.ts'
 import { digest, randomToken, authorizedJob, rejected } from './jobs.ts'
 import { remoteHead, remoteStatus } from './links.ts'
-import { bundle, evidence, evidenceKey, type Role, type Job } from './protocol.ts'
+import {
+  bundle,
+  evidence,
+  evidenceKey,
+  type Role,
+  type Job,
+  type Service,
+  type Assignment,
+} from './protocol.ts'
 import type { Source } from './github.ts'
 
 export type Bindings = {
   DEPLOY_ID?: string
-  SANDBOX?: DurableObjectNamespace
+  SANDBOX?: SandboxConfig['SANDBOX']
   DB: D1Database
-  MEDIA: R2Bucket
-  ASSETS: Fetcher
+  MEDIA: Pick<R2Bucket, 'head' | 'put'> & {
+    get(
+      key: string,
+      options?: { range: { offset: number; length: number } },
+    ): Promise<{ body: ReadableStream } | null>
+  }
+  ASSETS: Service
 }
 type User = 'owner' | 'sandbox' | Role
 export type AppEnv = { Bindings: Bindings; Variables: { user: User } }
@@ -116,7 +126,7 @@ export function application({ source, authenticate }: Services) {
     )
       return c.json({ error: 'Same-origin JSON required.' }, 403)
     c.set('user', user)
-    await next()
+    return next()
   })
 
   async function dispatch(
@@ -213,7 +223,7 @@ export function application({ source, authenticate }: Services) {
           )
         : undefined
     const { state, save } = await load(c.env)
-    const next = modify(state, id, input, false, fresh)
+    const next = modify(state, id, input, fresh)
     await save()
     return c.json(next)
   })
@@ -224,16 +234,11 @@ export function application({ source, authenticate }: Services) {
     return c.json({ ok: true })
   })
   app.post('/api/projects/:id/settings', async (c) => {
-    const { profile, base, keep } = settings
-      .extend({ keep: z.array(z.uuid()).max(8).optional() })
-      .parse(await c.req.json())
+    const { profile, base, keep } = settings.parse(await c.req.json())
     const { state, save } = await load(c.env)
     const p = connected(state, c.req.param('id'))
-    if (state.runs.some((r) => r.project === p.id && busy(r)))
-      throw Error('Wait for verification to finish.')
-    const next = retainLinks(p, configure(await source.inspect(p.path), p.id, profile, base))
-    keepRegressions(next, p, keep)
-    state.projects[state.projects.indexOf(p)] = next
+    const updated = configure(await source.inspect(p.path), p.id, profile, base)
+    const next = replaceSettings(state, p, updated, keep)
     await save()
     return c.json(next)
   })
@@ -252,10 +257,7 @@ export function application({ source, authenticate }: Services) {
     )
   })
   app.post('/api/projects/test', async (c) => {
-    const { path, profile, base, keep } = connection
-      .required()
-      .extend({ keep: z.array(z.uuid()).max(8).optional() })
-      .parse(await c.req.json())
+    const { path, profile, base, keep } = setup.parse(await c.req.json())
     const p = configure(await source.inspect(path), crypto.randomUUID(), profile, base)
     const current = await load(c.env)
     keepRegressions(
@@ -299,16 +301,16 @@ export function application({ source, authenticate }: Services) {
   app.post('/api/reviews', async (c) => {
     const input = submission.parse(await c.req.json())
     const current = await load(c.env)
-    const p = connected(current.state, input.project)
+    const request = prepareReview(current.state, input)
     const pins = await Promise.all(
-      sources(p, input).map(async (row) => ({
+      request.rows.map(async (row) => ({
         branch: row.repo.github!.branch,
         base: await source.head(row.repo),
         candidate: row.source ? await source.resolve(row.repo, row.source) : undefined,
       })),
     )
-    const { run, created } = startReview(current.state, input, pins)
-    if (created) await dispatch(c.env, current, p, run, 'build')
+    const { run, created } = startReview(current.state, request, pins)
+    if (created) await dispatch(c.env, current, request.project, run, 'build')
     return c.json({ id: run.id }, 202)
   })
   app.get('/api/runs/:id/head', async (c) => {
@@ -367,7 +369,7 @@ export function application({ source, authenticate }: Services) {
         project: p,
         run,
         runtime: c.env.SANDBOX ? 'container' : 'process',
-      })
+      } satisfies Assignment)
     }
     if (!job.claimed) throw rejected()
     if (step === 'active' && method === 'GET') return c.json({ ok: true })
@@ -393,7 +395,7 @@ export function application({ source, authenticate }: Services) {
           saved ? saved.source + '/checkpoint-' + saved.sha : run.id + '/' + bundle,
         )
         if (!data) throw Error('Missing reviewed bundle.')
-        return c.body(data.body as unknown as ReadableStream)
+        return c.body(data.body)
       }
       if (method !== 'POST') throw rejected()
       if (step === 'applied' && run.repositories) {
@@ -409,7 +411,7 @@ export function application({ source, authenticate }: Services) {
           run.repositories?.some((rev) => rev.candidate && !rev.published)
         )
           throw rejected()
-        if (run.saveRegression) rememberCheck(state, p, run.saveRegression)
+        if (run.saveRegression) rememberCheck(p, run.saveRegression)
         run.status = 'approved'
         run.decided = Date.now()
         remove(state, job)
@@ -481,30 +483,15 @@ export function application({ source, authenticate }: Services) {
       .bind('run:' + id, 'option:' + id)
       .first<string>('value')
     if (!data) return c.notFound()
-    const run: Run = JSON.parse(data)
+    const run = JSON.parse(data) as Run
     if (!run.checks?.length || !evidence(run).includes(file)) return c.notFound()
     const key = evidenceKey(run, file)
     const info = await c.env.MEDIA.head(key)
     if (!info) return c.notFound()
-    const size = info.size
-    const range = c.req.header('Range')
-    let start = 0,
-      end = size - 1
-    if (range) {
-      const m = /^bytes=(\d*)-(\d*)$/.exec(range)
-      if (m) {
-        start = m[1] ? Number(m[1]) : Math.max(0, size - Number(m[2]))
-        if (m[1] && m[2]) end = Math.min(end, Number(m[2]))
-      }
-      if (!m || start > end) return c.body(null, 416, { 'Content-Range': 'bytes */' + size })
-      c.header('Content-Range', `bytes ${start}-${end}/${size}`)
-    }
-    const obj = await c.env.MEDIA.get(key, { range: { offset: start, length: end - start + 1 } })
-    if (!obj || !('body' in obj)) return c.notFound()
-    c.header('Content-Type', file.endsWith('.webm') ? 'video/webm' : 'image/png')
-    c.header('Accept-Ranges', 'bytes')
-    c.header('Content-Length', String(end - start + 1))
-    return c.body(obj.body as unknown as ReadableStream, range ? 206 : 200)
+    return mediaResponse(c, file, info.size, async (offset, end) => {
+      const obj = await c.env.MEDIA.get(key, { range: { offset, length: end - offset + 1 } })
+      return obj?.body
+    })
   })
   app.get('*', async (c) => {
     if (c.get('user') !== 'owner' || c.req.path.startsWith('/api/')) return c.notFound()
@@ -512,10 +499,9 @@ export function application({ source, authenticate }: Services) {
     const home = url.pathname === '/'
     if (home) url.pathname = '/index.html'
     const options = { method: c.req.method, redirect: 'manual' as const }
-    let asset = (await c.env.ASSETS.fetch(url.href, options)) as unknown as Response
+    let asset = await c.env.ASSETS.fetch(url.href, options)
     // Older deployments can still have Cloudflare's automatic /index.html → / redirect.
-    if (home && asset.status === 307)
-      asset = (await c.env.ASSETS.fetch(c.req.url, options)) as unknown as Response
+    if (home && asset.status === 307) asset = await c.env.ASSETS.fetch(c.req.url, options)
     return c.newResponse(asset.body, asset)
   })
   return Object.assign(app, {

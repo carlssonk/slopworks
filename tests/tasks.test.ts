@@ -19,6 +19,16 @@ function fixture(t: TestContext) {
   return { ...f, tasks, start, alerts }
 }
 
+test('a task cannot mark a frame without a review or start Autopilot from feedback', async (t) => {
+  const { start, store, review, branch } = fixture(t)
+  const open = await review(branch())
+  assert.throws(() => start('Mark this', { moment: { device: 'desktop', seconds: 1 } }))
+  assert.throws(() => start('Again', { review: open.id, autopilot: { limit: 1 } }))
+  assert.equal(open.changeRequest, undefined)
+  assert.equal(store.state.tasks?.length ?? 0, 0)
+  assert.equal(store.state.autopilots?.length ?? 0, 0)
+})
+
 test('phone tasks preserve answers and issue reviewable revisions without touching checkout', async (t) => {
   const { start, repo, tasks, store, head, alerts } = fixture(t)
   writeFileSync(join(repo, '.env'), 'PRIVATE')
@@ -147,7 +157,7 @@ test('cancelled revision verification preserves its original review for a retry'
   assert.equal(task.review, original.id)
   tasks.update(task.id, { action: 'retry' })
   await waitTask(task, 'review')
-  assert.equal(store.run(task.review!).parent, original.id)
+  assert.equal(store.run(task.review).parent, original.id)
 })
 test('a linked task changes only its selected writable repository', async (t) => {
   const { p, repository, store, start, head } = fixture(t)
@@ -237,7 +247,7 @@ for (const agent of ['codex', 'claude']) {
       ' Terminal resumes the task after a question and restart, keeping Git history and approval separate',
     async (t) => {
       const { start, repo, tasks, store, head, root, p } = fixture(t)
-      assert.throws(() => start('Denied', { terminal: true }), /Enable Terminal/)
+      assert.throws(() => start('Denied', { terminal: true }), /terminal/)
       store.state.terminalProjects = { [p.id]: p.version! }
       writeFileSync(join(repo, '.env'), 'PRIVATE')
       const base = commit(repo, 'Private files')
@@ -277,7 +287,7 @@ for (const agent of ['codex', 'claude']) {
   )
 }
 
-test('Terminal mode respects project settings, optional limited turns and Autopilot boundaries', async (t) => {
+test('Chats inherit project permissions and respect Autopilot boundaries', async (t) => {
   const { start, p, tasks, store, head } = fixture(t)
   const base = head()
   store.state.terminalProjects = { [p.id]: p.version! }
@@ -289,15 +299,13 @@ test('Terminal mode respects project settings, optional limited turns and Autopi
     store.state.runs.map((r) => r.goal),
     ['Last', 'Another', 'First'],
   )
-  const limited = start('What changed?', { terminal: false })
-  await waitTask(limited, 'answered')
-  assert.equal(store.state.taskSessions?.[limited.id], undefined)
+  assert.throws(() => start('Denied', { terminal: false }), /terminal/)
   const other = start('Ask first')
   await waitTask(other, 'question')
   assert.notEqual(store.state.taskSessions?.[other.id], store.state.taskSessions?.[task.id])
   p.version = crypto.randomUUID()
-  assert.throws(() => tasks.update(other.id, { action: 'reply', text: 'Blue' }), /Enable Terminal/)
-  assert.throws(() => start('Denied', { terminal: true }), /Enable Terminal/)
+  assert.throws(() => tasks.update(other.id, { action: 'reply', text: 'Blue' }), /Allow commands/)
+  assert.throws(() => start('Denied', { terminal: true }), /terminal/)
   const fresh = start('What changed?')
   assert.equal(fresh.terminal, false)
   await waitTask(fresh, 'answered')
@@ -327,4 +335,38 @@ test('Terminal recovers interrupted workspaces without relaunching and drops sto
   await waitTask(interrupted, 'question')
   assert.notEqual(fresh.state.taskSessions![task.id], prior)
   assert.equal(fresh.state.runs.length, 0)
+})
+
+for (const mode of ['focused', 'open-ended']) {
+  for (const text of ['Add menu search', '   ']) {
+    test(mode + ' Autopilot with ' + (text.trim() ? 'a request' : 'agent selection'), async (t) => {
+      const { start, store, p, tasks } = fixture(t)
+      if (mode === 'open-ended') store.state.terminalProjects = { [p.id]: p.version! }
+      const requestId = crypto.randomUUID()
+      const options = { requestId, autopilot: { mode, limit: 2 } }
+      const task = start(text, options)
+      assert.equal(tasks.start({ project: p.id, agent: 'codex', ...options }).id, task.id)
+      await waitTask(task, 'review')
+      const session = store.autopilot({ action: 'status', id: task.autopilot })
+      assert.equal(session.mode, mode)
+      assert.equal(session.goal, text.trim() || 'Clarify the heading')
+      assert.equal(task.title, session.goal)
+      assert.equal(
+        session.selectionReason,
+        text.trim() ? undefined : 'The page title is ambiguous.',
+      )
+      assert.equal(session.reason, 'Change limit reached')
+      assert.deepEqual(
+        store.state.runs.map((r) => r.goal),
+        [mode === 'focused' ? 'Polish this feature' : 'Improve checkout', session.goal],
+      )
+    })
+  }
+}
+
+test('blank requests are reserved for Autopilot and its mode must be recognized', (t) => {
+  const { start, store } = fixture(t)
+  assert.throws(() => start(' '))
+  assert.throws(() => start('First', { autopilot: { mode: 'other', limit: 1 } }))
+  assert.equal(store.state.autopilots?.length ?? 0, 0)
 })

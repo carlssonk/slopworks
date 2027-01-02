@@ -1,8 +1,9 @@
+import { scratch } from './process.ts'
+import { errorMessage } from '../src/errors.ts'
 import { recorder, commandEvidence } from './evidence.ts'
 import { checksLabel, type Verification } from '../src/verification.ts'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { tmpdir } from 'node:os'
 import type { Project, Run, Revision } from '../src/model.ts'
 import type { WebHost } from './providers/browser.ts'
 import { commandResult } from './workspace.ts'
@@ -29,9 +30,12 @@ export function localHead(p: Project, run: Run) {
     pinned(p, run).map(({ repo }) => pin(repo, clean(repo.path))),
   )
 }
-export function childRun(run: Run, rev: Revision): Run {
+export function childRun(run: Run, repo: Project, rev: Revision): Run {
   return {
     ...run,
+    repository: repo.repository,
+    recording: recording(repo),
+    verification: undefined,
     base: rev.base,
     branch: rev.branch,
     candidate: rev.candidate,
@@ -41,9 +45,9 @@ export function childRun(run: Run, rev: Revision): Run {
     refNamespace: 'refs/slopworks/',
   }
 }
-export function preflight(p: Project, run: Run) {
+function preflight(p: Project, run: Run) {
   const rows = pinned(p, run)
-  const status = localHead(p, run)
+  localHead(p, run)
   if (!rows.some((x) => x.rev.candidate) || combinedDiff(run.repositories!) !== run.diff)
     throw Error('The review no longer matches.')
   for (const { repo, rev } of rows) {
@@ -51,19 +55,17 @@ export function preflight(p: Project, run: Run) {
       assertOriginal(repo.path, rev)
       continue
     }
-    const part = childRun(run, rev)
-    part.repository = repo.repository
+    const part = childRun(run, repo, rev)
     reviewHead(repo, part)
     validateRelease(repo, part)
   }
-  return { rows, applied: status.applied }
+  return rows
 }
 export function approveAll(p: Project, run: Run, save: () => void) {
-  const { rows } = preflight(p, run)
-  for (const { repo, rev } of rows)
+  for (const { repo, rev } of preflight(p, run))
     if (rev.candidate) {
       try {
-        approve(repo, { ...childRun(run, rev), repository: repo.repository })
+        approve(repo, childRun(run, repo, rev))
         rev.published = true
         save()
       } catch (e) {
@@ -71,7 +73,7 @@ export function approveAll(p: Project, run: Run, save: () => void) {
           'Publication stopped at ' +
           rev.key +
           '. Check the branches and retry approval. ' +
-          (e as Error).message
+          errorMessage(e)
         save()
         throw Error(run.error)
       }
@@ -86,25 +88,22 @@ async function integrated(
   report: Verification,
 ) {
   if (!p.integration) return
-  const root = mkdtempSync(join(realpathSync(tmpdir()), 'slopworks-combined-'))
-  try {
-    for (const { repo, rev } of rows) {
-      const dir = join(root, rev.key)
-      mkdirSync(dir)
-      await snapshot(repo, (after && rev.candidate) || rev.base, dir, signal)
-    }
-    const { code, output } = await commandResult(root, p.integration, signal)
-    commandEvidence(
-      p.integration,
-      code,
-      output,
-      recorder(report, after ? 'after' : 'before'),
-      'Integration check',
-    )
-    return code
-  } finally {
-    rmSync(root, { recursive: true, force: true })
+  using temp = scratch('slopworks-combined')
+  const root = temp.path
+  for (const { repo, rev } of rows) {
+    const dir = join(root, rev.key)
+    mkdirSync(dir)
+    await snapshot(repo, (after && rev.candidate) || rev.base, dir, signal)
   }
+  const { code, output } = await commandResult(root, p.integration, signal)
+  commandEvidence(
+    p.integration,
+    code,
+    output,
+    recorder(report, after ? 'after' : 'before'),
+    'Integration check',
+  )
+  return code
 }
 
 // Verification is identical for local and hosted imports. A host supplies
@@ -123,7 +122,7 @@ export async function verifyReview(
     for (const { repo, rev } of rows) {
       validateProject(repo, rev.base)
       if (!rev.candidate) continue
-      const part = { ...childRun(run, rev), repository: repo.repository }
+      const part = childRun(run, repo, rev)
       pinCandidate(repo, part)
       rev.diff = part.diff
       rev.commitCount = part.commitCount
@@ -154,11 +153,7 @@ export async function verifyReview(
   for (const row of changed) {
     const { repo, rev } = row
     const main = row === primary
-    const part = {
-      ...childRun(run, rev),
-      verification: undefined as Verification | undefined,
-      recording: recording(repo),
-    }
+    const part = childRun(run, repo, rev)
     await inspect(
       { ...repo, integration: p.integration },
       part,
@@ -198,7 +193,7 @@ export async function verifyReview(
 
       recorder(report, 'after')('Slopworks', 'Combined · ' + checksLabel, {
         status: 'failed',
-        detail: (e as Error).message.slice(-1200),
+        detail: errorMessage(e).slice(-1200),
       })
       summary.push('Integration check did not pass')
     }

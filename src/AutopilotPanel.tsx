@@ -4,7 +4,7 @@ import { Button } from './components/ui/button'
 import { Input } from './components/ui/input'
 import { CopyMessage } from './Handoff'
 import { Modal, labels } from './shared'
-import type { State } from './model'
+import { autopilotModes, type State } from './model'
 import type { Progress } from './autopilot'
 import './autopilot.css'
 
@@ -29,6 +29,7 @@ function timing(p: Progress) {
 }
 
 function activity(p: Progress) {
+  if (p.phase === 'choose') return 'Choosing the first task'
   return (
     p.reason ??
     (p.phase === 'recommend'
@@ -77,7 +78,8 @@ export function PilotBar({
   )
 }
 
-export function usePilotLimits() {
+export function usePilotSettings() {
+  const [mode, setMode] = useState<(typeof autopilotModes)[number]>('focused')
   const [limit, setLimit] = useState('3')
   const [time, setTime] = useState('none')
   const [date, setDate] = useState('')
@@ -88,6 +90,25 @@ export function usePilotLimits() {
   const allowed = continuous || (validCount && validTime && (!!limit || time !== 'none'))
   const fields = (
     <div className="pilot-limits">
+      <fieldset className="pilot-modes">
+        <legend>Autopilot mode</legend>
+        {autopilotModes.map((value) => (
+          <label key={value}>
+            <input
+              type="radio"
+              name="autopilot-mode"
+              checked={mode === value}
+              onChange={() => setMode(value)}
+            />
+            {value === 'focused' ? 'Focused' : 'Open-ended'}
+          </label>
+        ))}
+      </fieldset>
+      <p>
+        {mode === 'focused'
+          ? 'Keep improving the same feature after the first task.'
+          : 'After the first task, look for improvements across the project.'}
+      </p>
       {!continuous && (
         <>
           <div className="pilot-fields">
@@ -151,8 +172,9 @@ export function usePilotLimits() {
   )
   const values = () =>
     continuous
-      ? { continuous: true }
+      ? { mode, continuous: true }
       : {
+          mode,
           limit: limit ? Number(limit) : undefined,
           until:
             time === 'date'
@@ -161,13 +183,15 @@ export function usePilotLimits() {
                 ? undefined
                 : Date.now() + Number(time) * 60000,
         }
-  return { fields, values, allowed, limit, time, validTime, until, continuous }
+  return { mode, fields, values, allowed, limit, time, validTime, until, continuous }
 }
 
 function Setup({ project }: { project?: string }) {
-  const { fields, allowed, limit, time, validTime, until, continuous } = usePilotLimits()
+  const [request, setRequest] = useState('')
+  const { mode, fields, allowed, limit, time, validTime, until, continuous } = usePilotSettings()
   const port = location.port
   const options = [
+    '--mode ' + mode,
     project && '--project ' + project,
     port && port !== '4317' && '--port ' + port,
     continuous && '--continuous',
@@ -181,26 +205,44 @@ function Setup({ project }: { project?: string }) {
   ]
     .filter(Boolean)
     .join(' ')
-  const command = 'slopworks autopilot start "FIRST TASK" ' + options
+  const goal = request.trim()
+  const command =
+    'slopworks autopilot start ' +
+    options +
+    (goal ? " -- '" + goal.replaceAll("'", "'\\''") + "'" : '')
   const message = [
-    'Use Slopworks Autopilot for my request. Work on a separate branch or worktree. Replace FIRST TASK with a short description of the requested feature and run',
+    'Use Slopworks Autopilot in a separate worktree. ' +
+      (mode === 'focused'
+        ? 'Keep all follow-ups within the first feature.'
+        : 'After the first task, consider improvements across the project.'),
+    goal
+      ? 'Start with my initial request.'
+      : 'If I supply an initial request alongside these instructions, append it as one quoted argument. Otherwise choose the first task yourself and explain why.',
     command,
-    'Follow the returned next step. Commit each change and submit it for review. After verification, recommend up to three useful follow-ups in priority order, build the top pick and repeat until stopped. Check status before each task. Leave approval and release to me. Return review links, warnings and the stop reason.',
+    'Follow the returned next step. Commit each change and submit it for review. After verification, recommend up to three useful follow-ups in priority order, build the top pick and repeat until stopped. Check status before each task and before committing. Leave approval and release to me. Return review links, warnings and the stop reason.',
   ].join('\n\n')
   return (
     <>
-      <p>
-        Give your coding agent one feature request. After each verified change it recommends
-        follow-ups and builds its top pick. You review each change in order.
-      </p>
+      <div className="pilot-limits">
+        <label>
+          Initial request (optional)
+          <Input
+            value={request}
+            maxLength={512}
+            placeholder="What should Autopilot work on first?"
+            onChange={(e) => setRequest(e.target.value)}
+          />
+        </label>
+        <p>Leave blank to let your agent choose the first task.</p>
+      </div>
       {fields}
       {allowed && (
         <>
           <div className="pilot-prompt">
             <strong>Start in your coding agent</strong>
             <p>
-              Paste these instructions alongside your feature request. Keep the agent and Slopworks
-              running.
+              Paste into your coding agent. Keep the agent and Slopworks running. You review each
+              change in order.
             </p>
             <details>
               <summary>Preview instructions</summary>
@@ -243,7 +285,11 @@ export function AutopilotPanel({
       {p ? (
         <>
           <div className="pilot-status">
-            <strong>{p.goal}</strong>
+            <strong>
+              {p.mode === 'focused' ? 'Focused' : 'Open-ended'}
+              {p.goal && ' · ' + p.goal}
+            </strong>
+            {p.selectionReason && <p>{p.selectionReason}</p>}
             <p>{[count(p), p.reason ?? timing(p)].filter(Boolean).join(' · ')}</p>
             {p.limit && (
               <progress aria-label="Verified changes" max={p.limit} value={p.completed} />

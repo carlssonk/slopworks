@@ -1,14 +1,13 @@
 import { keepRegressions } from './proof.ts'
 import { readScenes } from './scenes.ts'
-import { hasMedia, hasVideo } from '../src/verification.ts'
+import { captures, mediaResponse, reviewFiles } from './media.ts'
 import { z } from 'zod'
 import { membership, modify } from './links.ts'
 import { localHead } from './multi.ts'
-import { connect as connectRepository } from './git.ts'
-import { Hono } from 'hono'
+import { Hono, type Context } from 'hono'
 import { getCookie, setCookie } from 'hono/cookie'
 import { bodyLimit } from 'hono/body-limit'
-import { Phone, cookieName, cookieOptions } from './phone.ts'
+import { Phone, cookieName, cookieOptions, phoneCommand } from './phone.ts'
 import { phoneAsset, phoneOperation } from './phone-routes.ts'
 import type { Tasks } from './tasks.ts'
 import { serveStatic } from '@hono/node-server/serve-static'
@@ -17,20 +16,20 @@ import { Readable } from 'node:stream'
 import { join } from 'node:path'
 import { Store } from './store.ts'
 import { errorText, reviewSummary, submissionProject } from './reviews.ts'
-import { inspect, clean, localBranches } from './git.ts'
+import { connect, inspect, clean, localBranches } from './git.ts'
 import { rehearseProject } from './verify.ts'
-import { connection, inspection, settings } from './contract.ts'
+import { connection, inspection, setup, settings } from './contract.ts'
 import { preview } from './profile.ts'
 import { projectLists, disconnect } from './projects.ts'
-import { viewsFor, repoNames, taskBusy, type View } from '../src/model.ts'
+import { projectVersion, repoNames, taskBusy } from '../src/model.ts'
 
 type LocalServices = { phone?: Phone; tasks?: Tasks; remote?: boolean }
-type Device = NonNullable<ReturnType<Phone['device']>>
+type LocalEnv = { Variables: { device: NonNullable<ReturnType<Phone['device']>> } }
 
 export function api(store: Store, port: number, services: LocalServices = {}) {
   const { phone, tasks, remote } = services
-  const app = new Hono<{ Variables: { device: Device } }>()
-  app.use('*', async (c, next) => {
+  const app = new Hono<LocalEnv>()
+  app.use('*', async (c: Context<LocalEnv>, next) => {
     const host = c.req.header('host')
     if (
       remote
@@ -76,7 +75,7 @@ export function api(store: Store, port: number, services: LocalServices = {}) {
         return c.json({ error: 'Use the Mac to manage Slopworks.' }, 403)
       c.set('device', device)
     }
-    await next()
+    return next()
   })
   app.use(
     '/api/*',
@@ -103,22 +102,15 @@ export function api(store: Store, port: number, services: LocalServices = {}) {
   if (phone && !remote) {
     app.get('/api/phone', (c) => c.json(phone.status()))
     app.post('/api/phone', async (c) => {
-      const command = z
-        .discriminatedUnion('action', [
-          z.strictObject({ action: z.literal('pair') }),
-          z.strictObject({ action: z.literal('enable') }),
-          z.strictObject({ action: z.literal('disable') }),
-          z.strictObject({ action: z.literal('revoke'), id: z.uuid() }),
-        ])
-        .parse(await c.req.json())
+      const command = phoneCommand.parse(await c.req.json())
       if (command.action === 'pair' || command.action === 'enable') {
         if (command.action !== (phone.signIn ? 'enable' : 'pair'))
           return c.json({ error: 'Check the sign-in method in Settings.' }, 400)
         await phone.start(api(store, port, { ...services, remote: true }).fetch)
         return c.json(phone.signIn ? phone.status() : await phone.issue())
       }
-      if (command.action === 'disable') phone.disable()
-      else phone.revoke(command.id)
+      if (command.action === 'revoke') phone.revoke(command.id)
+      else phone.disable()
       return c.json(phone.status())
     })
   }
@@ -169,7 +161,7 @@ export function api(store: Store, port: number, services: LocalServices = {}) {
       store.state.tasks?.some((t) => t.project === c.req.param('id') && taskBusy(t))
     )
       return c.json({ error: 'Stop the active task before changing this project.' }, 409)
-    await next()
+    return next()
   })
   if (tasks && !remote) {
     app.post('/api/projects/:id/terminal', async (c) => {
@@ -180,7 +172,7 @@ export function api(store: Store, port: number, services: LocalServices = {}) {
         })
         .parse(await c.req.json())
       const p = store.project(c.req.param('id'))
-      if (version !== (p.version ?? p.id)) throw Error('Project settings changed. Reopen setup.')
+      if (version !== projectVersion(p)) throw Error('Project settings changed. Reopen setup.')
       if (enabled) (store.state.terminalProjects ??= {})[p.id] = version
       else delete store.state.terminalProjects?.[p.id]
       store.save()
@@ -192,11 +184,8 @@ export function api(store: Store, port: number, services: LocalServices = {}) {
     return c.json(preview(inspect(path, entry)))
   })
   app.post('/api/projects/test', async (c) => {
-    const { path, profile, base, keep } = connection
-      .required()
-      .extend({ keep: z.array(z.uuid()).max(8).optional() })
-      .parse(await c.req.json())
-    const p = connectRepository(path, profile, base)
+    const { path, profile, base, keep } = setup.parse(await c.req.json())
+    const p = connect(path, profile, base)
     keepRegressions(
       p,
       store.state.projects.find((r) => r.path === p.path && !r.disconnected),
@@ -222,8 +211,8 @@ export function api(store: Store, port: number, services: LocalServices = {}) {
     const input = membership.parse(await c.req.json())
     const id = c.req.param('id')
     const fresh =
-      input.action === 'save' ? connectRepository(input.path, input.profile, input.base) : undefined
-    const project = modify(store.state, id, input, false, fresh)
+      input.action === 'save' ? connect(input.path, input.profile, input.base) : undefined
+    const project = modify(store.state, id, input, fresh)
     store.save()
     return c.json(project)
   })
@@ -233,9 +222,7 @@ export function api(store: Store, port: number, services: LocalServices = {}) {
     return c.json({ ok: true })
   })
   app.post('/api/projects/:id/settings', async (c) => {
-    const { profile, base, keep } = settings
-      .extend({ keep: z.array(z.string().uuid()).max(8).optional() })
-      .parse(await c.req.json())
+    const { profile, base, keep } = settings.parse(await c.req.json())
     return c.json(store.configure(c.req.param('id'), profile, base, keep))
   })
   app.get('/api/projects', (c) => c.json(projectLists(store.state).projects.map(submissionProject)))
@@ -280,47 +267,19 @@ export function api(store: Store, port: number, services: LocalServices = {}) {
       )
     }
     const run = store.run(id)
-    const match = /^(desktop|mobile|terminal|host|guest)-(before|after)\.(png|webm)$/.exec(file)
-    const scene = /^scene-([a-z0-9-]+)-(before|after)\.(png|webm)$/.exec(file)
-    if (scene) {
-      if (
-        !readScenes(store.dir, run).some(
-          (s) => s.id === scene[1] && (scene[3] === 'png' || s.video),
-        )
-      )
-        return c.notFound()
-    } else if (
-      !match ||
-      !run.checks?.length ||
-      !hasMedia(run) ||
-      !viewsFor(run.recording?.kind).includes(match[1] as View) ||
-      (match[3] === 'webm' && !hasVideo(run))
-    )
-      return c.notFound()
+    const files = file.startsWith('scene-')
+      ? readScenes(store.dir, run).flatMap((s) => captures('scene-' + s.id, s.video))
+      : reviewFiles(run)
+    if (!run.checks?.length || !files.includes(file)) return c.notFound()
     const path = join(store.dir, run.id, file)
     const size = statSync(path, { throwIfNoEntry: false })?.size
     if (!size) return c.notFound()
-    c.header('Content-Type', file.endsWith('.webm') ? 'video/webm' : 'image/png')
-    c.header('Accept-Ranges', 'bytes')
-    let start = 0,
-      end = size - 1
-    const range = c.req.header('range')
-    if (range) {
-      const parts = /^bytes=(\d*)-(\d*)$/.exec(range)
-      if (parts) {
-        start = parts[1] ? Number(parts[1]) : Math.max(0, size - Number(parts[2]))
-        if (parts[1] && parts[2]) end = Math.min(end, Number(parts[2]))
-      }
-      if (!parts || start > end) {
-        c.header('Content-Range', 'bytes */' + size)
-        return c.body(null, 416)
-      }
-      c.header('Content-Range', `bytes ${start}-${end}/${size}`)
-    }
-    c.header('Content-Length', String(end - start + 1))
-    return c.body(
-      Readable.toWeb(createReadStream(path, { start, end })) as ReadableStream<Uint8Array>,
-      range ? 206 : 200,
+    return mediaResponse(
+      c,
+      file,
+      size,
+      (start, end) =>
+        Readable.toWeb(createReadStream(path, { start, end })) as ReadableStream<Uint8Array>,
     )
   })
   app.use('/*', serveStatic({ root: './dist' }))

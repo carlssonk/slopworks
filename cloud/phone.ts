@@ -1,7 +1,7 @@
 import { ownerSession, type OwnerAccess } from './access.ts'
 import { phoneAsset, phoneOperation } from '../server/phone-routes.ts'
 
-type Service = { fetch(input: string, init: RequestInit): Promise<Response> }
+import type { Service } from './protocol.ts'
 type Env = OwnerAccess & { SLOPWORKS_URL: string; MAC: Service; ASSETS: Service }
 
 function reply(response: Response) {

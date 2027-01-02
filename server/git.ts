@@ -1,10 +1,9 @@
+import { scratch } from './process.ts'
 import { reviewable, shareable, writable } from './repository.ts'
 import { isUtf8 } from 'node:buffer'
 import { execFileSync, spawn } from 'node:child_process'
 import {
   closeSync,
-  mkdtempSync,
-  rmSync,
   openSync,
   statfsSync,
   existsSync,
@@ -91,7 +90,7 @@ function inProgress(path: string, op: string) {
 export function blob(path: string, sha: string, file: string) {
   return command(path, ['cat-file', 'blob', sha + ':' + file])
 }
-export function tree(path: string, sha: string) {
+function tree(path: string, sha: string) {
   return command(path, ['ls-tree', '-rlz', sha])
     .toString()
     .split('\0')
@@ -316,7 +315,8 @@ export async function snapshot(
       signal.throwIfAborted()
       if (!chunk.length) {
         const next = await chunks.next()
-        if (next.done) throw Error('Git ended before the snapshot was complete.')
+        if (next.done || !Buffer.isBuffer(next.value))
+          throw Error('Git ended before the snapshot was complete.')
         chunk = next.value
       }
       const n = Math.min(chunk.length, length - offset)
@@ -473,46 +473,43 @@ export function commitSnapshot(
   author: string,
   edits: Map<string, Buffer | null>,
 ) {
-  const root = mkdtempSync(join(tmpdir(), 'slopworks-index-'))
-  try {
-    const env = {
-      GIT_INDEX_FILE: join(root, 'index'),
-      GIT_AUTHOR_NAME: author,
-      GIT_COMMITTER_NAME: author,
-      GIT_AUTHOR_EMAIL: 'agent@slopworks.local',
-      GIT_COMMITTER_EMAIL: 'agent@slopworks.local',
-    }
-    const run = (args: string[], input?: string | Buffer) =>
-      command(p.path, args, input, env).toString().trim()
-    const modes = new Map(
-      command(p.path, ['ls-tree', '-rz', base])
-        .toString()
-        .split('\0')
-        .map((row) => [row.slice(row.indexOf('\t') + 1), row.slice(0, 6)]),
-    )
-    const rows: string[] = []
-    for (const [file, content] of edits) {
-      const mode = modes.get(file)
-      if (
-        !writable(p, file) ||
-        (mode && !['100644', '100755'].includes(mode)) ||
-        (!p.repository && (!p.editable.includes(file) || !mode || !content)) ||
-        (!content && (!mode || file === p.entry))
-      )
-        throw Error('Outside the project’s editing scope: ' + file)
-      if (content && (content.includes(0) || !isUtf8(content)))
-        throw Error('Expected a UTF-8 text file: ' + file)
-      const id = content
-        ? run(['hash-object', '-w', '--no-filters', '--stdin'], content)
-        : '0'.repeat(40)
-      rows.push((content ? (mode ?? '100644') : '0') + ' ' + id + '\t' + file + '\0')
-    }
-    run(['read-tree', base])
-    run(['update-index', '-z', '--index-info'], rows.join(''))
-    const tree = run(['write-tree'])
-    if (tree === run(['rev-parse', base + '^{tree}'])) throw Error('The agent returned no changes.')
-    return run(['commit-tree', tree, '-p', base, '-m', title])
-  } finally {
-    rmSync(root, { recursive: true, force: true })
+  using temp = scratch('slopworks-index')
+  const root = temp.path
+  const env = {
+    GIT_INDEX_FILE: join(root, 'index'),
+    GIT_AUTHOR_NAME: author,
+    GIT_COMMITTER_NAME: author,
+    GIT_AUTHOR_EMAIL: 'agent@slopworks.local',
+    GIT_COMMITTER_EMAIL: 'agent@slopworks.local',
   }
+  const run = (args: string[], input?: string | Buffer) =>
+    command(p.path, args, input, env).toString().trim()
+  const modes = new Map(
+    command(p.path, ['ls-tree', '-rz', base])
+      .toString()
+      .split('\0')
+      .map((row) => [row.slice(row.indexOf('\t') + 1), row.slice(0, 6)]),
+  )
+  const rows: string[] = []
+  for (const [file, content] of edits) {
+    const mode = modes.get(file)
+    if (
+      !writable(p, file) ||
+      (mode && !['100644', '100755'].includes(mode)) ||
+      (!p.repository && (!p.editable.includes(file) || !mode || !content)) ||
+      (!content && (!mode || file === p.entry))
+    )
+      throw Error('Outside the project’s editing scope: ' + file)
+    if (content && (content.includes(0) || !isUtf8(content)))
+      throw Error('Expected a UTF-8 text file: ' + file)
+    const id = content
+      ? run(['hash-object', '-w', '--no-filters', '--stdin'], content)
+      : '0'.repeat(40)
+    rows.push((content ? (mode ?? '100644') : '0') + ' ' + id + '\t' + file + '\0')
+  }
+  run(['read-tree', base])
+  run(['update-index', '-z', '--index-info'], rows.join(''))
+  const tree = run(['write-tree'])
+  if (tree === run(['rev-parse', base + '^{tree}'])) throw Error('The agent returned no changes.')
+  return run(['commit-tree', tree, '-p', base, '-m', title])
 }

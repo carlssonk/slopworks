@@ -1,13 +1,13 @@
-import type {
-  DurableObjectNamespace,
-  DurableObjectState,
-  Fetcher,
-  ReadableStream as WorkerStream,
-} from '@cloudflare/workers-types'
-import type { Job } from './protocol.ts'
+import type { Container, DurableObjectState, Fetcher } from '@cloudflare/workers-types'
+import type { Job, Service } from './protocol.ts'
+
+type Context = Pick<DurableObjectState, 'storage' | 'blockConcurrencyWhile'> & {
+  exports: { PublicPackages: Fetcher }
+  container?: Omit<Container, 'getTcpPort'> & { getTcpPort(port: number): Service }
+}
 
 export type SandboxConfig = {
-  SANDBOX?: DurableObjectNamespace
+  SANDBOX?: { getByName(name: string): Service }
   SLOPWORKS_URL?: string
   ACCESS_CLIENT_ID?: string
   ACCESS_CLIENT_SECRET?: string
@@ -37,7 +37,7 @@ export function jobEnvironment(env: SandboxConfig, job: Job, secret: string, pro
 // Only the Worker can reach this binding. A unique Durable Object owns one
 // short-lived container, whose entrypoint exits as soon as the job finishes.
 export class JobSandbox {
-  constructor(private ctx: DurableObjectState) {
+  constructor(private ctx: Context) {
     // Runner callbacks go to the Worker, so this object can go idle mid-job.
     // Cloudflare resets the inactivity timeout when it recreates the object.
     if (ctx.container?.running)
@@ -63,8 +63,7 @@ export class JobSandbox {
       const { deadline, config } = (await req.json()) as { deadline: number; config: object }
       await this.ctx.storage.setAlarm(deadline)
       // No project token, callback credentials, Git remote or general Internet.
-      const handlers = this.ctx.exports as unknown as { PublicPackages: Fetcher }
-      await container.interceptOutboundHttps('registry.npmjs.org', handlers.PublicPackages)
+      await container.interceptOutboundHttps('registry.npmjs.org', this.ctx.exports.PublicPackages)
       container.start({
         image: container.images.job,
         instance: 'standard-2',
@@ -81,12 +80,11 @@ export class JobSandbox {
     if (['/runtime/status', '/runtime/init', '/runtime/request'].includes(path)) {
       if (!container.running) return new Response(null, { status: 503 })
       try {
-        const response = await container.getTcpPort(8080).fetch('http://runtime' + path, {
+        return await container.getTcpPort(8080).fetch('http://runtime' + path, {
           method: req.method,
-          body: req.body as unknown as WorkerStream | null,
+          body: req.body,
           redirect: 'manual',
         })
-        return response as unknown as Response
       } catch {
         return new Response(null, { status: 503 })
       }

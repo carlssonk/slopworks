@@ -14,25 +14,18 @@ export function connected(state: State, id: string) {
   return project
 }
 
-export function attach(state: State, project: Project) {
-  if (
-    state.projects.some(
-      (p) =>
-        !p.disconnected &&
-        repositories(p).some((r) =>
-          project.github
-            ? r.path.toLowerCase() === project.path.toLowerCase()
-            : r.path === project.path,
-        ),
-    )
-  )
+export function ensureAvailable(state: State, repo: Project) {
+  const match = (r: Project) =>
+    repo.github ? r.path.toLowerCase() === repo.path.toLowerCase() : r.path === repo.path
+  if (state.projects.some((p) => !p.disconnected && repositories(p).some(match)))
     throw Error('Already connected.')
-  const previous = state.projects.find((p) =>
-    project.github ? p.path.toLowerCase() === project.path.toLowerCase() : p.path === project.path,
-  )
+  return state.projects.find(match)
+}
+
+export function attach(state: State, project: Project) {
+  const previous = ensureAvailable(state, project)
   if (!previous) state.projects.push(project)
   else {
-    if (!previous.disconnected) throw new Error('Already connected.')
     project.id = previous.id
     if (previous.linked?.length) throw Error('Remove linked repositories before disconnecting.')
     state.projects[state.projects.indexOf(previous)] = project

@@ -1,24 +1,12 @@
+import { errorMessage } from './errors'
+import type { PhoneCommand, PhoneState } from '../server/phone'
 import { useEffect, useState } from 'react'
 import { Bell, ChevronRight, LogOut, Smartphone, QrCode, Mail, Laptop, X } from 'lucide-react'
-import { request } from './request'
+import { request, useAction } from './request'
 import { Button } from './components/ui/button'
 import { Input } from './components/ui/input'
 import { Brand, Modal } from './shared'
 import './phone.css'
-
-type PhoneState = {
-  available: boolean
-  origin?: string
-  fixed?: string
-  signIn?: string
-  resume?: boolean
-  tunnelError?: string
-  port?: number
-  pairingExpires?: number
-  code?: string
-  qr?: string
-  devices: { id: string; name: string; expires: number; notifications: boolean }[]
-}
 
 const scanned = /^#pair=([A-Fa-f0-9]{20})$/.exec(location.hash)?.[1]
 if (scanned) history.replaceState(null, '', location.pathname)
@@ -72,16 +60,14 @@ export function PairPhone() {
   const [name, setName] = useState(
     /iPhone|iPad|Android/.exec(navigator.userAgent)?.[0] ?? 'My phone',
   )
-  const [error, setError] = useState('')
-  const [busy, setBusy] = useState(false)
+  const { busy, error, perform } = useAction()
   return (
     <main className="pair-page">
       <form
         className="card"
-        onSubmit={async (e) => {
+        onSubmit={(e) => {
           e.preventDefault()
-          setBusy(true)
-          try {
+          void perform(async () => {
             await request('phone/pair', { code, name })
             try {
               sessionStorage.setItem('slopworks.paired', 'yes')
@@ -89,10 +75,7 @@ export function PairPhone() {
               /* optional welcome panel */
             }
             location.reload()
-          } catch (e) {
-            setError((e as Error).message)
-            setBusy(false)
-          }
+          })
         }}
       >
         <Brand />
@@ -169,8 +152,7 @@ export function PhoneLink({ onClick }: { onClick: () => void }) {
 
 export function PhoneSettings({ close }: { close: () => void }) {
   const [state, set] = useState<PhoneState>()
-  const [error, setError] = useState('')
-  const [busy, working] = useState(false)
+  const { busy, error, perform, setError } = useAction()
   const [now, tick] = useState(Date.now)
   useEffect(() => {
     let live = true
@@ -182,7 +164,7 @@ export function PhoneSettings({ close }: { close: () => void }) {
             old?.code && data.pairingExpires === old.pairingExpires ? { ...old, ...data } : data,
           )
       } catch (e) {
-        if (live) setError((e as Error).message)
+        if (live) setError(errorMessage(e))
       }
     }
     void refresh()
@@ -194,16 +176,8 @@ export function PhoneSettings({ close }: { close: () => void }) {
       clearInterval(timer)
     }
   }, [])
-  async function manage(action: string, id?: string) {
-    working(true)
-    setError('')
-    try {
-      set(await request('phone', { action, id }))
-    } catch (e) {
-      setError((e as Error).message)
-    } finally {
-      working(false)
-    }
+  function manage(command: PhoneCommand) {
+    return perform(async () => set(await request<PhoneState>('phone', command)))
   }
   const time = Math.min(300, Math.max(0, Math.ceil(((state?.pairingExpires ?? 0) - now) / 1000)))
   return (
@@ -324,7 +298,7 @@ export function PhoneSettings({ close }: { close: () => void }) {
                     size="sm"
                     variant="outline"
                     disabled={busy}
-                    onClick={() => manage('revoke', d.id)}
+                    onClick={() => manage({ action: 'revoke', id: d.id })}
                   >
                     <X /> {state.signIn ? 'End session' : 'Revoke'}
                   </Button>
@@ -334,18 +308,28 @@ export function PhoneSettings({ close }: { close: () => void }) {
           )}
           <div className="end wrap">
             {(state.origin || state.resume) && (
-              <Button disabled={busy} variant="outline" onClick={() => manage('disable')}>
+              <Button
+                disabled={busy}
+                variant="outline"
+                onClick={() => manage({ action: 'disable' })}
+              >
                 Turn off access
               </Button>
             )}
             {state.signIn ? (
               !state.origin && (
-                <Button disabled={busy || !state.available} onClick={() => manage('enable')}>
+                <Button
+                  disabled={busy || !state.available}
+                  onClick={() => manage({ action: 'enable' })}
+                >
                   <Mail /> {busy ? 'Connecting…' : 'Enable email sign-in'}
                 </Button>
               )
             ) : (
-              <Button disabled={busy || !state.available} onClick={() => manage('pair')}>
+              <Button
+                disabled={busy || !state.available}
+                onClick={() => manage({ action: 'pair' })}
+              >
                 <QrCode />
                 {busy
                   ? 'Connecting…'
@@ -366,8 +350,7 @@ export function PhoneSettings({ close }: { close: () => void }) {
 export function PhonePreferences({ email }: { email?: boolean }) {
   const [key, setKey] = useState('')
   const [enabled, setEnabled] = useState(false)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
+  const { busy, error, setError, perform } = useAction()
   const install =
     (/iPhone|iPad/.test(navigator.userAgent) ||
       (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) &&
@@ -376,7 +359,7 @@ export function PhonePreferences({ email }: { email?: boolean }) {
     !install && 'Notification' in window && 'serviceWorker' in navigator && 'PushManager' in window
   useEffect(() => {
     if (!supported) return
-    void request('phone/notifications')
+    void request<{ key: string; enabled: boolean }>('phone/notifications')
       .then(async (data) => {
         await navigator.serviceWorker.register('./sw.js')
         const registration = await navigator.serviceWorker.ready
@@ -387,43 +370,35 @@ export function PhonePreferences({ email }: { email?: boolean }) {
       .catch(() => setError('Could not set up notifications. Check your connection.'))
   }, [supported])
   async function toggle() {
-    setBusy(true)
-    setError('')
-    try {
-      if (!enabled && (await Notification.requestPermission()) !== 'granted')
-        throw Error('Allow notifications for Slopworks in device settings.')
-      const registration = await navigator.serviceWorker.ready
-      const old = await registration.pushManager.getSubscription()
-      if (enabled) {
-        await request('phone/notifications', { subscription: null })
-        await old?.unsubscribe()
-      } else {
-        // Re-pairing at a stable address can rotate the server's key.
-        const applicationServerKey = Uint8Array.from(
-          atob(key.replace(/-/g, '+').replace(/_/g, '/')),
-          (c) => c.charCodeAt(0),
-        )
-        const existing = old?.options.applicationServerKey
-        const current = existing && new Uint8Array(existing)
-        const reuse =
-          current?.length === applicationServerKey.length &&
-          current.every((b, i) => b === applicationServerKey[i])
-        if (old && !reuse) await old.unsubscribe()
-        const sub =
-          old && reuse
-            ? old
-            : await registration.pushManager.subscribe({
-                applicationServerKey,
-                userVisibleOnly: true,
-              })
-        await request('phone/notifications', { subscription: sub.toJSON() })
-      }
-      setEnabled(!enabled)
-    } catch (e) {
-      setError((e as Error).message)
-    } finally {
-      setBusy(false)
+    if (!enabled && (await Notification.requestPermission()) !== 'granted')
+      throw Error('Allow notifications for Slopworks in device settings.')
+    const registration = await navigator.serviceWorker.ready
+    const old = await registration.pushManager.getSubscription()
+    if (enabled) {
+      await request('phone/notifications', { subscription: null })
+      await old?.unsubscribe()
+    } else {
+      // Re-pairing at a stable address can rotate the server's key.
+      const applicationServerKey = Uint8Array.from(
+        atob(key.replace(/-/g, '+').replace(/_/g, '/')),
+        (c) => c.charCodeAt(0),
+      )
+      const existing = old?.options.applicationServerKey
+      const current = existing && new Uint8Array(existing)
+      const reuse =
+        current?.length === applicationServerKey.length &&
+        current.every((b, i) => b === applicationServerKey[i])
+      if (old && !reuse) await old.unsubscribe()
+      const sub =
+        old && reuse
+          ? old
+          : await registration.pushManager.subscribe({
+              applicationServerKey,
+              userVisibleOnly: true,
+            })
+      await request('phone/notifications', { subscription: sub.toJSON() })
     }
+    setEnabled(!enabled)
   }
   return (
     <>
@@ -445,7 +420,7 @@ export function PhonePreferences({ email }: { email?: boolean }) {
           <Button
             variant={enabled ? 'outline' : 'default'}
             disabled={!key || busy}
-            onClick={toggle}
+            onClick={() => perform(toggle)}
           >
             {enabled ? 'Turn off notifications' : 'Enable notifications'}
           </Button>
@@ -463,18 +438,16 @@ export function PhonePreferences({ email }: { email?: boolean }) {
       <Button
         variant="outline"
         disabled={busy}
-        onClick={async () => {
-          setBusy(true)
-          try {
-            await request('phone/signout', {}, AbortSignal.timeout(5000))
-            if (!email) location.replace('./')
-          } catch (e) {
-            setError((e as Error).message)
-            setBusy(false)
-          } finally {
-            if (email) await leaveSite()
-          }
-        }}
+        onClick={() =>
+          perform(async () => {
+            try {
+              await request('phone/signout', {}, AbortSignal.timeout(5000))
+              if (!email) location.replace('./')
+            } finally {
+              if (email) await leaveSite()
+            }
+          })
+        }
       >
         <LogOut />
         {email ? 'Sign out' : 'Disconnect this phone'}

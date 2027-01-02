@@ -247,3 +247,44 @@ test('manual stop during verification keeps accepted evidence and forbids any fo
   assert.equal(after.autopilot({ action: 'status', id: pilot.id }).reason, 'Stopped by user')
   assert.equal(after.state.runs.length, 1)
 })
+
+test('CLI records the first choice once, remembers it on resume and uses the selected scope', async (t) => {
+  const { store, tree, root, target, change } = flight(t)
+  const { run } = await client(t, store)
+  const cli = async (...args: string[]) =>
+    JSON.parse((await run(tree, 'autopilot', ...args, '--json')).stdout)
+  await assert.rejects(
+    run(tree, 'autopilot', 'start', '--mode', 'other', '--limit', '2'),
+    /Use --mode/,
+  )
+  for (const mode of ['focused', 'open-ended']) {
+    const pilot = await cli('start', '--mode', mode, '--limit', '2')
+    assert.equal(pilot.phase, 'choose')
+    assert.match(pilot.next, /autopilot choose/)
+    assert.equal(pilot.completed, 0)
+    assert.throws(() => store.pushAutopilot(pilot.id, { ...target, head: change(mode) }), /choose/)
+    const args = ['choose', pilot.id, 'Add search', 'Long menus are hard to scan']
+    const chosen = await cli(...args)
+    assert.deepEqual(await cli(...args), chosen)
+    await assert.rejects(
+      run(tree, 'autopilot', 'choose', pilot.id, 'Other', 'Change scope'),
+      /build/,
+    )
+    assert.equal(chosen.task, 'Add search')
+    assert.equal(chosen.base, pilot.base)
+    const resumed = new Store(root).autopilot({ action: 'status', id: pilot.id })
+    assert.equal(resumed.mode, mode)
+    assert.equal(resumed.goal, chosen.task)
+    assert.equal(resumed.selectionReason, args[3])
+    const first = store.pushAutopilot(pilot.id, { ...target, head: change('Search') })
+    await finished(first)
+    assert.equal(first.goal, chosen.task)
+    const status = await cli('status', pilot.id)
+    assert.equal(status.completed, 1)
+    assert.match(
+      status.next,
+      mode === 'focused' ? /within the original feature/ : /across the project/,
+    )
+    await cli('stop', pilot.id)
+  }
+})
